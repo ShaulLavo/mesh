@@ -10,6 +10,7 @@ require (
 	github.com/charmbracelet/x/xpty v0.1.4
 	github.com/coder/websocket v1.8.15
 	github.com/pressly/goose/v3 v3.27.3
+	golang.org/x/crypto v0.55.0
 	modernc.org/sqlite v1.57.0
 )
 
