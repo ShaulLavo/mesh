@@ -97,6 +97,7 @@ type ServiceInfo struct {
 	Target        string `json:"target"`
 	PublicName    string `json:"publicName,omitempty"`
 	WakeOnRequest bool   `json:"wakeOnRequest,omitempty"`
+	Isolate       bool   `json:"isolate,omitempty"`
 	Healthy       bool   `json:"healthy"`
 	Problem       string `json:"problem,omitempty"`
 }

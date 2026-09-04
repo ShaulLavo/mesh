@@ -57,6 +57,7 @@ type Service struct {
 	Target        string
 	PublicName    string
 	WakeOnRequest int64
+	Isolate       int64
 }
 
 type Session struct {
