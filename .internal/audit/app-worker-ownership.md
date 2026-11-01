@@ -83,245 +83,233 @@ The new proof concerns failed static create after ID-plus-publication-error, suc
 
 ### Design-stage disposition
 
-The Plan 07 item stays open, and its historical cause stays unconfirmed. This design adds one source fact and one consequence, nothing more.
+The Plan 07 item stays open, and its historical cause stays unconfirmed. This design adds one source fact and one conditional consequence.
 
-The source fact is that the Plan 07 path does not cross the proven 002 defect. In `integration/temporary_app_update.sh:143-168` the setup worker started successfully (the fixture reads its PID from `meta.json`), so `runSetup` already saved `Candidate.Session` at `origin.go:1152-1157`. But `resolveCandidate` at `:1371-1402` never reads `Candidate.Session`. It stops by label only, so after a restart it depends on `findLabelled` seeing the worker. The comment at `:1141-1142` says the session is recorded "so a crash leaves it findable", and nothing consumes it.
+The source fact is that `runSetup` saves `Candidate.Session` at `origin.go:1152-1157` only after `Origin.start` returns successfully, and no recovery path reads it. `resolveCandidate` at `:1371-1402` stops by label only. The comment at `:1141-1142` says the session is recorded "so a crash leaves it findable", and nothing consumes it.
 
-The consequence is that the repair below makes candidate rollback stop the setup worker by its exact recorded ID before any label lookup. That removes one possible cause of the Plan 07 symptom, catalog discovery missing the setup worker at recovery time. It does not address other possibilities. Examples are a first maintenance pass that has not finished inside the script's 10-second poll, the stop budget, or the running, blocked, and zombie states the item asks to tell apart. This note does not rank them. The implementation PR links this note from the Plan 07 item and leaves the item open. If `integration/temporary_app_update.sh` passes in the implementation's `./scripts/verify.sh` runs, record that as one more data point, not as a cause. The next failing run still needs the PID, `/proc/<pid>/stat`, candidate count, and logs the item asks for. No new broad recovery investigation is assigned.
+The integration fixture does not show whether that save happened before its kill. `integration/temporary_app_update.sh:147-155` kills the daemon as soon as a `meta.json` names a live setup PID. The worker writes `meta.json` before it opens its socket and removes its launching marker (`internal/worker/worker.go:517-543`). So at the kill, the launcher may not have returned, and the origin may not have saved either `Candidate.Session` or any new ownership record. A worker still behind its launching marker is also skipped by the startup catalog scan (`internal/daemon/catalog.go:182-184`).
+
+The conditional consequence is this. When the repair below has durably recorded a setup worker, candidate rollback stops it by its exact recorded identity before any label lookup. That removes one possible cause of the Plan 07 symptom, catalog discovery missing the setup worker at recovery time, but only for attempts whose record was saved. An attempt killed before that save still depends on label discovery, as today. Other possibilities stay untouched and unranked. Examples are a first maintenance pass that has not finished inside the script's 10-second poll, the stop budget, and the running, blocked, and zombie states the item asks to tell apart. The implementation PR links this note from the Plan 07 item and leaves the item open. A passing `integration/temporary_app_update.sh` run is one more data point, not a cause. No new broad recovery investigation is assigned.
 
 ## Design
 
-This section is the implementation design Plan 002 asks for. It is pending independent review.
+This section is revision 2 of the implementation design Plan 002 asks for. It is pending a fresh independent review.
 
-### Decisions in brief
+Revision 1, committed at `c57f2439dab43094693928ebed77458059ff4a8e`, received CHANGES REQUESTED from the independent Sol review at `/work/reports/wave-20261101/mesh-audit/002-review/REVIEW.md`. Its findings 1 to 3 showed that an ID-only stop contract, unchanged lifecycle retention, and per-app operation ownership could not deliver the promised guarantees. Revision 2 changes the architecture in three places and widens the private scope to the worker launcher, the catalog, and the lifecycle. The coordinator should treat the changed scope as needing approval with the fresh review.
 
-1. The origin records every worker ID that `Workers.Start` returns, with or without an error, in a small per-app list kept in `originState` beside `Apps`, not inside `localApp`. It saves that list before `start` returns, using a context that survives caller cancellation.
-2. An entry leaves the list only when the lifecycle has verified the worker ended. That means `Workers.Stop(ctx, id)` returned nil for that exact ID, or `Wait` returned that worker's exit status.
-3. Every stop of an app label first stops the exact recorded IDs for that label, then does today's label lookup. A successful empty lookup is accepted only for workers with no recorded ID. Catalog absence never clears a recorded ID.
-4. `start` refuses to launch under a label while any recorded ID for that label is still unresolved. It first tries to stop those IDs. That one rule covers failed updates, restored records, restart recovery, and revoked operations.
-5. Cleanup and candidate rollback keep their current order. Cleanup withdraws access, stops workers, removes files, then deletes the record and saves. Candidate rollback saves the restored record, stops workers, removes the candidate workspace, then clears `Candidate`. A verified stop clears its entry in memory, and the sequence's next save makes that durable. `Workers.Forget` moves after the final save, because it deletes ended session directories, and a recorded ID must never outlive the directory that proves its worker ended.
-6. The daemon's `appWorkers.Stop` refuses to kill a session whose recorded label is not an app worker label. Session IDs are four random characters and come back once the catalog retires a directory, so a durable ID must not be able to reach an ordinary session.
+### What changed from revision 1
 
-Each decision is backed by an existing in-tree rule. The demand route already keeps a launched session as `ownsUncertain` until it is seen to end, and stops it again before anything else launches (`internal/daemon/demand_route.go:33-36,393-401`). The app origin adopts the same rule for its own two labels.
+| Review finding | Revision 1 | Revision 2 |
+| --- | --- | --- |
+| 1. A reusable four-character ID is not an identity | Prefix check on metadata label, fail-open on unreadable metadata, check-then-connect gap | An owner marker written into the session directory at reservation, before the worker starts. It holds the full app label and a random token. The origin records that token and compares the full marker before any exact-ID stop or wait. A missing or unreadable marker never leads to a stop. |
+| 2. Retirement can delete exit evidence before the clear is durable | Moved `Forget` only | The marker also pins the directory. Catalog retirement and explicit removal refuse marked directories, so the directory, its ID, and its exit evidence stay until the origin durably records the end and then releases the marker. |
+| 3. An unowned safety stop can outlive revocation and stop a newer launch | Assumed per-app operation ownership | A per-app fence registered when `preempt` times out. No new app operation begins until every fenced safety stop has returned. Entries also carry a generation, so a stale remover cannot erase a newer entry. `start` rechecks revocation after its slow gate. |
+| 4. Regression gaps | 17 rows, placeholder selector | Named tests with exact assertions, and a selector command that fails when a name is missing. |
+
+### Decisions
+
+1. **Owner marker.** For app workers only, the launcher writes `.owner` in the reserved session directory together with the launching marker, before `cmd.Start`. Its content is the full label and a 128-bit random token from the daemon adapter. A pre-start failure removes it with the reservation.
+2. **Retention.** `retireFinishedSessions`, `Catalog.Remove`, and `removeRetiredSession` skip or refuse a directory holding `.owner`. Because session reservation uses `Mkdir` (`internal/worker/launch.go:200-214`), a marked directory's ID cannot be reused, and its metadata, exit record, and socket path keep naming the same incarnation until the marker is released.
+3. **Ownership record.** The origin records `{ID, Label, Token, Gen, Ended}` per app in `originState.Launched`, beside `Apps`. `Gen` comes from a persisted per-origin counter. `Token` comes from `Workers.Owner(ID)` right after `Workers.Start` returns. A failed `Owner` call still records the entry, with an empty token, so the ID stays owned.
+4. **Identity before action.** Every exact-ID `Stop` or `Wait` first reads `Workers.Owner(ID)`. Only a marker with the entry's full label, and the entry's token when one was recorded, allows the stop. The marker cannot change between that read and the stop, because only the origin releases it and the origin never releases a marker while any stopper of that entry is outstanding (decision 7).
+5. **Two-step end.** A verified end sets `Ended` on the entry that matches `{ID, Gen}`. The origin saves that, then calls `Workers.Release(ID, marker)`, then removes the entry and saves again. An entry marked `Ended` is never stopped again. A durably running entry always still has its marked directory, so a restart can prove the end again.
+6. **Launch gate.** `start` refuses a launch while any running entry for that label cannot be verified ended. It rechecks revocation after that gate and again after the launch, as today.
+7. **Release rule.** Only the holder of the app operation releases a marker, and only while no fence exists for the app.
+8. **Fence.** When `preempt` gives up on a revoked operation that has not yielded, it registers a fence for the app under `mu` while that operation still owns the app. `beginOp` waits for the fence. `tryOp` reports the app busy. A later `preempt` waits on the fence like an operation, and joins it after `yieldBudget`. The fence is released when that safety stop returns. The revoked operation itself is not blocked, but it cannot release markers while the fence exists.
+9. **Label fallback.** After exact IDs, every stop still runs today's `Find(label)`. A found ID already handled through an entry is skipped. Any other found ID is stopped as today. After a verified stop of a found ID with no entry, the operation holder reads its marker and releases it if it names this app's label. That drains workers whose launch crashed before the entry was saved.
+10. **Recovery adoption.** `recover` returns early when the catalog lists a live server (`origin.go:1857-1862`), and `ensureServer` adopts a found server (`:1220-1233`). Neither calls the gate. A failed launch that the catalog later lists as live can therefore be adopted as the server, and its entry becomes the server's ownership record. The design promises that every failed launch is stopped before a replacement launch under its label, during rollback, and during cleanup. It does not promise to stop a failed launch that later serves.
 
 ### Data shape
 
 ```go
-// launchedWorker is a worker an app operation started and has not yet seen
-// end. Rollback stops it by ID, because a worker whose publication failed is
-// in no catalog and label lookup cannot find it.
+// launchedWorker is a worker an app operation started. It stays until the
+// worker is proved ended and its owner marker is released, so rollback can
+// stop it by identity even when no catalog lists it.
 type launchedWorker struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	Token string `json:"token,omitempty"`
+	Gen   uint64 `json:"gen"`
+	Ended bool   `json:"ended,omitempty"`
 }
 
 type originState struct {
 	// ... existing fields unchanged ...
-	// Launched holds, per app ID, the workers its operations started that are
-	// not yet known to have ended. Whole-record writes to Apps never touch it.
-	Launched map[string][]launchedWorker `json:"launched,omitempty"`
+	Launched  map[string][]launchedWorker `json:"launched,omitempty"`
+	LaunchSeq uint64                      `json:"launchSeq,omitempty"`
 }
 ```
 
-`NewOrigin` initializes the map like the others. The label is stored because candidate rollback before the swap must stop the setup worker and leave the serving app worker alone. The two labels are `"app <id>"` and `"app-setup <id>"`, as today.
+Whole-record writes to `Apps` at `origin.go:898,1105,1173,1351` never touch `Launched`. Entries change only by append under `mu` and by update or removal matched on `{ID, Gen}` under `mu`.
 
-The list is bounded by construction. Rule 4 means a new entry for a label exists only after every earlier entry for that label was cleared, so each app holds at most one entry per label, two in total. Entries exist only for IDs that `Workers.Start` returned. This is cleanup intent for real app launch attempts, like `Commit` and `Candidate`. It is not a session catalog.
+Two bounds hold separately. First, at most one running entry per label exists after any successful `start`, because the gate refuses to launch while an earlier running entry is unresolved. Second, every launch that returned an ID keeps an entry until it is proved ended, because removal matches `{ID, Gen}` and only follows a verified end. Ended entries wait only for the next operation holder outside a fence. The list is cleanup intent for real app launches. It is not a session catalog.
 
-### Why a separate map and not `localApp` fields
-
-`localApp` is replaced wholesale in four places. They are allocation at `origin.go:898`, the activation write at `:1105`, `finishActivation` at `:1173`, and `failUpdate` restoring `previous` at `:1351`. The last three write a copy taken before the operation's workers started or were waited on. A field on `localApp` would need a merge at every one of those writes, and the next whole-record write someone adds would drop it again. A sibling map keyed by app ID is touched only by append-under-`mu` and remove-by-exact-ID-under-`mu`, so no stale copy can overwrite it. Plan 002 asked whether app-local fields suffice. They do not, for exactly the reason the plan named.
-
-`localApp.Session` and `updateCandidate.Session` stay as they are. They describe the serving worker and the candidate's setup for `inspect` and existing tests. The new list is the cleanup authority.
-
-### Ownership rules in code shape
-
-These sketches fix the order of operations. Names and error text are the executor's to choose.
+### Private interface changes
 
 ```go
-func (o *Origin) start(ctx context.Context, id, label, command, root string, env []string) (string, error) {
-	if reason := o.startRefusal(id); reason != "" {
-		return "", fmt.Errorf("app %s: not starting %s: app was %s", id, label, reason)
-	}
-	if _, err := o.stopLaunched(ctx, id, label); err != nil {
-		return "", fmt.Errorf("app %s: not starting %s: an earlier worker may still run: %w", id, label, err)
-	}
-	session, err := o.config.Workers.Start(ctx, label, command, root, env)
-	if session != "" {
-		err = errors.Join(err, o.recordLaunch(ctx, id, label, session))
-	}
-	if err != nil {
-		return "", fmt.Errorf("app %s: start %s: %w", id, label, err)
-	}
-	if reason := o.startRefusal(id); reason != "" {
-		stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintenanceBudget)
-		defer cancel()
-		_, stopErr := o.stopLaunched(stopCtx, id, label)
-		return "", errors.Join(fmt.Errorf("app %s: %s started after the app was %s", id, label, reason), stopErr)
-	}
-	return session, nil
+// internal/apps
+var ErrNoOwner = errors.New("app: worker has no owner marker")
+
+type Workers interface {
+	// existing Start, Stop, Find, Forget, Processes unchanged
+	// Owner reads the marker written when the worker was reserved. It wraps
+	// ErrNoOwner when the session directory or its marker is absent.
+	Owner(ctx context.Context, id string) (string, error)
+	// Release removes the worker's marker if it still equals marker, so the
+	// catalog may retire the directory. A missing or different marker is not
+	// an error.
+	Release(ctx context.Context, id, marker string) error
 }
 ```
 
-`recordLaunch` appends under `mu` and calls `persist` with `context.WithTimeout(context.WithoutCancel(ctx), maintenanceBudget)`, the pattern `recordSetupFailure` already uses. A failed save keeps the in-memory entry and fails the start, so the caller's rollback still stops the worker by ID in this process.
+`Start` and `Stop` keep their signatures. The unchanged proof test overrides exactly those two methods, and the origin must keep calling them for the proof to observe its behavior. The marker and the origin's identity check carry the expected full label and incarnation instead of a changed `Stop` signature.
 
-`stopLaunched(ctx, id, label)` reads the label's entries under `mu`, calls `Workers.Stop` on each outside `mu`, and removes each entry whose stop returned nil. It returns the IDs it addressed and the joined errors. `stopLabel` becomes `stopLabel(ctx, id, label)`. It runs `stopLaunched`, then always runs today's `Find`, skips a found ID it already stopped, stops any other found ID, and joins all errors. `stop` keeps its two concurrent label goroutines and its `Session` clearing.
+The daemon adapter's `Start` generates the token and passes the marker content through `startLabelled` and `creationRequest` into `worker.LaunchConfig.Owner`. Demand routes pass no marker. `Owner` reads `paths.Owner(dir)` through an `os.Root` opened on the sessions directory. `Release` compares and unlinks the same file. `Stop` is unchanged.
 
-`runSetup` clears the setup entry after `waitSetup` returns an exit status of 0, saves, and calls `Workers.Forget` only if that save succeeded. A save failure fails the setup. A nonzero exit or a `Wait` error leaves the entry for rollback, where `Stop` on an ended worker returns nil at once.
+### Identity and stop outcomes
 
-`cleanup` keeps its stop and file order and moves `Forget` last:
+| Marker read by `Owner(X)` | Stop result | Entry | Files and record |
+| --- | --- | --- | --- |
+| Full label and token match | `Stop(X)` returns nil | `Ended`, then released and removed | Cleanup may continue |
+| Full label and token match | `Stop(X)` returns an error, for example missing metadata and no socket | Running | Kept. Error names X. |
+| Full label matches, recorded token empty | As the two rows above | As above | As above |
+| Marker names another label or token | No stop. The directory is a proven different incarnation. | Removed without a stop or release | Cleanup may continue |
+| `ErrNoOwner`, the directory or marker is missing | No stop | Running | Kept. Error says X's identity cannot be proved. |
+| Any other read error | No stop | Running | Kept |
 
-```go
-if err := o.stop(ctx, id); err != nil {
-	return err
-}
-if err := o.removeAppFiles(id); err != nil {
-	return err
-}
-o.mu.Lock()
-// launched entries are empty here: stop cleared each one it verified.
-delete(o.state.Apps, id)
-delete(o.state.Launched, id)
-// ... receipts as today ...
-err := o.persist(ctx)
-o.mu.Unlock()
-if err != nil {
-	return err
-}
-o.config.Workers.Forget(ctx, "app "+id)
-o.config.Workers.Forget(ctx, "app-setup "+id)
-return nil
-```
+A different marker proves a different incarnation because the origin releases a marker only after the matching entry is durably `Ended`, and the catalog cannot remove or reuse a marked directory before that. A missing marker on a running entry proves nothing. It can only come from restored old state or outside tampering, and both stay fail-closed. Missing metadata, a dead socket, an empty `Find`, and a timeout are never treated as an end.
 
-If `o.state.Launched[id]` is non-empty at the delete, cleanup returns an error instead. That cannot happen while the caller owns the app operation, and the check keeps the invariant that no entry outlives its app record.
+`Wait(X)` keeps today's meaning, an exit status for that ID. It needs the same identity read first. `appWorkers.Wait` reports an error for the ended-without-status case at `internal/daemon/apps.go:143-147`, so only a returned status clears setup ownership. `Stop` also accepts the process-group-gone case at `demand_sessions.go:124-134`. Both are evidence about the marked incarnation, which is why the marker must outlive the clear.
 
-The daemon guard is a few lines in `internal/daemon/apps.go`:
+### Order for one entry
 
-```go
-func (w appWorkers) Stop(ctx context.Context, id string) error {
-	meta, err := worker.ReadMeta(filepath.Join(w.lifecycle.sessionsDir, id))
-	if err == nil && !appWorkerLabel(meta.Label) {
-		// The catalog retires ended session directories and their IDs are
-		// reused. A record naming another kind of session means the app's own
-		// worker ended long ago, and this ID now belongs to someone else.
-		return nil
-	}
-	return w.lifecycle.stopSession(ctx, id)
-}
-```
+1. `Workers.Start` returns `X`. The origin reads `Owner(X)`, appends `{X, L, T, Gen}`, and saves with `context.WithTimeout(context.WithoutCancel(ctx), maintenanceBudget)`. A failed save keeps the in-memory entry and fails the start.
+2. A stopper snapshots running entries under `mu`, checks identity and calls `Stop` outside `mu`, and on nil sets `Ended` on the entry matching `{X, Gen}` under `mu`.
+3. The operation holder saves. Failure leaves the durable entry running, and the marked directory still proves the end on the next pass.
+4. Outside a fence, the holder calls `Release(X, marker)`. Failure leaves the entry `Ended`, and the next holder retries.
+5. The holder removes the entry and saves. After a lost acknowledgement or crash here, the durable entry is `Ended` with its marker gone. The next holder calls `Release` again, which sees a missing or different marker and returns nil, then removes the entry. `Ended` entries are never stopped, so a reused ID is never touched.
 
-`appWorkerLabel` accepts the `app ` and `app-setup ` prefixes. Label-found IDs always carry app labels, so their behavior is unchanged. An unreadable record falls through to `stopSession` exactly as today.
+Cleanup becomes: release download snapshots, stop both labels, remove app files, save, release markers, delete the record and its entries in one save, then `Forget` both labels. It returns before deleting the record while any entry remains. Candidate rollback becomes: save the restored record, stop the needed labels, remove the candidate workspace, save, release, clear `Candidate`. `runSetup` after an exit status of 0 sets `Ended`, saves, releases, removes the entry, saves, then calls `Forget`. A failed save fails the setup.
 
-### Direct ID and label discovery contract
+### Fence schedule
 
-| Evidence | What it proves | Allowed consequence |
-| --- | --- | --- |
-| `Workers.Stop(exact ID)` returns nil | The lifecycle saw an exit record, or delivered `TypeKill` and then saw the exit record (`demand_sessions.go:70-93`). Or the daemon guard saw the ID reused by a non-app session. | Clear that entry. |
-| `Wait(exact ID)` returns an exit status | `sessionExit` reported the worker ended. | Clear that entry. |
-| `Workers.Stop(exact ID)` returns an error | Nothing. The worker may be alive, starting, or gone without proof. | Keep the entry. Keep files and record. Refuse launches under that label. |
-| `Find(label)` returns an ID | A catalogued live worker carries the label. | Stop it, as today. |
-| `Find(label)` succeeds empty | No catalogued worker carries the label. | Accepted only as "no unrecorded worker". It never clears a recorded entry. |
-| `Find(label)` returns an error | Nothing. | Fail the stop, as today. |
+The review's schedule runs like this under revision 2. Update A is revoked by an offline lease lapse and does not yield within `yieldBudget`. `preempt` registers the fence while A still owns the app, then `overrule` snapshots X and starts stopping it. A unwinds and releases its operation. The registry recovers. Update B calls `beginOp` and waits on the fence. The safety stop finishes X and its label fallback finds nothing new, because no new operation could launch. The fence releases. B then obtains its fresh signed inspect, stops X, which is already ended, writes its refreshed record, and starts Y. Nothing that ran before B's operation began can stop Y or erase its entry.
 
-`connectOwned` stays the stop path for exact IDs. No new discovery, socket scan, process scan, or protocol message is added.
+The fence bounds itself. The safety stop runs under the per-app `maintenanceBudget` that `eachApp` already gives it. A blocked `Workers.Start` in A never holds `mu`, so the safety snapshot is not delayed by it. A worker A launches after the snapshot is stopped by A's own post-launch revocation check, as today.
 
 ### Transition table
 
-`E` is the app's launched list for one label. "Files" means the app's or candidate's workspace.
+`E` is the app's entries for one label. "Running" and "ended" refer to the entry flag.
 
 | Event | `E` before | Action | `E` after | Files and record |
 | --- | --- | --- | --- | --- |
-| `start`, operation revoked or lease lapsed | any | Refuse before launching. | unchanged | unchanged |
-| `start`, `E` non-empty | {X} | Stop X. On error refuse to launch. | {} or {X} | unchanged |
-| `Workers.Start` returns `("", err)` | {} | Nothing to record. Caller rolls back by label, as today. | {} | rollback as today |
-| `Workers.Start` returns `(X, err)` | {} | Record X and save, ignoring caller cancellation. Return the error. Caller rolls back. | {X} | rollback stops X before deleting files |
-| `Workers.Start` returns `(X, nil)`, save fails | {} | Keep X in memory. Return the save error. Caller rolls back. | {X} in memory | rollback stops X before deleting files |
-| `Workers.Start` returns `(X, nil)`, revoked meanwhile | {} | Record X, then stop X. | {} or {X} | caller rolls back |
-| `Workers.Start` returns `(X, nil)` | {} | Record X and save. | {X} | operation continues |
-| Setup `Wait` returns 0 | {X} | Clear X, save, then `Forget` the setup label. | {} | operation continues |
-| Setup fails or times out | {X} | `recordSetupFailure`, then rollback. | {X} until rollback stops it | rollback |
-| `stop`, `stopLapsed`, safety `overrule` | {X} | Stop X, then label lookup. Clear X on verified stop. | {} or {X} | files kept, as today |
-| `resolveCandidate` | {X} | Save the restored record, stop exact IDs and labels, remove the candidate workspace, clear `Candidate`. Any failure returns before the next step. | {} or {X} | candidate kept until stops succeed |
-| `failUpdate` restores `previous` | {X} | Whole-record write to `Apps` only. | {X} | previous record restored |
-| `failCreate` and delete `cleanup` | {X} | Stop exact IDs and labels, remove files, delete record and list, save, then `Forget`. | {} | removed only after stops succeed |
-| `ensureServer`, worker not found | {X} | Goes through `start`, whose gate stops X first. | {} then {Y} | unchanged |
-| `ensureServer`, worker found as X | {X} | Uses X, as today. | {X} | unchanged |
-| Origin restart | durable {X} | Loaded with the state. The Sync path that owns the app consumes it. | {X} | see crash table |
-
-Across a failed update, server identity works out as follows. Before the swap, rollback stops only the setup label, so the serving worker's entry and process are untouched. After the swap, `failUpdate` marks the candidate `Replacing`, so rollback stops both labels, including the rejected replacement and any old server whose earlier stop failed. Only then does `ensureServer` relaunch the previous revision, and its `start` gate finds `E` empty. If any stop fails, `Candidate` stays, `recover` returns at `settleReady` before `ensureServer`, and a new update request stops at `resolveCandidate`. Nothing launches under that label until the stop succeeds.
-
-A revoked operation cannot overwrite the list, because the list has no whole-value writes. If the operation does not yield, `overrule` calls `stop`, which now also stops the recorded IDs. A launch that was in flight sees the revocation in `start`'s second refusal check and stops its own worker, as today. Two actors stopping the same ID is harmless. `Stop` on an ended worker returns nil, and removing an absent entry is a no-op.
+| `start`, revoked or lease lapsed | any | Refuse before launching | unchanged | unchanged |
+| `start` gate, running X | {X running} | Identity check and `Stop(X)`. Error refuses the launch. Then recheck revocation. | {X ended} or {X running} | unchanged |
+| `Workers.Start` returns `("", err)` | none running | Nothing to record. Rollback by label as today. | unchanged | rollback |
+| `Workers.Start` returns `(X, err)` | none running | Read owner, record, save. Return the error. | {X running} | rollback stops X before deleting files |
+| `Workers.Start` returns `(X, nil)`, save fails | none running | Keep X in memory, fail the start | {X running} in memory | rollback stops X |
+| `Workers.Start` returns `(X, nil)`, revoked meanwhile | none running | Record, then stop X | {X ended} or {X running} | rollback |
+| `Workers.Start` returns `(X, nil)` | none running | Record and save | {X running} | continue |
+| Setup exits 0 | {X running} | Identity, `Ended`, save, release, remove, save, `Forget` | {} | continue |
+| Setup fails or times out | {X running} | `recordSetupFailure`, rollback | until rollback | rollback |
+| Owned `stop`, `stopLapsed` | {X running} | Exact stop, then label fallback | {X ended} or {X running} | files kept, as today |
+| Fenced safety stop | {X running} | Same as owned stop. No save, no release. | {X ended} or {X running} | no record change |
+| `resolveCandidate` | {X} | Save restored record, stop, remove candidate, save, release, clear `Candidate` | {} or retained | candidate kept until stops succeed |
+| `failUpdate` restore | {X} | Whole-record write to `Apps` only | {X} | previous record restored |
+| Delete or failed-create cleanup | {X} | Stop, remove files, save, release, delete record and entries, save, `Forget` | {} | removed only after stops |
+| `ensureServer`, server found as X | {X running} | Adopt X, as today | {X running} | unchanged |
+| `ensureServer`, no server found | {X running} | `start` gate stops X, then launches Y | {X ended}, {Y running} | unchanged |
+| Restart | durable `E` | Loaded. The Sync path that owns the app consumes it. | same | see crash table |
 
 ### Crash points
 
-Workers survive a daemon crash (ADR 001). The origin lives in the daemon, so a crash is a daemon restart, and startup runs a successful catalog reconcile before maintenance (`internal/daemon/app.go:413`).
+Workers survive a daemon crash (ADR 001). The origin runs inside the daemon, and startup reconciles the catalog before maintenance (`internal/daemon/app.go:413`), skipping launching reservations.
 
 | Crash point | Durable state | After restart | Outcome |
 | --- | --- | --- | --- |
-| Before `Workers.Start` returns | No entry. A create has a `preparing` record. An update has `Candidate` without a session. | `deny` deletes and then cleans up the create. `settleReady` rolls back the update. Both stop by label. | Stopped if the worker became ready and was catalogued at startup. See limitation 1. |
-| After `Start` returned, before the entry save completed | Same as above. | Same as above. | Limitation 1. This is the crash before a durable save that Plan 002 allows as a stated limit. |
-| After the entry save, before rollback | {X} | Create: `deny`, then `cleanup` stops X. Update: `resolveCandidate` stops X. Activating server: `recover` calls `activate`, then `ensureServer`, which adopts X if catalogued and alive, or stops X through the gate and relaunches. | X is stopped or adopted as the live server. |
-| After `Stop(X)` returned nil, before the clear was saved, files present or already removed | {X} with an exit record on disk, record | `cleanup` or rollback reruns. `Stop(X)` returns nil at once from the exit record, then label lookup, file removal, and record deletion follow. | Idempotent. `Forget` has not run, so the exit record still exists. |
-| After files were removed, before the record deletion was saved | Record without files. | `cleanup` reruns. `RemoveAll` of a missing path succeeds. | Existing behavior. |
-| After the record deletion was saved, before `Forget` | Nothing. | Ended app session directories stay until a later `Forget` or catalog retention. | Harmless leftovers. |
-| After setup exited 0, before its clear was saved | {X}, record, candidate if an update | Rollback or retry calls `Stop(X)`, which returns nil. | Idempotent. |
-| After a failed `Stop(X)` | {X}, files, record | Every Sync pass retries through the path that owns the app. No launch under that label. | Bounded. Visible as a Sync error naming X. |
+| Before `Workers.Start` returns, or before the entry save completes | No entry. The worker, if launched, has a marker. | A `preparing` create: the first Sync pass asks the registry to delete it (`origin.go:1803-1806`). A later pass sees status `deleted` and runs `cleanup`, which finds the worker by label if the catalog lists it, stops it, and releases its marker. An update candidate: `settleReady` runs `resolveCandidate` in the first recovery pass, by label. | Stopped if catalogued. A worker that ended or never became ready before being found keeps its marked directory. See limitation 1. |
+| After the entry save, before any stop | {X running} | Create: delete request, then cleanup on a later pass stops X by identity. Update: `resolveCandidate` stops X. Activating server: `recover` calls `activate`, then `ensureServer`, which adopts X if catalogued and alive or stops it through the gate and relaunches. | Stopped or adopted as the server. |
+| After `Stop(X)` returned nil, before `Ended` was saved, including a failed write | {X running}, marked directory with exit evidence | The next stop checks identity and `Stop(X)` returns nil from the retained evidence. | Proved again. The marker kept the directory. |
+| After the `Ended` save committed but its acknowledgement was lost | {X ended} | The next holder releases and removes. | No stop. |
+| After `Release`, before the removal save | {X ended}, marker gone, directory may be retired and its ID reused | The next holder calls `Release`, sees a missing or different marker, and removes the entry. | Never touches the reused ID. |
+| After the removal save, before files were removed or the record deleted | No entry | Cleanup reruns as today. | Existing behavior. |
+| After the record deletion save, before `Forget` | Nothing | Ended unmarked session directories wait for a later `Forget` or catalog retention. | Harmless. |
+| After a failed `Stop(X)` | {X running} | Every pass retries through the path that owns the app. No launch under that label. | Bounded. A Sync error names X. |
 
 ### Limitations
 
-1. A crash after a worker launched and before its entry save completed leaves only label discovery. That finds any worker that reached readiness, since startup reconciles the catalog. A worker that never wrote metadata is invisible to both paths.
-2. A recorded worker that died before writing metadata or opening its socket can never be confirmed ended. `sessionExit` treats a missing record as proving nothing, and `connectOwned` cannot dial. `Stop(X)` fails on every pass. The app keeps its files and record, and Sync reports the error each pass. The demand route has the same outcome for its own uncertain sessions. Fixing it needs a lifecycle end-proof for launches that died before readiness, which belongs to Plan 11's session contract, not to app code. This design does not weaken `sessionExit` and does not add a timeout that certifies exit.
-3. The daemon guard protects ordinary sessions, but not another app's worker. That needs a recorded entry for an ended worker to survive past catalog retention (7 days, or 500 newer exits, `catalog.go:405-411`) and its four-character ID to be reused by another app's worker. Every Sync pass clears entries for ended workers, so an entry only lives that long if Sync has failed for that app all along.
-4. This design does not handle reaped-versus-zombie command processes. It does not resurrect anything after a host reboot. Rebooted hosts still report sessions as `interrupted`.
+1. A crash between launch and the entry save leaves no entry. If the catalog later lists the worker, label discovery stops it and releases its marker. If the worker ended or never became ready before anyone found it, its directory stays marked. `mesh rm` and catalog retirement refuse it, and the error names the marker. Each such crash leaves at most one small directory. Removing it needs the owner to delete the marker file by hand.
+2. A recorded worker that died before writing metadata or opening its socket can never be proved ended. `Stop(X)` fails on every pass. The app keeps its files and record, and Sync reports the error each pass. This applies only to never-ready workers. A worker whose stop was already verified keeps its evidence under decision 2, so it is not in this class.
+3. A host reboot leaves the marked directory. `sessionExit`'s process-group check can prove the end, unless the PID was reused by an unrelated group after the reboot. Then the stop fails closed as in limitation 2.
+4. Restoring an older origin state over a newer one is unsupported. A restored running entry whose marker was released stays fail-closed under the "missing marker" row. It is never stopped and never cleared automatically.
 5. The Plan 07 cause stays unknown, as stated above.
 
 ### Implementation scope
 
-The later executor may write only these paths, after 003 merges and this design passes review.
-
-| Path | Change | Size estimate |
+| Path | Change and why | Size estimate |
 | --- | --- | --- |
-| `internal/apps/origin.go` | `launchedWorker`, `originState.Launched` and its init, `recordLaunch`, `stopLaunched`, the `start` gate and recording, `stopLabel` with the app ID, `runSetup` clear and `Forget` order, `cleanup` order. | About 70 added and 15 removed lines. |
-| `internal/daemon/apps.go` | `appWorkers.Stop` label guard and `appWorkerLabel`. | About 12 lines. |
-| `internal/apps/origin_launch_ownership_test.go` | New regression tests R3 to R17 below. | New file. |
-| `internal/daemon/apps_stop_guard_test.go` | New daemon guard test R13. | New file. |
-| `.internal/audit/app-worker-ownership.md` | Record review, results, and final status. | Note only. |
-| `.internal/plan/07-quality-and-security-wave.md` | One link from the `:256-263` item to this note. The item stays open. | One line. |
+| `internal/apps/origin.go` | `launchedWorker`, `Launched`, `LaunchSeq`, `ErrNoOwner`, `Owner` and `Release` on `Workers`, identity-checked `stopLaunched`, two-step end and release helpers, `start` gate and rechecks, `stopLabel` with app ID and fallback release, `runSetup`, `resolveCandidate`, `cleanup` order, the fence in `preempt`, `beginOp`, `tryOp`, `overrule`, and `yieldBudget` as an origin field so tests can reach the non-yield path | About 180 added, 30 removed |
+| `internal/daemon/apps.go` | Token generation and marker in `Start`, `Owner`, `Release` | About 45 |
+| `internal/daemon/demand_sessions.go` | `startLabelled` takes the marker. Demand passes empty. | About 4 |
+| `internal/daemon/lifecycle.go` | `creationRequest.owner` into `LaunchConfig.Owner` | About 3 |
+| `internal/daemon/catalog.go` | Skip marked directories in retirement selection and refuse them in `Catalog.Remove` and `removeRetiredSession`. Needed because decision 2 is the only way to keep evidence and ID until durable release. | About 15 |
+| `internal/worker/launch.go` | `LaunchConfig.Owner`, written beside the launching marker in reservation and removed with a failed reservation. Needed so the marker exists before any ID is visible. | About 12 |
+| `internal/paths/paths.go` | `Owner(sessionDir)` | 1 |
+| `internal/apps/core_test.go` | `fakeWorkers` gains `Owner` and `Release` that know only IDs it launched | About 25 |
+| `internal/daemon/apps_test.go` | `guardedAppWorkers` gains the two methods | About 4 |
+| New `internal/apps/origin_launch_ownership_test.go`, `internal/daemon/apps_owner_test.go`, `internal/worker/launch_owner_test.go` | Regression matrix below | New files |
+| `.internal/audit/app-worker-ownership.md`, `.internal/plan/07-quality-and-security-wave.md` | Review record and results. One link from the Plan 07 item, which stays open. | Notes |
 
-The two proof tests stay byte-identical. No change to `internal/apps.Workers`, `internal/protocol`, the lifecycle, the worker launcher, the catalog, `go.mod`, `.gates/baseline.json`, versions, or live state. No compatibility branch for older state files. A state file without `launched` simply loads an empty map.
+The two proof tests stay byte-identical. No change to `internal/protocol`, the CLI command set, worker discovery, `go.mod`, `.gates/baseline.json`, or versions. A state file without the new fields loads empty values. No compatibility branch is added. `mesh rm` gains one refusal for marked directories, which is a user-visible error message on an existing command.
+
+With the unchanged `fakeWorkers.Owner`, the first proof's synthetic ID `7K3D` has no marker. The origin therefore refuses to stop it, keeps the workspace, and returns the failure. The proof accepts that fail-closed outcome. Its companion test below proves the stop-before-delete path with a fake that does hold a marker.
 
 ### Regression matrix
 
-Every app test registers cleanup before calling `Handle`, bounds each wait at five seconds or less, and closes any restarted origin it creates. Assertions check worker identity, files, and saved state, not only error strings.
+All app tests are in `internal/apps/origin_launch_ownership_test.go` unless named otherwise. Each registers cleanup before calling `Handle`, closes any reopened origin, and bounds every wait at five seconds. Assertions inspect worker identity, files, and the saved state in the store, not only error strings.
 
-| ID | Case | Setup | Required result |
-| --- | --- | --- | --- |
-| R1 | Proof, failed static create with setup ID plus error | Existing `TestAppPostLaunchFailureStopsKnownWorker`, unchanged | Passes. `stops` holds `7K3D`, the worker is gone, and the workspace is gone only after the stop. |
-| R2 | Proof, actual adapter | Existing `TestAppWorkersPreservePostLaunchIdentity`, unchanged | Still passes. |
-| R3 | Successful start | Static create with setup, then server create | The entry is saved before `Start` returns. The setup entry is cleared after exit 0 and before `Forget`. The server entry remains while it serves. |
-| R4 | Empty-ID pre-start failure | `Start` returns `("", err)` | No entry. Rollback by label as today. No `Stop`. |
-| R5 | Server label, ID plus error during create | Server create, `Start` for `app <id>` returns ID and error, `Find` empty | Exact `Stop` before workspace removal. |
-| R6 | Failed update before the swap | Ready server app. Update setup returns ID and error. | Setup stopped by ID. Serving worker not stopped. Candidate removed. Previous record and `Session` restored. |
-| R7 | Failed update after the swap | Replacement server returns ID and error | Replacement stopped by ID before the previous server relaunches. Exactly one previous-revision `Start`. |
-| R8 | Direct-stop failure, then retry | `Stop(X)` fails until released | Files, record, `Candidate` and entry kept. Error names X. No new `Start` under that label, and an update retry is refused. After release one Sync clears the entry and removes files. |
-| R9 | Entry save fails | Store fails the save that adds the entry | `start` fails. Rollback still stops X by ID in the same process. |
-| R10 | Restart retry | Entry saved, operation interrupted, origin reopened from the same store with registered close | Sync stops X by exact ID for both a create and an update. |
-| R11 | Caller cancellation | Cancel the request context while `Start` runs | Entry still saved. Rollback stops X. |
-| R12 | Revocation | Sync revokes during a blocked update with X recorded, and the operation does not yield | `overrule` stops X by ID. The revoked operation launches nothing more. |
-| R13 | Ordinary-session preservation | Daemon fixture whose metadata has an ordinary label at a recorded ID. App fixture with an unrelated ordinary worker alive. | `appWorkers.Stop` returns nil and delivers no `TypeKill`. The origin never stops the ordinary worker. |
-| R14 | No double stop | Recorded X is also what `Find` returns | One `Stop(X)`. `TestOriginPartitionStopsOwnedWorkersAtLeaseDeadline` keeps its exactly-one assertion. |
-| R15 | `Forget` after the durable clear | Fail the save after a successful stop | `Forget` is not called. The entry is retried on the next pass. |
-| R16 | Whole-record restore keeps entries | `failUpdate` restores `previous` while X is recorded | X is still recorded after the restore. |
-| R17 | Bound | Repeated failing launches with a failing stop | At most one entry per label. No second launch. |
+| Test | Required assertions |
+| --- | --- |
+| `TestAppPostLaunchFailureStopsKnownWorker` (unchanged proof) | Passes through fail-closed retention, as explained above. |
+| `TestAppWorkersPreservePostLaunchIdentity` (unchanged proof) | Passes. |
+| `TestLaunchOwnershipStopsBeforeDelete` | Failed static create with setup ID plus error and a marked fake. Inside `Stop`, the workspace file still exists. Afterwards the workspace is gone, the saved state has no app and no `Launched` entry, and the marker was released before `Forget`. |
+| `TestLaunchOwnershipRecordedBeforeOriginStartReturns` | The saved entry with the fake's token exists before `Origin.start` returns, for both labels. The setup entry is removed after exit 0, and only then is `Forget` called. The server entry stays while serving. |
+| `TestLaunchOwnershipEmptyIDFailure` | `Start` returns `("", err)`. No entry, no `Owner` call, rollback by label. |
+| `TestLaunchOwnershipServerCreateFailure` | Server create, `app` label returns ID and error, empty `Find`. Stop observes the workspace present, then it is removed. |
+| `TestLaunchOwnershipFailedUpdateBeforeSwap` | Setup ID plus error. Setup stopped by identity. Serving worker not stopped. Candidate removed. Previous record and `Session` restored. |
+| `TestLaunchOwnershipFailedUpdateAfterSwap` | Replacement ID plus error is stopped before the previous server's single relaunch. |
+| `TestLaunchOwnershipStopOutcomes` | Subtests `confirmed-exit` (cleared), `missing-metadata-and-socket` (Stop error, entry and files kept), `empty-find` (entry kept, never cleared by Find), `find-error` (stop fails, entry kept). |
+| `TestLaunchOwnershipIdentity` | Subtests `other-app-label` and `other-token` (no `Stop`, entry removed, files may go), `ordinary-session` (no `Stop`), `missing-marker` and `unreadable-marker` (no `Stop`, entry and files kept). |
+| `TestLaunchOwnershipStopFailureRetainsAndRetries` | `Stop(X)` fails until released. Files, record, `Candidate`, and entry kept. An update retry is refused, and no `Start` happens under that label. After release, one Sync clears the entry and removes files. |
+| `TestLaunchOwnershipRecordSaveFailure` | The save adding the entry fails. `start` fails, and rollback stops X in the same process. |
+| `TestLaunchOwnershipEndedSaveFaults` | Subtests `failed-write` and `lost-ack`, using the `appPhaseFaultStore` pattern from `origin_recovery_test.go:156-166`. Inspect the store, reopen the origin, run Sync. Failed write: durable running, X proved again from retained evidence, then released. Lost ack: durable ended, released without a stop. `Forget` never runs before the removal save. |
+| `TestLaunchOwnershipRestartRecovery` | Subtests `preparing-create` (pass 1 requests deletion and keeps files, pass 2 stops X by identity and cleans up), `ready-update-candidate` (pass 1 stops setup X, previous server untouched), `activating-server` (adopted when found live, otherwise stopped by the gate and relaunched once). |
+| `TestLaunchOwnershipSetupInterruptedRecovery` | Successful setup start, interrupted `Wait`, empty discovery after reopen. Recovery stops the setup by its recorded identity and removes the candidate. |
+| `TestLaunchOwnershipCancelledCaller` | Request context cancelled while `Start` runs. The entry is saved anyway, and rollback stops X. |
+| `TestLaunchOwnershipFencedSafetyStop` | `yieldBudget` set to 20 milliseconds. Update A blocks in an uncancellable fake `Wait`. An offline lapse makes Sync fence the app. The safety `Stop(X)` blocks on a gate. A is released and unwinds. The registry recovers. Update B with a refreshed lease starts and blocks in `beginOp`. The test asserts no `Start` yet, releases the safety gate, then asserts the event log order: safety stop returns, fence releases, B starts Y. Y is alive at the end, never stopped, and its entry remains. |
+| `TestLaunchOwnershipStaleRemovalKeepsNewerEntry` | Removing `{X, g1}` leaves `{X, g2}`. A fenced stop finishing after a newer launch does not remove that launch's entry. |
+| `TestLaunchOwnershipRecordedAndDiscoveredStopOnce` | The entry X is also what `Find` returns. Exactly one `Stop(X)`. |
+| `TestLaunchOwnershipWholeRecordRestoreKeepsEntries` | `failUpdate`'s restore keeps the entry. |
+| `TestLaunchOwnershipOneRunningEntryPerLabel` | Repeated failing launches with a failing stop leave one running entry per label and no second `Start`. |
+| `TestLaunchOwnershipFoundUnrecordedReleasesMarker` | A marked worker with no entry, found by label, is stopped, then its marker is released. |
+| `internal/daemon/apps_owner_test.go: TestAppWorkersOwnerMarker` | Subtests `written-at-reservation`, `release-matching-only`, `release-missing`, `owner-missing-directory`. |
+| `internal/daemon/apps_owner_test.go: TestCatalogKeepsOwnedSessions` | Age retirement, count retirement, a forgotten marker, and `Catalog.Remove` all leave a marked ended directory. Each removes it after `Release`. |
+| `internal/worker/launch_owner_test.go: TestLaunchWritesOwnerBeforeStart` | The marker exists when the child starts. A failed `cmd.Start` removes it with the reservation. |
 
 ### Commands for the implementation
 
 Run on the host chosen through `machine-fleet`, with the pinned Go 1.27.3 toolchain and teardown installed first.
 
 ```bash
+names='TestLaunchOwnership(StopsBeforeDelete|RecordedBeforeOriginStartReturns|EmptyIDFailure|ServerCreateFailure|FailedUpdateBeforeSwap|FailedUpdateAfterSwap|StopOutcomes|Identity|StopFailureRetainsAndRetries|RecordSaveFailure|EndedSaveFaults|RestartRecovery|SetupInterruptedRecovery|CancelledCaller|FencedSafetyStop|StaleRemovalKeepsNewerEntry|RecordedAndDiscoveredStopOnce|WholeRecordRestoreKeepsEntries|OneRunningEntryPerLabel|FoundUnrecordedReleasesMarker)'
+test "$(go test -list "^${names}\$" ./internal/apps | grep -c '^TestLaunchOwnership')" -eq 20
+test "$(go test -list '^Test(AppWorkersOwnerMarker|CatalogKeepsOwnedSessions)$' ./internal/daemon | grep -c '^Test')" -eq 2
+test "$(go test -list '^TestLaunchWritesOwnerBeforeStart$' ./internal/worker | grep -c '^Test')" -eq 1
 go test -race -count=1 -timeout=60s ./internal/apps -run '^TestAppPostLaunchFailureStopsKnownWorker$'
 go test -race -count=1 -timeout=60s ./internal/daemon -run '^TestAppWorkersPreservePostLaunchIdentity$'
-go test -race -count=1 -timeout=180s ./internal/apps -run '<names of R3 to R17>'
-go test -race -count=1 -timeout=180s ./internal/daemon -run '^Test(Labelled|OwnedStop|DemandStopsAnUnpublished|AppWorkersStop)'
+go test -race -count=1 -timeout=180s ./internal/apps -run "^${names}\$"
+go test -race -count=1 -timeout=180s ./internal/daemon -run '^Test(Labelled|OwnedStop|DemandStopsAnUnpublished|AppWorkersOwnerMarker|CatalogKeepsOwnedSessions)'
+go test -race -count=1 -timeout=60s ./internal/worker -run '^TestLaunchWritesOwnerBeforeStart$'
 go mod tidy -diff
 go test -race ./...
 go vet ./...
@@ -331,43 +319,46 @@ git diff --check
 git diff --name-only "$execution_base"
 ```
 
-The first command must turn green with no edit to its test. The scope check must list only the paths in the scope table.
+The two proof commands must pass with no edit to either proof file. The scope check must list only the paths in the scope table.
 
 ### STOP conditions for the implementation
 
-- PR 324 is not merged, or the post-003 drift guard below shows changes to any function this design edits.
+- PR 324 is not merged, or the post-003 drift guard shows changes to any function or file this design edits.
 - Either proof test needs an edit to pass.
-- The repair needs a change to `apps.Workers`, the lifecycle, the launcher, the catalog, `internal/protocol`, or a new dependency.
-- A test needs a real worker process, live Mesh, owner data, or the installed daemon.
-- Any regression shows an ordinary session stopped, or a launch under a label with an unresolved entry.
-- Limitation 2 turns out to be common in the implementation's runs. Then stop and hand it to Plan 11. Do not add a timeout or a "missing record means ended" rule in app code.
+- The repair needs a change to `internal/protocol`, a new dependency, generic worker discovery, or any path outside the scope table.
+- A test needs a real long-running worker outside the test's own scratch, live Mesh, owner data, or the installed daemon.
+- Any regression shows an ordinary or another app's session stopped, an entry removed without a verified end or proven different marker, or a launch under a label with an unresolved running entry.
+- Limitation 1 or 2 shows up in the implementation's own runs. Stop and report rather than adding a timeout or a "missing record means ended" rule.
 - A gate fails twice after a reasonable correction.
 
 ### Post-003 drift guard
 
-Run after PR 324 merges and before the first production edit.
+PR 324's pushed head is `229589c8d23f82a336f922be7c044879484960ea`, a draft at design time. Its diff against `c47b35ce8a6e6e309bec9b99064230873ed86e69` touches `internal/apps/origin.go` in `Sync` and `expireUploads` only (18 added, 7 removed) and adds `internal/apps/origin_upload_cleanup_test.go`. None of this design's functions overlap it. Run after PR 324 merges and before the first production edit:
 
 ```bash
 git fetch origin main
 gh pr view 324 --json state,mergeCommit --jq '{state, merge: .mergeCommit.oid}'
 git diff --stat c47b35ce8a6e6e309bec9b99064230873ed86e69..origin/main -- internal/apps/origin_worker_ownership_test.go internal/daemon/apps_ownership_test.go
-git diff c47b35ce8a6e6e309bec9b99064230873ed86e69..origin/main -- internal/apps/origin.go internal/apps/core_test.go internal/daemon/apps.go internal/daemon/lifecycle.go internal/daemon/demand_sessions.go internal/daemon/catalog.go internal/worker/launch.go .internal/plan/07-quality-and-security-wave.md .gates/baseline.json
+git diff c47b35ce8a6e6e309bec9b99064230873ed86e69..origin/main -- internal/apps/origin.go internal/apps/core_test.go internal/daemon/apps.go internal/daemon/apps_test.go internal/daemon/lifecycle.go internal/daemon/demand_sessions.go internal/daemon/catalog.go internal/worker/launch.go internal/worker/worker.go internal/paths/paths.go .internal/plan/07-quality-and-security-wave.md .gates/baseline.json
 ```
 
-Expect `MERGED` and an empty proof-test diff. In `origin.go`, expect only 003's hunks in `Sync` and `expireUploads`. At design time PR 324's head `0791e2c20666c993e94e5117525edac2861697e1` contained only its test file, and the 003 lane held an uncommitted 18-added, 7-removed diff confined to those two functions. Any hunk in `originState`, `NewOrigin`, `start`, `create`, `runSetup`, `failCreate`, `failUpdate`, `resolveCandidate`, `ensureServer`, `stop`, `stopLabel`, or `cleanup`, or any change to the listed daemon and worker files, is a STOP and needs this design refreshed. Record the execution SHA and the merge SHA in this note.
+Expect `MERGED`, an empty proof-test diff, and in `origin.go` only the `Sync` and `expireUploads` hunks of the merged 003 head. Any other change to the listed files is a STOP and needs this design refreshed. Record the execution SHA and the merge SHA in this note.
 
-### Questions for the independent review
+### Questions for the fresh review
 
-1. Is a sibling `originState.Launched` map the right home, given the four whole-record writes to `Apps`? Is two entries per app a real bound?
-2. Is the daemon guard right to return nil, meaning "verified ended", for an ID whose record now names a non-app session?
-3. Should limitation 2, a never-ready worker that leaves the app retained forever, block implementation until Plan 11 supplies an end-proof? Or is it acceptable as an error repeated each Sync pass, as the demand route already does?
-4. Should `start` fail when the entry save fails after a successful launch? The alternative continues and relies on the next save.
-5. Is clearing on a `Wait` exit status as safe as clearing on `Stop`? Both read `sessionExit`.
-6. Should the `start` gate stop an unpublished live worker it recorded, or should `ensureServer` adopt it? This design stops it, because its launch reported an error.
+1. Is the owner marker the smallest sound way to give a short reusable ID an incarnation and keep its exit evidence, given that `Start` and `Stop` must keep their signatures for the unchanged proof?
+2. Is "a different marker proves a different incarnation" sound, given that only the origin releases markers and only after a durable `Ended`?
+3. Is the fence, which blocks new operations for at most one safety stop's `maintenanceBudget`, acceptable for owner requests that arrive meanwhile?
+4. Limitation 1 can leave one marked directory per crash that only a manual marker deletion removes. Is that acceptable, or should cleanup's final `Forget` release this app's remaining markers on ended sessions?
+
+### Remaining scope and product decisions
+
+- Revision 2 needs private changes outside the app origin: the worker launcher, the catalog's retirement and removal, the lifecycle's creation plumbing, and paths. Revision 1's "no lifecycle change" boundary could not hold the guarantees. The coordinator should approve the wider internal scope together with the fresh review.
+- `mesh rm` on an ended app worker whose marker is still held now fails with an error naming the app label. Those directories become removable once the app releases them.
 
 ### Coordination evidence checked
 
-`decisions.tsv` and `STATUS.md` were read as evidence only and not edited. One claim needed a correction for this design. STATUS and the brief describe 003's repair as 23 production lines in PR 324. PR 324 itself still has only its test file at `0791e2c20666c993e94e5117525edac2861697e1`. The lane's uncommitted local diff is 18 lines added and 7 removed, in `Sync` and `expireUploads`. That does not change this design, but the drift guard above must read the merged diff, not the STATUS description. No other recorded decision conflicts with this design.
+`decisions.tsv` and `STATUS.md` were read as evidence only and not edited. Revision 1 flagged that STATUS described 003 as 23 production lines while PR 324 then held only its test. PR 324 now has pushed head `229589c8d23f82a336f922be7c044879484960ea` with the 18-added, 7-removed `origin.go` change and its test. This design read only that immutable head, not the author's uncommitted state, and did not repeat its gate diagnosis.
 
 ## Teardown receipt
 
@@ -379,4 +370,4 @@ Only the local three-file lane commit and concise proof evidence are retained fo
 
 ## Design-stage receipt
 
-The design lane ran no Go test, build, formatter, integration script, or installed Mesh command. Its tree before the note equals proof commit `4c0121d9dbfed459724ce014494340e92798b8c3` exactly, current `origin/main` still equals the proof base, and both proof tests are unchanged, so the recorded `final-validation/` statuses still describe this tree. It read source, the audit bundle, PR 324 metadata, and the 003 lane's uncommitted diff, all read-only. It created no process, socket, scratch directory, or fixture. Its only outputs are this note in one local commit and `/work/reports/wave-20261101/mesh-audit/002-design/`. The shared checkout, the 003 lane, and the original proof worktree were not modified. The intentionally failing proof branch was not pushed or merged.
+Revision 1 and revision 2 ran no Go test, build, formatter, integration script, or installed Mesh command. Each started from a tree whose proof files are byte-identical to `4c0121d9dbfed459724ce014494340e92798b8c3`, on base `c47b35ce8a6e6e309bec9b99064230873ed86e69`, so the recorded `final-validation/` statuses still describe the proof. Revision 2 read the review, source, and PR 324's pushed head `229589c8d23f82a336f922be7c044879484960ea` read-only. It did not read the 003 author's uncommitted state. Neither revision created a process, socket, scratch directory, or fixture. Outputs are this note in local commits and `/work/reports/wave-20261101/mesh-audit/002-design/`. The shared checkout, the 003 lane, the review lane, and the original proof worktree were not modified. The intentionally failing proof branch was not pushed or merged.
