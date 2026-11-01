@@ -271,14 +271,14 @@ Workers survive a daemon crash (ADR 001). The origin runs inside the daemon, and
 | `internal/daemon/demand_sessions.go` | `startLabelled` takes the marker. Demand passes empty. | About 4 |
 | `internal/daemon/lifecycle.go` | `creationRequest.owner` into `LaunchConfig.Owner` | About 3 |
 | `internal/daemon/catalog.go` | Skip marked directories in retirement selection and refuse them in `Catalog.Remove` and `removeRetiredSession`. Needed because decision 2 is the only way to keep evidence and ID until durable release. | About 15 |
-| `internal/worker/launch.go` | `LaunchConfig.Owner`, written beside the launching marker in reservation and removed with a failed reservation. Needed so the marker exists before any ID is visible. | About 12 |
+| `internal/worker/launch.go` | LaunchConfig.Owner and durable reservation-time marker publication, including file/session-directory/parent sync and pre-spawn fault cleanup. | Estimate follows the durability contract; the earlier 12-line estimate is retired |
 | `internal/paths/paths.go` | `Owner(sessionDir)` | 1 |
 | `internal/apps/core_test.go` | `fakeWorkers` gains `Owner` and `Release` that know only IDs it launched | About 25 |
 | `internal/daemon/apps_test.go` | `guardedAppWorkers` gains the two methods | About 4 |
 | New `internal/apps/origin_launch_ownership_test.go`, `internal/daemon/apps_owner_test.go`, `internal/worker/launch_owner_test.go` | Regression matrix below | New files |
 | `.internal/audit/app-worker-ownership.md`, `.internal/plan/07-quality-and-security-wave.md` | Review record and results. One link from the Plan 07 item, which stays open. | Notes |
 
-The two proof tests stay byte-identical. No change to `internal/protocol`, the CLI command set, worker discovery, `go.mod`, `.gates/baseline.json`, or versions. A state file without the new fields loads empty values. No compatibility branch is added. `mesh rm` gains one refusal for marked directories, which is a user-visible error message on an existing command.
+The two proof tests stay byte-identical. No change to `internal/protocol`, the CLI command set, worker discovery, `go.mod`, `.gates/baseline.json`, or versions. A state file without the new fields loads empty values. No compatibility branch is added. Online physical removal of a pinned ended app worker must be deferred or refused. Existing offline forgotten-intent success can remain deferred physical deletion unless the owner selects wider CLI refusal scope. That policy is pending, not an authorized command change.
 
 With the unchanged `fakeWorkers.Owner`, the first proof's synthetic ID `7K3D` has no marker. The origin therefore refuses to stop it, keeps the workspace, and returns the failure. The proof accepts that fail-closed outcome. Its companion test below proves the stop-before-delete path with a fake that does hold a marker.
 
