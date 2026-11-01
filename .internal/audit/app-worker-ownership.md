@@ -1,8 +1,8 @@
 # App worker ownership reproduction and design
 
-Status: Approved reproduction stage, completed November 1, 2026. Production repair is not authorized by this note.
+Status: Approved bounded implementation. Reproduction completed November 1, 2026. The managing decision below authorizes the corrected private repair after the verified 003 merge.
 
-Design status: Independent revision 2 review requested corrections. The coordinator has reconciled its specified technical findings below; owner removal and crash-recovery choices remain pending. This is not independent approval or production authorization. The design below was written on November 1, 2026 by Claude Opus 5.5 (`claude-opus-5-5`) as the Mesh audit 002 design task (coordinator task `9e3a88f4-55de-4b56-a819-579842bb1cd5`). Independent Sol reviews of the original and revised architecture requested changes; their reports are retained in 002-review and 002-review-rev2. The coordinator owns technical reconciliation, owner policy confirmation and any later implementation dispatch. Nothing here authorizes a production edit.
+Design status: Approved for bounded implementation by the managing decision on November 1, 2026, after two independent Sol reviews and coordinator reconciliation of their specified findings. Neither historical review is represented as an APPROVE verdict. The Opus-authored architecture is retained with the coordinator corrections below. The production PR still requires failing-first evidence, an independent code review, all repository gates and merge.
 
 Design source: `origin/main` at `c47b35ce8a6e6e309bec9b99064230873ed86e69`, with immutable proof commit `4c0121d9dbfed459724ce014494340e92798b8c3` imported unchanged as the design branch's parent. The design lane is `/home/shaul/.t3/worktrees/mesh/t3-ce0456b1`, branch `t3/audit-002-app-worker-design`. Design evidence is in `/work/reports/wave-20261101/mesh-audit/002-design/`.
 
@@ -93,7 +93,7 @@ The conditional consequence is this. When the repair below has durably recorded 
 
 ## Design
 
-This section is revision 2 with coordinator corrections from the independent review at `/work/reports/wave-20261101/mesh-audit/002-review-rev2/REVIEW.md`. That review requested changes at `137d3ba506fdc91b5359210f7fe3a3e27744e0e1`. Findings 1 to 3 specify corrections inside the existing marker architecture; finding 4 corrects the owner-facing limits. The original design source remains `c47b35ce8a6e6e309bec9b99064230873ed86e69`. Technical reconciliation is not an approval claim. The policy choices below remain unresolved, and no production work is authorized.
+This section is revision 2 with coordinator corrections from the independent review at `/work/reports/wave-20261101/mesh-audit/002-review-rev2/REVIEW.md`. That review requested changes at `137d3ba506fdc91b5359210f7fe3a3e27744e0e1`. Findings 1 to 3 specify corrections inside the existing marker architecture; finding 4 corrects the owner-facing limits. The original design source remains `c47b35ce8a6e6e309bec9b99064230873ed86e69`. Technical reconciliation did not itself authorize production. The subsequent managing decision below accepts the policy limits and authorizes this bounded repair, preserving independent code review and merge gates.
 
 Revision 1, committed at `c57f2439dab43094693928ebed77458059ff4a8e`, received CHANGES REQUESTED from the independent Sol review at `/work/reports/wave-20261101/mesh-audit/002-review/REVIEW.md`. Its findings 1 to 3 showed that an ID-only stop contract, unchanged lifecycle retention, and per-app operation ownership could not deliver the promised guarantees. Revision 2 changes the architecture in three places and widens the private scope to the worker launcher, the catalog, and the lifecycle. The coordinator should treat the changed scope as needing approval with the fresh review.
 
@@ -256,7 +256,7 @@ Workers survive a daemon crash (ADR 001). The origin runs inside the daemon, and
 
 ### Limitations
 
-1. A crash before the ownership save can leave one orphaned marker per affected launch attempt, across several apps. Session directories can retain logs, scrollback and recovery data; this design gives no small byte bound. A catalogued live attempt can be discovered and handled, but an invisible `.launching` attempt may remain live or lose its workspace through successful empty label lookup. That pre-save limitation remains explicit. Never-ready unrecorded attempts lack exit proof. Manual recovery must establish the exact incarnation ended and all stop/release work quiesced before unpinning; deleting `.owner` blindly is not a safe procedure. Stronger pre-launch durable ownership or automatic recovery is an unresolved owner choice, not an implicit repair task.
+1. A crash before the ownership save can leave one orphaned marker per affected launch attempt, across several apps. Session directories can retain logs, scrollback and recovery data; this design gives no small byte bound. A catalogued live attempt can be discovered and handled, but an invisible `.launching` attempt may remain live or lose its workspace through successful empty label lookup. That pre-save limitation remains explicit. Never-ready unrecorded attempts lack exit proof. Manual recovery must establish the exact incarnation ended and all stop/release work quiesced before unpinning; deleting `.owner` blindly is not a safe procedure. Stronger pre-launch durable ownership or automatic recovery is outside the accepted bounded scope.
 2. A recorded worker that died before writing metadata or opening its socket can never be proved ended. `Stop(X)` fails on every pass. The app keeps its files and record, and Sync reports the error each pass. This applies only to never-ready workers. A worker whose stop was already verified keeps its evidence under decision 2, so it is not in this class.
 3. A host reboot leaves the marked directory. `sessionExit`'s process-group check can prove the end, unless the PID was reused by an unrelated group after the reboot. Then the stop fails closed as in limitation 2.
 4. Restoring an older origin state over a newer one is unsupported. A restored running entry whose marker was released stays fail-closed under the "missing marker" row. It is never stopped and never cleared automatically.
@@ -278,7 +278,7 @@ Workers survive a daemon crash (ADR 001). The origin runs inside the daemon, and
 | New `internal/apps/origin_launch_ownership_test.go`, `internal/daemon/apps_owner_test.go`, `internal/worker/launch_owner_test.go` | Regression matrix below | New files |
 | `.internal/audit/app-worker-ownership.md`, `.internal/plan/07-quality-and-security-wave.md` | Review record and results. One link from the Plan 07 item, which stays open. | Notes |
 
-The two proof tests stay byte-identical. No change to `internal/protocol`, the CLI command set, worker discovery, `go.mod`, `.gates/baseline.json`, or versions. A state file without the new fields loads empty values. No compatibility branch is added. Online physical removal of a pinned ended app worker must be deferred or refused. Existing offline forgotten-intent success can remain deferred physical deletion unless the owner selects wider CLI refusal scope. That policy is pending, not an authorized command change.
+The two proof tests stay byte-identical. No change to `internal/protocol`, the CLI command set, worker discovery, `go.mod`, `.gates/baseline.json`, or versions. A state file without the new fields loads empty values. No compatibility branch is added. Online physical removal of a pinned ended app worker must be deferred or refused. Existing offline forgotten-intent success remains deferred physical deletion by the managing decision. No CLI command or offline-result change is authorized.
 
 With the unchanged `fakeWorkers.Owner`, the first proof's synthetic ID `7K3D` has no marker. The origin therefore refuses to stop it, keeps the workspace, and returns the failure. The proof accepts that fail-closed outcome. Its companion test below proves the stop-before-delete path with a fake that does hold a marker.
 
@@ -323,7 +323,7 @@ These extend the named groups above without creating a placeholder selector. The
 - Expected Release: faults before unlink and after unlink but before successful directory sync. Persist a complete ended marker, reopen and retry it. Assert a current different marker is untouched. Missing-marker and missing-directory retry must finish their respective directory durability barriers before reporting success.
 - Completion drain: repeated successful server restarts and healthy adoption drain old ended claims while preserving the live claim. Cover same-process ended-save failure, failed write and lost acknowledgement on removal save, Release failure/retry and reload, and fence-blocked drain reaching its explicit next-holder call site.
 - Fence: joining safety calls, cancelled waiters, release attempted while a stopper is paused, and the production-boundary Owner/Stop/Wait/retirement barrier. Keep exclusion through actual I/O completion, no directory reuse or replacement unpin, and no stale generation removal. A timeout does not detach unsafe work.
-- Removal policy: owner approval must select either deferred offline forgotten intent with pin preservation on restart, or additional CLI refusal scope. No command behavior is silently selected here. Record the chosen assertion before execution.
+- Removal policy: preserve offline .forgotten success and assert pin preservation when the daemon restarts. Online catalog removal refuses physical removal while pinned. Ordinary sessions are unchanged. No CLI source change or marker-deletion tool is authorized.
 
 ### Commands for the implementation
 
@@ -352,7 +352,7 @@ The two proof commands must pass with no edit to either proof file. The scope ch
 
 ### STOP conditions for the implementation
 
-- PR 324 is not merged, an owner policy choice remains unresolved, or the post-003 guard shows additional relevant drift beyond the reviewed Sync/expireUploads delta.
+- PR 324 is not merged, the managing limits below are exceeded, or the post-003 guard shows additional relevant drift beyond the reviewed Sync/expireUploads delta.
 - Either proof test needs an edit to pass.
 - The repair needs a change to `internal/protocol`, a new dependency, generic worker discovery, or any path outside the scope table.
 - A test needs a real long-running worker outside the test's own scratch, live Mesh, owner data, or the installed daemon.
@@ -380,10 +380,16 @@ Expect MERGED at the recorded merge, an empty main-side proof-path diff, and onl
 3. Is the fence acceptable while worker I/O cooperatively honors its budget, with no admission until every joined action really returns? No hard wall-clock maximum is promised for context-insensitive I/O.
 4. Accept the explicit per-attempt orphan pin and potentially live pre-save workspace limitation, or fund stronger pre-launch recovery? Generic Forget must not blindly remove unknown markers. Any manual procedure first needs exact end and quiescence proof.
 
-### Remaining scope and product decisions
+### Managing scope and product decision
 
-- Revision 2 needs private changes outside the app origin: the worker launcher, the catalog's retirement and removal, the lifecycle's creation plumbing, and paths. Revision 1's "no lifecycle change" boundary could not hold the guarantees. The coordinator should approve the wider internal scope together with the fresh review.
-- Online daemon removal of an ended pinned app worker must refuse physical deletion until durable app release. Offline local removal currently writes `.forgotten` and reports success; catalog pin guards must defer physical removal on restart. Universal refusal would need additional CLI scope and tests. Preserving deferred offline removal versus widening that command behavior is an owner choice, not a decision made in this note. Ordinary-session behavior must remain unchanged.
+Accepted November 1, 2026 in the coordinator conversation. This was the managing chat's decision, not an unanswered owner request.
+
+1. Keep offline mesh rm unchanged. It records .forgotten and succeeds; physical removal of a pinned ended worker directory is deferred until app release. Online removal cannot discard the pin's evidence. No CLI source change is authorized.
+2. Accept the launch-before-durable-save gap for this bounded repair. One crash may leave pins for several affected attempts, with no small byte cap, and an invisible pre-save worker may remain live or lose its workspace. Document exactly those limits and how an operator spots them in the existing Mesh plan or docs. Do not provide a manual marker-deletion tool or instructions to blindly unpin a directory.
+3. Implement the corrected private marker, retention, exact-identity and safety-fence design. Stronger pre-launch ownership and a generic orphan-recovery redesign are outside scope. The implementation starts only after the verified 003 merge and fresh drift check.
+4. Preserve the original failing-first proof, add its marked stop-before-delete companion and specified fault/concurrency coverage, obtain an independent code review, satisfy repository gates and merge. This local design branch remains unpublished until its red proof is made green in the implementation PR.
+
+Operator observations must use actual app errors and session state: an app cleanup error naming an unresolved returned ID, a retained owner-marked session directory or launching marker, and deferred physical deletion after offline forgotten intent. A session command can be alive even if absent from the catalog. Marker presence alone does not prove a live process or a safe removable directory. Never advise rerunning a recipe while ownership is unresolved or deleting the marker without end and quiescence proof.
 
 ### Coordination evidence checked
 
@@ -403,4 +409,4 @@ Revision 1 and revision 2 ran no Go test, build, formatter, integration script, 
 
 ## Coordinator reconciliation receipt
 
-The coordinator took over the completed design worktree only after Opus and both reviewers stopped writing. Only this note changed. Findings 1 to 3 were reconciled inside the reviewed marker architecture using exact-marker binding, durable reservation/release rules and one explicitly assigned ended drain. Finding 4 now states the online/offline behavior and honest per-attempt orphan and live-worker/workspace limits. Proof tests and all production files remain unchanged. No runtime or production approval is claimed. The two genuine owner policy choices were sent to the managing chat; implementation remains gated.
+The coordinator took over the completed design worktree only after Opus and both reviewers stopped writing. Only this note changed. Findings 1 to 3 were reconciled inside the reviewed marker architecture using exact-marker binding, durable reservation/release rules and one explicitly assigned ended drain. Finding 4 now states the online/offline behavior and honest per-attempt orphan and live-worker/workspace limits. Proof tests and all production files remain unchanged. No runtime result or independent APPROVE is claimed. The managing chat subsequently accepted both policy limits and authorized the bounded implementation under the decision recorded above. Production review and merge remain separate gates.
