@@ -188,40 +188,54 @@ jobs:
 
   prove:
     needs: [policy, prepare, context]
+    # Diagnostic branch only, never merged. Each job runs one named source so the
+    # capture reaches its cohort directly inside the unchanged 15-minute job limit.
+    name: capture ${{ matrix.capture }}
     strategy:
       fail-fast: false
       matrix:
-        platform: [linux/amd64, linux/arm64, darwin/arm64]
-        shard: ${{ fromJSON(needs.policy.outputs.shards) }}
         include:
-          - platform: linux/amd64
-            key: linux-amd64
-            runner: ubuntu-24.04
-          - platform: linux/arm64
-            key: linux-arm64
-            runner: ubuntu-24.04-arm
-          - platform: darwin/arm64
-            key: darwin-arm64
-            runner: macos-15
-    runs-on: ${{ matrix.runner }}
+          - capture: v276-a
+            only: v0.1.276
+          - capture: v276-b
+            only: v0.1.276
+          - capture: v307
+            only: v0.1.307
+          - capture: v249
+            only: v0.1.249
+          - capture: v257
+            only: v0.1.257
+    runs-on: macos-15
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.source_sha }}
+      - name: Record existing resources before setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -e "$RUNNER_TEMP/mesh-native"
+          test ! -e "$RUNNER_TEMP/update-proof"
+          test ! -e "$RUNNER_TEMP/diag-evidence"
+          mkdir -p "$RUNNER_TEMP/diag-evidence"
+          ps -A -o pid,ppid,rss,comm > "$RUNNER_TEMP/diag-evidence/processes-before.txt"
+          ls -d /tmp/ms-* > "$RUNNER_TEMP/diag-evidence/scratch-before.txt" 2>/dev/null || true
+          printf '%s\n' 'Supplemental diagnostic, never native acceptance. This job owns mesh-native, update-proof, diag-evidence, one /tmp/ms-* scratch directory and every process started from mesh-native. The cleanup step stops and removes them and records what it checked.' > "$RUNNER_TEMP/diag-evidence/resource-ownership.txt"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: update-native-${{ matrix.key }}
+          name: update-native-darwin-arm64
           path: ${{ runner.temp }}/mesh-native
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: update-rollback-manifest
           path: ${{ runner.temp }}/mesh-native
-      - name: Exercise required sources with the actual native executables
+      - name: Prove every instrument on this runner, then capture one source
         env:
-          PLATFORM: ${{ matrix.platform }}
-          SHARD: ${{ matrix.shard }}
+          PLATFORM: darwin/arm64
           SHARDS: ${{ needs.policy.outputs.shards }}
+          MESH_DIAG_ONLY_SOURCE: ${{ matrix.only }}
+          MESH_DIAG_LIMIT: '2'
         shell: bash
         run: |
           set -euo pipefail
@@ -231,20 +245,56 @@ jobs:
           root="$RUNNER_TEMP/mesh-native"
           chmod +x "$root"/tools/candidate "$root"/tools/startup-fault-candidate "$root"/tools/boundary "$root"/tools/worker-probe
           find "$root/retained" -type f -name mesh -exec chmod +x {} +
+          mkdir -p "$RUNNER_TEMP/update-proof"
+          MESH_DIAG_PHASES=1 "$root/tools/worker-probe" -test.v -test.run='^TestDiagControls$' | tee "$RUNNER_TEMP/diag-evidence/controls.log"
+          grep -Fq -- '--- PASS: TestDiagControls' "$RUNNER_TEMP/diag-evidence/controls.log"
+          export MESH_DIAG_OUTPUT="$RUNNER_TEMP/diag-evidence/phases.log"
           count=$(python3 -c 'import json,os; print(len(json.loads(os.environ["SHARDS"])))')
-          python3 scripts/run-update-proofs.py "$root/tools" "$root/retained.list" "$PLATFORM" "$RUNNER_TEMP/update-proof" --shard "$SHARD" --shards "$count" --manifest "$root/mesh-release-context.json"
+          status=0
+          python3 scripts/run-update-proofs.py "$root/tools" "$root/retained.list" "$PLATFORM" "$RUNNER_TEMP/update-proof" --shard 0 --shards "$count" --manifest "$root/mesh-release-context.json" || status=$?
+          printf '%s\n' "$status" > "$RUNNER_TEMP/diag-evidence/proof-exit.txt"
+          mkdir -p "$RUNNER_TEMP/diag-evidence/logs"
+          find "$RUNNER_TEMP/update-proof" -type f \( -name '*.log' -o -name 'timings.json' -o -name '*.cohort.json' \) -size -400k -exec cp {} "$RUNNER_TEMP/diag-evidence/logs/" \;
+          if [[ -f $MESH_DIAG_OUTPUT ]]; then
+            grep -a -E '^(===|---)|DIAG (round|paired|inspect|CONTROL|daemon)' "$MESH_DIAG_OUTPUT" | cut -c1-1500 || true
+          fi
+      - name: Stop owned processes and remove owned inputs
+        if: always()
+        shell: bash
+        run: |
+          set +e +o pipefail
+          mkdir -p "$RUNNER_TEMP/diag-evidence"
+          pgrep -f "$RUNNER_TEMP/mesh-native/" > "$RUNNER_TEMP/diag-evidence/owned-processes-at-cleanup.txt"
+          pkill -KILL -f "$RUNNER_TEMP/mesh-native/"
+          sleep 2
+          remaining=$(pgrep -f "$RUNNER_TEMP/mesh-native/" | wc -l | tr -d ' ')
+          rm -rf -- "$RUNNER_TEMP/mesh-native" "$RUNNER_TEMP/update-proof"
+          ls -d /tmp/ms-* > "$RUNNER_TEMP/diag-evidence/scratch-after.txt" 2>/dev/null || true
+          ps -A -o pid,ppid,rss,comm > "$RUNNER_TEMP/diag-evidence/processes-after.txt"
+          inputs=absent
+          test ! -e "$RUNNER_TEMP/mesh-native" || inputs=present
+          proof=absent
+          test ! -e "$RUNNER_TEMP/update-proof" || proof=present
+          workers=$(grep -c 'mesh$' "$RUNNER_TEMP/diag-evidence/processes-after.txt")
+          printf '{"ownedProcessesRemaining":%s,"inputs":"%s","proof":"%s","sessionWorkersAfter":%s}\n' "$remaining" "$inputs" "$proof" "$workers" > "$RUNNER_TEMP/diag-evidence/cleanup.json"
+          cat "$RUNNER_TEMP/diag-evidence/cleanup.json"
+          test "$remaining" = 0
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
-          name: update-proofs-${{ matrix.key }}-${{ matrix.shard }}
-          path: ${{ runner.temp }}/update-proof
+          name: mac-runtime-capture-${{ matrix.capture }}
+          path: ${{ runner.temp }}/diag-evidence
           retention-days: 7
-      - name: Remove proof staging
+      - name: Remove the uploaded evidence copy
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/mesh-native" "$RUNNER_TEMP/update-proof"
+        shell: bash
+        run: |
+          rm -rf -- "$RUNNER_TEMP/diag-evidence"
+          test ! -e "$RUNNER_TEMP/diag-evidence"
 
   reader:
     name: Original schema 1 release reader
+    if: false
     needs: [policy, prepare, prove]
     runs-on: ubuntu-24.04
     steps:
