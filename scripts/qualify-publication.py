@@ -138,11 +138,11 @@ def confirm_unpublished(version, run):
         raise ValueError("qualification requires one completed skipped finalizer for the current writer attempt")
 
     # Drafts are absent from this endpoint for an Actions token with contents: read.
-    result = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/{version}"],
+    result = subprocess.run(["gh", "api", "--include", f"repos/{REPO}/releases/tags/{version}"],
                             capture_output=True, timeout=30, check=False)
     if result.returncode == 0:
         raise ValueError("qualification requires a release that has never been published")
-    if not re.search(rb"\(HTTP 404\)\s*\Z", result.stderr):
+    if not re.match(rb"\AHTTP/\d(?:\.\d)? 404(?:[ \t][^\r\n]*)?\r?\n", result.stdout):
         raise ValueError("could not establish that the draft release tag has never been published")
 
 

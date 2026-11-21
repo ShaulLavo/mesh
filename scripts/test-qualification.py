@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FINALIZER = {"name": "Publish tested main commit / Publish verified release", "status": "completed",
              "conclusion": "skipped", "run_attempt": 2}
 WRITER = {"status": "completed", "run_attempt": 2}
-NOT_FOUND = subprocess.CompletedProcess(["gh", "api"], 1, b"", b"gh: Not Found (HTTP 404)\n")
+NOT_FOUND = subprocess.CompletedProcess(["gh", "api", "--include"], 1, b"HTTP/2 404 Not Found\n\r\n", b"")
 
 
 class QualificationTests(unittest.TestCase):
@@ -44,7 +44,8 @@ class QualificationTests(unittest.TestCase):
                 patch.object(qualification.subprocess, "run", return_value=NOT_FOUND) as tag:
             jobs.return_value = [FINALIZER]
             qualification.confirm_unpublished("v0.1.347", 6)
-            tag.assert_called_once()
+            tag.assert_called_once_with(["gh", "api", "--include", "repos/ShaulLavo/mesh/releases/tags/v0.1.347"],
+                                        capture_output=True, timeout=30, check=False)
             for conclusion in (None, "success", "cancelled", "failure"):
                 jobs.return_value = [FINALIZER, FINALIZER | {"conclusion": conclusion, "run_attempt": 1}]
                 with self.subTest(conclusion=conclusion), self.assertRaisesRegex(ValueError, "may have started"):
@@ -53,7 +54,8 @@ class QualificationTests(unittest.TestCase):
             tag.return_value = subprocess.CompletedProcess(["gh", "api"], 0, b'{"draft": false}', b"")
             with self.assertRaisesRegex(ValueError, "never been published"):
                 qualification.confirm_unpublished("v0.1.347", 6)
-            tag.return_value = subprocess.CompletedProcess(["gh", "api"], 1, b"", b"gh: HTTP 404 in error details (HTTP 503)")
+            tag.return_value = subprocess.CompletedProcess(["gh", "api"], 1, b"HTTP/2 503 Service Unavailable\n\r\n",
+                                                           b"gh: Missing release (HTTP 404)")
             with self.assertRaisesRegex(ValueError, "could not establish"):
                 qualification.confirm_unpublished("v0.1.347", 6)
 
