@@ -126,18 +126,24 @@ def native_preflight(spec, name, destination, pin):
 
 
 def confirm_unpublished(version, run):
-    # Drafts are absent from this endpoint for an Actions token with contents: read.
-    try:
-        installed_artifacts.api(f"repos/{REPO}/releases/tags/{version}")
-    except subprocess.CalledProcessError as error:
-        if not re.search(rb"HTTP 404\b", error.stderr or b""):
-            raise
-    else:
-        raise ValueError("qualification requires a release that has never been published")
     jobs = installed_artifacts.pages(f"{ACTIONS}/runs/{run}/jobs?filter=all", "jobs")
+    writer = installed_artifacts.api(f"{ACTIONS}/runs/{run}")
+    if writer.get("status") != "completed":
+        raise ValueError("qualification requires a completed draft writer")
+    attempt = platforms.attempt_number(writer.get("run_attempt"))
     finalizers = [job for job in jobs if matches_producer(job["name"], ("Publish verified release",))]
-    if any(job["conclusion"] != "skipped" for job in finalizers):
+    if any(job.get("status") != "completed" or job.get("conclusion") != "skipped" for job in finalizers):
         raise ValueError("the draft writer has a publication finalizer that may have started")
+    if sum(job.get("run_attempt") == attempt for job in finalizers) != 1:
+        raise ValueError("qualification requires one completed skipped finalizer for the current writer attempt")
+
+    # Drafts are absent from this endpoint for an Actions token with contents: read.
+    result = subprocess.run(["gh", "api", f"repos/{REPO}/releases/tags/{version}"],
+                            capture_output=True, timeout=30, check=False)
+    if result.returncode == 0:
+        raise ValueError("qualification requires a release that has never been published")
+    if not re.search(rb"\(HTTP 404\)\s*\Z", result.stderr):
+        raise ValueError("could not establish that the draft release tag has never been published")
 
 
 def check_snapshot(spec, snapshot):

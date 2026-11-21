@@ -9,6 +9,10 @@ from unittest.mock import patch
 
 qualification = importlib.import_module("qualify-publication")
 ROOT = Path(__file__).resolve().parents[1]
+FINALIZER = {"name": "Publish tested main commit / Publish verified release", "status": "completed",
+             "conclusion": "skipped", "run_attempt": 2}
+WRITER = {"status": "completed", "run_attempt": 2}
+NOT_FOUND = subprocess.CompletedProcess(["gh", "api"], 1, b"", b"gh: Not Found (HTTP 404)\n")
 
 
 class QualificationTests(unittest.TestCase):
@@ -35,19 +39,23 @@ class QualificationTests(unittest.TestCase):
                 qualification.check_artifact(qualification.DRAFT, pin, 6, archive | change)
 
     def test_read_only_replay_rejects_published_or_potentially_published_releases(self):
-        not_found = subprocess.CalledProcessError(1, ["gh", "api"], stderr=b"gh: Not Found (HTTP 404)")
-        with patch.object(qualification.installed_artifacts, "api", side_effect=not_found), \
-                patch.object(qualification.installed_artifacts, "pages") as jobs:
-            job = {"name": "Publish tested main commit / Publish verified release"}
-            jobs.return_value = [job | {"conclusion": "skipped"}]
+        with patch.object(qualification.installed_artifacts, "api", return_value=WRITER), \
+                patch.object(qualification.installed_artifacts, "pages") as jobs, \
+                patch.object(qualification.subprocess, "run", return_value=NOT_FOUND) as tag:
+            jobs.return_value = [FINALIZER]
             qualification.confirm_unpublished("v0.1.347", 6)
+            tag.assert_called_once()
             for conclusion in (None, "success", "cancelled", "failure"):
-                jobs.return_value = [job | {"conclusion": conclusion}]
+                jobs.return_value = [FINALIZER, FINALIZER | {"conclusion": conclusion, "run_attempt": 1}]
                 with self.subTest(conclusion=conclusion), self.assertRaisesRegex(ValueError, "may have started"):
                     qualification.confirm_unpublished("v0.1.347", 6)
-        with patch.object(qualification.installed_artifacts, "api", return_value={"draft": False}), \
-                self.assertRaisesRegex(ValueError, "never been published"):
-            qualification.confirm_unpublished("v0.1.347", 6)
+            jobs.return_value = [FINALIZER]
+            tag.return_value = subprocess.CompletedProcess(["gh", "api"], 0, b'{"draft": false}', b"")
+            with self.assertRaisesRegex(ValueError, "never been published"):
+                qualification.confirm_unpublished("v0.1.347", 6)
+            tag.return_value = subprocess.CompletedProcess(["gh", "api"], 1, b"", b"gh: HTTP 404 in error details (HTTP 503)")
+            with self.assertRaisesRegex(ValueError, "could not establish"):
+                qualification.confirm_unpublished("v0.1.347", 6)
 
     def test_failed_jobs_rerun_uses_exact_handoff_without_guessing_attempt(self):
         with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"):
@@ -56,6 +64,19 @@ class QualificationTests(unittest.TestCase):
             for value in ("", "0:2", "8:0", "8:3"):
                 with self.subTest(value=value), self.assertRaises(ValueError):
                     qualification.parse_handoff(value)
+
+    def test_partial_job_inventory_cannot_establish_that_the_writer_skipped_publication(self):
+        for rows in ([], [FINALIZER | {"run_attempt": 1}], [FINALIZER, FINALIZER]):
+            with self.subTest(rows=rows), patch.object(qualification.installed_artifacts, "api", return_value=WRITER), \
+                    patch.object(qualification.installed_artifacts, "pages", return_value=rows), \
+                    self.assertRaisesRegex(ValueError, "completed skipped finalizer"):
+                qualification.confirm_unpublished("v0.1.347", 6)
+
+    def test_writer_must_be_completed_even_when_a_finalizer_is_skipped(self):
+        with patch.object(qualification.installed_artifacts, "api", return_value=WRITER | {"status": "in_progress"}), \
+                patch.object(qualification.installed_artifacts, "pages", return_value=[FINALIZER]), \
+                self.assertRaisesRegex(ValueError, "completed draft writer"):
+            qualification.confirm_unpublished("v0.1.347", 6)
 
     def test_qualification_has_only_read_permissions_and_the_release_gate_stays_required(self):
         workflows = ROOT / ".github/workflows"
