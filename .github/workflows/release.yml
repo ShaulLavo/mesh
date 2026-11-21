@@ -11,6 +11,14 @@ on:
         description: Optional explicit stable version for a non-patch release
         required: false
         type: string
+      prepared_packages:
+        description: Optional same-run package artifact from the main packaging job
+        default: ''
+        type: string
+      prepared_tools:
+        description: Optional same-run SOURCE tool artifact from the main packaging job
+        default: ''
+        type: string
   workflow_dispatch:
     inputs:
       source_sha:
@@ -42,6 +50,7 @@ jobs:
       source: ${{ steps.reserve.outputs.source }}
       version: ${{ steps.reserve.outputs.version }}
       previous_tag: ${{ steps.reserve.outputs.previous_tag }}
+      previous_source: ${{ steps.reserve.outputs.previous_source }}
       baseline_assets: ${{ steps.reserve.outputs.baseline_assets }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,7 +86,29 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - id: download-prepared-packages
+        if: inputs.prepared_packages != '' && github.repository == 'ShaulLavo/mesh' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ inputs.prepared_packages }}
+          path: ${{ runner.temp }}/release-preparation-packages
+          digest-mismatch: error
+      - id: reuse-prepared-packages
+        name: Match prepared packages to the actual reservation
+        if: steps.download-prepared-packages.outcome == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ needs.reserve.outputs.source }}
+          VERSION: ${{ needs.reserve.outputs.version }}
+          PREVIOUS: ${{ needs.reserve.outputs.previous_tag }}
+          PREVIOUS_SOURCE: ${{ needs.reserve.outputs.previous_source }}
+        run: |
+          python3 -B scripts/prototype-release-preparation.py reuse-packages "$RUNNER_TEMP/release-preparation-packages" \
+            "$SOURCE" dist "$VERSION" "$PREVIOUS" "$PREVIOUS_SOURCE"
       - name: Build without publishing
+        if: steps.reuse-prepared-packages.outcome != 'success'
         uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
           version: v2.18.0
@@ -114,7 +145,7 @@ jobs:
           retention-days: 7
       - name: Remove candidate intake staging
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/release-candidate"
+        run: rm -rf -- "$RUNNER_TEMP/release-candidate" "$RUNNER_TEMP/release-preparation-packages"
 
   reconcile-cask:
     name: Reconcile published Cask
@@ -155,6 +186,7 @@ jobs:
       draft: true
       baseline_assets: ${{ needs.reserve.outputs.baseline_assets }}
       candidate_artifact: ${{ needs.build.outputs.candidate-artifact }}
+      prepared_tools: ${{ inputs.prepared_tools }}
 
   publish:
     name: Sign complete release draft

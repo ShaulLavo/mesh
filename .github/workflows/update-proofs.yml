@@ -21,6 +21,9 @@ on:
       candidate_artifact:
         default: ''
         type: string
+      prepared_tools:
+        default: ''
+        type: string
 
     outputs:
       worker_artifact_source:
@@ -76,9 +79,34 @@ jobs:
           path: ~/.cache/mesh-release-evidence
           key: mesh-route-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: mesh-route-evidence-
-      - name: Prepare the explicit SOURCE metadata and route tools
+      - id: download-prepared-tools
+        if: inputs.draft && inputs.prepared_tools != '' && github.repository == 'ShaulLavo/mesh' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ inputs.prepared_tools }}
+          path: ${{ runner.temp }}/release-preparation-tools
+          digest-mismatch: error
+      - id: reuse-prepared-tools
+        name: Verify the prepared SOURCE tools
+        if: steps.download-prepared-tools.outcome == 'success'
+        continue-on-error: true
         run: |
-          scripts/build-source-release-tools.sh "$RUNNER_TEMP/history-tools" linux/amd64
+          mkdir -p "$RUNNER_TEMP/history-tools"
+          python3 -B scripts/prototype-release-preparation.py reuse-tools "$RUNNER_TEMP/release-preparation-tools" \
+            "$MESH_RELEASE_TOOL_SOURCE" "$RUNNER_TEMP/history-tools/linux-amd64"
+      - id: restore-prepared-history
+        if: steps.reuse-prepared-tools.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/mesh-prepared-history
+          key: mesh-prepared-history-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Build the SOURCE metadata and route tools if needed
+        if: steps.reuse-prepared-tools.outcome != 'success'
+        run: scripts/build-source-release-tools.sh "$RUNNER_TEMP/history-tools" linux/amd64
+      - name: Configure the explicit SOURCE metadata and route tools
+        run: |
           echo "MESH_RELEASE_TOOL=$RUNNER_TEMP/history-tools/linux-amd64/mesh-release-sign" >> "$GITHUB_ENV"
           echo "MESH_RELEASE_TRUST_CACHE=$RUNNER_TEMP/history-trust" >> "$GITHUB_ENV"
       - name: Prepare authenticated trust before reading signed history
@@ -98,6 +126,7 @@ jobs:
           PREVIOUS: ${{ inputs.previous_tag }}
           DRAFT: ${{ inputs.draft }}
           BASELINE_ASSETS: ${{ inputs.baseline_assets }}
+          MESH_PREPARED_HISTORY_CACHE: ${{ steps.restore-prepared-history.outputs.cache-hit == 'true' && format('{0}/mesh-prepared-history', runner.temp) || '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -142,7 +171,9 @@ jobs:
           retention-days: 7
       - name: Remove policy staging
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/mesh-policy" "$RUNNER_TEMP/history-tools" "$RUNNER_TEMP/history-trust"
+        run: |
+          rm -rf -- "$RUNNER_TEMP/mesh-policy" "$RUNNER_TEMP/history-tools" "$RUNNER_TEMP/history-trust" \
+            "$RUNNER_TEMP/release-preparation-tools" "$RUNNER_TEMP/mesh-prepared-history"
 
   prepare:
     needs: policy

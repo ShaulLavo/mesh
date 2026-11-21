@@ -159,6 +159,7 @@ def reject_mutation(ci, recovery, mutated):
 
 
 def check_mutations(ci, recovery):
+    publication = JOB(ci, "publish")
     mutations = (
         ci.replace("  integration:\n", "  integration:\n    needs: race\n", 1),
         ci.replace("needs: [race, integration]", "needs: [race]", 1),
@@ -178,8 +179,8 @@ def check_mutations(ci, recovery):
         ci.replace("needs.gate.result == 'success' && ", "", 1),
         ci.replace("!cancelled()", "true", 1),
         ci.replace("!cancelled()", "always()", 1),
-        ci.replace("github.event_name == 'push'", "true", 1),
-        ci.replace("github.ref == 'refs/heads/main'", "true", 1),
+        ci.replace(publication, publication.replace("github.event_name == 'push'", "true", 1)),
+        ci.replace(publication, publication.replace("github.ref == 'refs/heads/main'", "true", 1)),
     )
     for mutated in mutations:
         reject_mutation(ci, recovery, mutated)

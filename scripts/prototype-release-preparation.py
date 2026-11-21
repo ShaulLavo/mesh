@@ -1,10 +1,7 @@
-#!/usr/bin/env python3
-"""Measure read-only release preparation. Output is local experiment data."""
+"""Prepare and check read-only release inputs before the draft build."""
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -12,8 +9,16 @@ import sys
 import tarfile
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from fixtures import draft_intake, release_documents, release_tool
+from fixtures import (
+    draft_intake,
+    installed_artifacts,
+    release_documents,
+    release_tool,
+    release_version,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 GORELEASER_VERSION = "2.18.0"
@@ -21,7 +26,8 @@ CASK = "homebrew/Casks/mesh.rb"
 FILES = draft_intake.NAMES + (CASK,)
 TOOLS = ("mesh-release-sign", "mesh-release-routes", "release-tool.json")
 SHA = re.compile(r"[0-9a-f]{40}")
-TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+REPOSITORY = "ShaulLavo/mesh"
+CI_WORKFLOW = REPOSITORY + "/.github/workflows/ci.yml@refs/heads/main"
 
 
 def git(repo, *args):
@@ -29,9 +35,10 @@ def git(repo, *args):
 
 
 def tag_parts(tag):
-    if not TAG.fullmatch(tag):
+    parts = release_version.parts(tag)
+    if parts is None:
         raise ValueError("expected a stable release version")
-    return tuple(map(int, tag[1:].split(".")))
+    return parts
 
 
 def binding(args):
@@ -122,7 +129,7 @@ def history_binding(directory, expected):
     return {"inventorySha256": release_tool.digest(inventory), "releaseCount": len(history)}
 
 
-def prepare_history(work, output, expected, env, token):
+def prepare_history(work, output, expected, env, token, cache):
     # A tag changes Go's embedded module version even when the source tree is identical.
     checkout(work, expected["source"])
     target = release_tool.native_target()
@@ -141,13 +148,13 @@ def prepare_history(work, output, expected, env, token):
     env |= {"MESH_RELEASE_TOOL": str(tool), "MESH_RELEASE_TRUST_CACHE": str(history / "trust"), "GH_TOKEN": token}
     history.mkdir()
     for _ in range(4):
-        status = subprocess.run([tool, "refresh", env["MESH_RELEASE_TRUST_CACHE"]], cwd=work, env=env).returncode
+        status = subprocess.run([tool, "refresh", env["MESH_RELEASE_TRUST_CACHE"]], cwd=work, env=env, check=False).returncode
         if status != 75:
             break
     if status:
         raise ValueError(f"history trust refresh failed with status {status}")
     subprocess.run([sys.executable, "scripts/acquire-release-history.py", history / "documents",
-                    history / "cache", history / "history.json"], cwd=work, env=env, check=True)
+                    cache or history / "cache", history / "history.json"], cwd=work, env=env, check=True)
     return result | {"history": history_binding(history, expected)}
 
 
@@ -175,7 +182,8 @@ def prepare(args, expected):
         scratch = Path(temporary)
         package_job = pool.submit(timed, prepare_packages, scratch / "package", args.directory / "dist",
                                   expected, args.goreleaser, env)
-        history_job = pool.submit(timed, prepare_history, scratch / "history", args.directory, expected, env, token)
+        history_job = pool.submit(timed, prepare_history, scratch / "history", args.directory, expected,
+                                  env, token, args.cache)
         packages, package_time = package_job.result()
         history, history_time = history_job.result()
     result = {"binding": expected, "packages": packages, **history,
@@ -206,24 +214,129 @@ def compare(args, expected):
     return result
 
 
+def producer(source):
+    context = {"GITHUB_REPOSITORY": REPOSITORY, "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main",
+               "GITHUB_WORKFLOW_REF": CI_WORKFLOW, "RUNNER_ENVIRONMENT": "github-hosted", "GITHUB_SHA": source}
+    if not SHA.fullmatch(source) or any(os.environ.get(name) != value for name, value in context.items()):
+        raise ValueError("release preparation requires the hosted Mesh main push for this exact source")
+    run = int(os.environ["GITHUB_RUN_ID"])
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    if run <= 0 or attempt <= 0:
+        raise ValueError("release preparation requires the exact workflow run and attempt")
+    return {"source": source, "run": run, "attempt": attempt}
+
+
+def published_pin(release, tag, source):
+    if (release.get("tag_name") != tag or release.get("target_commitish") != source
+            or release.get("draft") is not False or release.get("prerelease") is not False
+            or type(release.get("id")) is not int or release["id"] <= 0):
+        raise ValueError("published history differs from the expected predecessor")
+    assets = [item for item in release["assets"] if item["name"] in release_documents.PHYSICAL]
+    if sorted(item["name"] for item in assets) != sorted(release_documents.PHYSICAL):
+        raise ValueError("published predecessor is missing its signed metadata assets")
+    for item in assets:
+        draft_intake.validate_asset(item)
+    fields = ("id", "size", "digest")
+    return {"release": release["id"], "assets": {item["name"]: {key: item[key] for key in fields} for item in assets}}
+
+
+def latest():
+    return installed_artifacts.api(f"repos/{REPOSITORY}/releases/latest")
+
+
+def propose(args):
+    maker = producer(args.source)
+    if git(ROOT, "rev-parse", "HEAD") != args.source:
+        raise ValueError("release preparation requires the exact checked-out source")
+    if git(ROOT, "diff-tree", "--no-commit-id", "--name-only", "-r", args.source) == "Casks/mesh.rb":
+        raise ValueError("a Cask-only update has no candidate package")
+    release = latest()
+    args.previous_tag = release["tag_name"]
+    args.previous_source = release["target_commitish"]
+    pin = published_pin(release, args.previous_tag, args.previous_source)
+    tags = git(ROOT, "for-each-ref", "--format=%(refname:short)%09%(*objectname)%09%(objectname)", "refs/tags")
+    args.version = release_version.version(args.source, args.previous_tag, tags.splitlines())
+    args.skip_history = False
+    expected = binding(args)
+    result = prepare(args, expected)
+    snapshot = args.directory / "history/documents" / (args.previous_tag + ".physical.json")
+    history = json.loads(snapshot.read_bytes())
+    if published_pin(history, args.previous_tag, args.previous_source) != pin:
+        raise ValueError("published predecessor changed during release preparation")
+    (args.directory / "tools/linux-amd64/producer.json").write_text(json.dumps(maker) + "\n")
+    result.update(producer=maker, predecessor=pin)
+    (args.directory / "preparation.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
+def reuse_packages(args, expected):
+    maker = producer(expected["source"])
+    staged = args.directory
+    saved = json.loads((staged / "preparation.json").read_bytes())
+    if saved["producer"] != maker or saved["binding"] != expected:
+        raise ValueError("prepared packages belong to another producer or reservation")
+    previous_tag, previous_source = expected["previousTag"], expected["previousSource"]
+    if published_pin(latest(), previous_tag, previous_source) != saved["predecessor"]:
+        raise ValueError("published predecessor metadata changed after preparation")
+    if package_inventory(staged / "dist", expected) != saved["packages"]:
+        raise ValueError("prepared package archive or executable bytes changed")
+    (staged / "dist").rename(args.destination)
+
+
+def reuse_tools(args):
+    maker = producer(args.source)
+    staged = args.directory
+    if {path.name for path in staged.iterdir()} != {*TOOLS, "producer.json"}:
+        raise ValueError("prepared source tools have an unexpected inventory")
+    if json.loads((staged / "producer.json").read_bytes()) != maker:
+        raise ValueError("prepared source tools belong to another producer")
+    for name in TOOLS:
+        if (staged / name).is_symlink() or not (staged / name).is_file():
+            raise ValueError("prepared source tool must be a regular file")
+    for name in TOOLS[:2]:
+        (staged / name).chmod(0o755)
+    release_tool.verify(staged, args.source, maker["run"], "source")
+    record = json.loads((staged / "release-tool.json").read_bytes())
+    if set(record["companions"]) != {"mesh-release-routes"}:
+        raise ValueError("prepared source tools require the pinned route tool")
+    (staged / "producer.json").unlink()
+    staged.rename(args.destination)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="operation", required=True)
-    for operation in ("prepare", "compare"):
+    for operation in ("prepare", "compare", "propose", "reuse-packages", "reuse-tools"):
         command = commands.add_parser(operation)
         command.add_argument("directory", type=lambda value: Path(value).absolute())
         command.add_argument("source")
+        if operation in ("reuse-packages", "reuse-tools"):
+            command.add_argument("destination", type=Path)
+        if operation in ("propose", "reuse-tools"):
+            continue
         command.add_argument("version")
         command.add_argument("previous_tag")
         command.add_argument("previous_source")
-    commands.choices["prepare"].add_argument("--goreleaser", default="goreleaser")
+    for operation in ("prepare", "propose"):
+        commands.choices[operation].add_argument("--goreleaser", default="goreleaser")
+        commands.choices[operation].add_argument("--cache", type=lambda value: Path(value).absolute())
     commands.choices["prepare"].add_argument("--skip-history", action="store_true",
                                              help="run only the local package and tool control")
     commands.choices["compare"].add_argument("--writer-dist", type=Path,
                                              help="compare with an independent local build")
     args = parser.parse_args()
-    execute = prepare if args.operation == "prepare" else compare
-    print(json.dumps(execute(args, binding(args)), indent=2))
+    if args.operation == "reuse-tools":
+        reuse_tools(args)
+        return
+    if args.operation == "reuse-packages":
+        reuse_packages(args, binding(args))
+        return
+    if args.operation == "propose":
+        result = propose(args)
+    else:
+        execute = prepare if args.operation == "prepare" else compare
+        result = execute(args, binding(args))
+    print(json.dumps(result, indent=2))
 
 
 if __name__ == "__main__":

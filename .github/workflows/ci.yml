@@ -509,26 +509,90 @@ jobs:
     if: ${{ !inputs.client_interrupt && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     name: Packaging contract
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      prepared-packages: ${{ steps.prepared-packages.outcome == 'success' && steps.prepared-packages.outputs.artifact-id || '' }}
+      prepared-tools: ${{ steps.prepared-tools.outcome == 'success' && steps.prepared-tools.outputs.artifact-id || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: true
+      - id: prepare-goreleaser
+        if: github.repository == 'ShaulLavo/mesh' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        with:
+          version: v2.18.0
+          install-only: true
+      - if: steps.prepare-goreleaser.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/mesh-prepared-history
+          key: mesh-prepared-history-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: mesh-prepared-history-
+      - name: Prepare versioned packages and published history
+        id: prepare-release
+        if: steps.prepare-goreleaser.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B scripts/prototype-release-preparation.py propose "$RUNNER_TEMP/release-preparation" "$GITHUB_SHA" \
+            --cache "$RUNNER_TEMP/mesh-prepared-history"
+          cp -a "$RUNNER_TEMP/release-preparation/dist" dist
       - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        if: steps.prepare-release.outcome != 'success'
         with:
           version: v2.18.0
           args: release --snapshot --clean
       - name: Verify default-branch failure fixtures
-        run: python3 scripts/test-check-default-branch.py
+        run: |
+          python3 scripts/test-check-default-branch.py
+          python3 -B scripts/test-prototype-release-preparation.py
       - name: Require main as the repository default branch
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/check-default-branch.py '${{ github.repository }}'
       - name: Verify release and installer contracts
         run: ./scripts/check-packaging.sh dist
+      - id: prepared-packages
+        if: steps.prepare-release.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-preparation-packages-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/release-preparation/preparation.json
+            ${{ runner.temp }}/release-preparation/dist
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - id: prepared-tools
+        if: steps.prepare-release.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-preparation-tools-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-preparation/tools/linux-amd64
+          if-no-files-found: error
+          retention-days: 7
+      - if: steps.prepared-tools.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/mesh-prepared-history
+          key: mesh-prepared-history-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Remove release preparation staging
+        if: always() && steps.prepare-goreleaser.outcome == 'success'
+        run: rm -rf -- "$RUNNER_TEMP/release-preparation" "$RUNNER_TEMP/mesh-prepared-history"
 
   helper-recovery:
     needs: [changes, mac-turn]
@@ -567,6 +631,9 @@ jobs:
     if: ${{ always() && !inputs.client_interrupt }}
     needs: [changes, app-pill, test, socket-portability, auth-cutover, machine-naming, helper-recovery, update-proofs, installed-catchup, gates, vulnerability, packaging]
     runs-on: ubuntu-24.04
+    outputs:
+      prepared-packages: ${{ needs.packaging.outputs.prepared-packages }}
+      prepared-tools: ${{ needs.packaging.outputs.prepared-tools }}
     steps:
       - name: Require a ready PR
         if: github.event_name == 'pull_request' && github.event.pull_request.draft
@@ -637,3 +704,5 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       source_sha: ${{ github.sha }}
+      prepared_packages: ${{ needs.gate.outputs.prepared-packages }}
+      prepared_tools: ${{ needs.gate.outputs.prepared-tools }}
