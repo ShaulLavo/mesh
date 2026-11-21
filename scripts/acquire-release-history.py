@@ -4,15 +4,21 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 import pathlib
 import re
 import subprocess
 import sys
-import threading
 import tempfile
-import os
+import threading
 
-from fixtures import published_releases, release_documents, release_tool, release_worker_groups, release_worker_index
+from fixtures import (
+    published_releases,
+    release_documents,
+    release_tool,
+    release_worker_groups,
+    release_worker_index,
+)
 
 REPOSITORY = "ShaulLavo/mesh"
 TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
@@ -45,6 +51,32 @@ def download(url, limit):
     return published_releases.download(url, limit)
 
 
+def prepared_asset(key, limit):
+    directory = os.environ.get("MESH_PREPARED_HISTORY_CACHE")
+    if not directory:
+        return None
+    path = pathlib.Path(directory) / key
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > limit:
+            return None
+        with path.open("rb") as source:
+            data = source.read(limit + 1)
+    except OSError:
+        return None
+    return data if len(data) <= limit and digest(data) == key else None
+
+
+def store_content(cache, key, data):
+    descriptor, name = tempfile.mkstemp(prefix=".asset-", dir=cache)
+    staging = pathlib.Path(name)
+    try:
+        with os.fdopen(descriptor, "wb") as temporary:
+            temporary.write(data)
+        staging.replace(cache / key)
+    finally:
+        staging.unlink(missing_ok=True)
+
+
 def cache_asset(asset, cache, limit):
     if type(asset.get("id")) is not int or asset["id"] <= 0:
         raise ValueError("invalid immutable asset ID")
@@ -68,18 +100,18 @@ def cache_asset(asset, cache, limit):
             raise ValueError(f"corrupt immutable cache: {key}")
         asset["digest"] = "sha256:" + key
         return data, True
-    data = download(asset["browser_download_url"], limit)
+    data = prepared_asset(key, limit) if expected else None
+    hit = data is not None
+    if not hit:
+        data = download(asset["browser_download_url"], limit)
     actual = digest(data)
     if key and key != actual:
         raise ValueError(f"asset digest changed: {asset['name']}")
-    destination = cache / actual
-    temporary = cache / f".{actual}.tmp"
-    temporary.write_bytes(data)
-    temporary.replace(destination)
+    store_content(cache, actual, data)
     asset["digest"] = "sha256:" + actual
     if not expected:
         mapping.write_text(json.dumps({"identity": identity, "sha256": actual}) + "\n")
-    return data, False
+    return data, hit
 
 
 def route_asset(name):

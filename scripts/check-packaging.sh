@@ -329,6 +329,13 @@ check_release_dist() {
   done
 }
 
+if [[ ${1:-} == --dist-only ]]; then
+  [[ $# -eq 2 ]] || fail 'usage: scripts/check-packaging.sh --dist-only DIST'
+  check_release_dist "$2"
+  echo 'PASS: release archives'
+  exit 0
+fi
+
 check_source_contract
 check_cross_builds
 check_demo_commands

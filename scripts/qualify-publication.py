@@ -57,12 +57,14 @@ def expected_pins(mode):
     raise ValueError("qualification mode must be native or readers")
 
 
-def successful_producer(name, jobs, attempt, created):
-    matching = [job for job in jobs if matches_producer(job["name"], PRODUCERS[name])
+def successful_producer(name, jobs, attempt, created, expected=None):
+    expected = PRODUCERS[name] if expected is None else expected
+    matching = [job for job in jobs if matches_producer(job["name"], expected)
                 and job["status"] == "completed" and job["conclusion"] == "success" and job["run_attempt"] == attempt
                 and timestamp(job["started_at"]) <= timestamp(created) <= timestamp(job["completed_at"])]
     if len(matching) != 1:
         raise ValueError(f"{name} was not uploaded during its unique successful producer job in attempt {attempt}")
+    return matching[0]
 
 
 def matches_producer(name, expected):

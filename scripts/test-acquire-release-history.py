@@ -2,10 +2,11 @@
 import hashlib
 import importlib.util
 import json
-from pathlib import Path
+import os
 import tempfile
 import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("history", Path(__file__).with_name("acquire-release-history.py"))
@@ -51,6 +52,36 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(data, b"replacement")
             self.assertFalse(hit)
             self.assertEqual(download.call_count, 1)
+
+    def test_prepared_bytes_require_the_fresh_api_digest(self):
+        seed = self.cache / "prepared"
+        seed.mkdir()
+        (seed / self.digest).write_bytes(self.data)
+        with mock.patch.dict(os.environ, MESH_PREPARED_HISTORY_CACHE=str(seed)), mock.patch.object(HISTORY, "download") as download:
+            self.assertEqual(HISTORY.cache_asset(self.asset, self.cache, 100), (self.data, True))
+        download.assert_not_called()
+        self.assertEqual((self.cache / self.digest).read_bytes(), self.data)
+        self.assertFalse(list(self.cache.glob(".asset-*")))
+
+    def test_missing_corrupt_or_unpinned_prepared_bytes_fall_back_to_live_download(self):
+        seed = self.cache / "prepared"
+        seed.mkdir()
+        for mode in ("missing", "corrupt", "no-api-digest"):
+            cache = self.cache / mode
+            cache.mkdir()
+            self.prepare_seed_for_mode(seed, mode)
+            asset = self.asset | {"digest": None} if mode == "no-api-digest" else self.asset.copy()
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, MESH_PREPARED_HISTORY_CACHE=str(seed)), \
+                    mock.patch.object(HISTORY, "download", return_value=self.data) as download:
+                self.assertEqual(HISTORY.cache_asset(asset, cache, 100), (self.data, False))
+            download.assert_called_once()
+
+    def prepare_seed_for_mode(self, seed, mode):
+        path = seed / self.digest
+        if mode == "missing":
+            path.unlink(missing_ok=True)
+            return
+        path.write_bytes(b"corrupt" if mode == "corrupt" else self.data)
 
     def test_acquisition_and_api_digest_failure_block_the_release(self):
         with mock.patch.object(HISTORY, "download", side_effect=RuntimeError("bounded acquisition failed")):

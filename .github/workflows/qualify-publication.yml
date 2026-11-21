@@ -7,6 +7,12 @@ on:
       - '.github/workflows/qualify-publication.yml'
       - '.internal/evidence/mesh-ci-slim-publication.json'
       - 'scripts/qualify-publication.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Prospective version for read-only release input qualification
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -17,14 +23,15 @@ defaults:
     shell: bash
 
 env:
-  MESH_HARNESS_SOURCE: ${{ github.event.pull_request.head.sha }}
+  MESH_HARNESS_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
   MESH_PUBLICATION_QUALIFICATION: 'true'
   PYTHONDONTWRITEBYTECODE: '1'
   SPEC: .internal/evidence/mesh-ci-slim-publication.json
 
 jobs:
   prepare:
-    name: Check replay controls and authenticate writer inputs
+    name: ${{ github.event_name == 'workflow_dispatch' && 'Prepare read-only release inputs' || 'Check replay controls and authenticate writer inputs' }}
+    if: github.event_name == 'pull_request' || (github.repository == 'ShaulLavo/mesh' && github.ref_type == 'branch')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
@@ -35,8 +42,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.MESH_HARNESS_SOURCE }}
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
           persist-credentials: false
       - name: Run deterministic qualification and release wiring controls
+        if: github.event_name == 'pull_request'
         run: |
           for test in publication-jobs publication-workflow qualification release-signing installed-gate-wiring ci-scheduling native-eperm-policy prepare-release-baselines; do
             python3 "scripts/test-${test}.py" || exit
@@ -60,11 +69,50 @@ jobs:
           path: ${{ runner.temp }}/qualification.noindex/plan.json
           retention-days: 7
           if-no-files-found: error
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          version: v2.18.0
+          install-only: true
+      - name: Build versioned packages and source tools
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          python3 -B scripts/test-prototype-release-preparation.py
+          python3 -B scripts/prototype-release-preparation.py qualify \
+            "$RUNNER_TEMP/release-input-qualification" "$MESH_HARNESS_SOURCE" "$VERSION"
+      - name: Upload release input qualification
+        id: release-inputs
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-preparation-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-input-qualification
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Record the archive pin for read-only audit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          ARTIFACT_ID: ${{ steps.release-inputs.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.release-inputs.outputs.artifact-digest }}
+        run: |
+          printf 'Run %s, attempt %s, artifact %s, digest sha256:%s\n' \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARTIFACT_ID" "${ARTIFACT_DIGEST#sha256:}" >> "$GITHUB_STEP_SUMMARY"
       - name: Remove authenticated snapshot, reader packets and staging
         if: always()
         run: |
           rm -rf -- "$RUNNER_TEMP/qualification.noindex"
           test ! -e "$RUNNER_TEMP/qualification.noindex"
+          rm -rf -- "$RUNNER_TEMP/release-input-qualification"
+          test ! -e "$RUNNER_TEMP/release-input-qualification"
 
   native:
     name: Replay ${{ needs.prepare.outputs.coverage }} (${{ matrix.platform }})
