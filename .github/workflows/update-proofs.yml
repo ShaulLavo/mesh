@@ -417,15 +417,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PYTHONDONTWRITEBYTECODE=1
-          if [[ $DRAFT != true || $PLATFORM != darwin/arm64 ]]; then
-            scratch=$(mktemp -u /tmp/ms-XXXXXX).noindex && mkdir -m 700 "$scratch"
-            trap 'rm -rf -- "$scratch"' EXIT
-            export TMPDIR="$scratch" MESH_SHORT_TMP="$scratch"
-            if [[ -n ${MESH_WORKER_EPERM_LEDGER:-} ]]; then
-              python3 scripts/native-eperm-policy.py begin "$RUNNER_TEMP/update-proof" "$scratch"
-              trap 'status=$?; python3 scripts/native-eperm-policy.py returned "$RUNNER_TEMP/update-proof" "$status"' EXIT
-            fi
+          scratch=$(mktemp -u /tmp/ms-XXXXXX).noindex && mkdir -m 700 "$scratch"
+          trap 'rm -rf -- "$scratch"' EXIT
+          export TMPDIR="$scratch" MESH_SHORT_TMP="$scratch" PYTHONDONTWRITEBYTECODE=1
+          if [[ -n ${MESH_WORKER_EPERM_LEDGER:-} ]]; then
+            python3 scripts/native-eperm-policy.py begin "$RUNNER_TEMP/update-proof" "$scratch"
+            trap 'status=$?; python3 scripts/native-eperm-policy.py returned "$RUNNER_TEMP/update-proof" "$status"' EXIT
           fi
           root="$RUNNER_TEMP/mesh-native.noindex"
           args=(--manifest "$root/mesh-release-context.json")
@@ -434,13 +431,9 @@ jobs:
             args+=(--batch)
           fi
           chmod +x "$root"/tools/candidate "$root"/tools/startup-fault-candidate "$root"/tools/boundary "$root"/tools/worker-probe
-          find "$root/retained" -type f -name mesh -exec chmod 755 {} +
+          find "$root/retained" -type f -name mesh -exec chmod +x {} +
           count=$(python3 -c 'import json,os; print(len(json.loads(os.environ["SHARDS"])))')
-          prove=(python3 scripts/run-update-proofs.py "$root/tools" "$root/retained.list" "$PLATFORM" "$RUNNER_TEMP/update-proof" --shard "$SHARD" --shards "$count" "${args[@]}")
-          if [[ $DRAFT == true && $PLATFORM == darwin/arm64 ]]; then
-            exec "${prove[@]}" --parallel
-          fi
-          "${prove[@]}"
+          python3 scripts/run-update-proofs.py "$root/tools" "$root/retained.list" "$PLATFORM" "$RUNNER_TEMP/update-proof" --shard "$SHARD" --shards "$count" "${args[@]}"
       - name: Audit control and diagnostic ownership before removing native payloads
         id: eperm-cleanup
         if: always() && matrix.platform == 'linux/amd64'

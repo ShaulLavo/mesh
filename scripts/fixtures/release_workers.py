@@ -8,7 +8,6 @@ from pathlib import Path
 import signal
 import socket
 import sqlite3
-import stat
 import struct
 import subprocess
 import sys
@@ -166,8 +165,7 @@ def start_one(state, config, item, index, host, record, path):
 
 def start_selected(state, config, item, index, host, record, path, ledger):
     binary = Path(item["binary"])
-    if stat.S_IMODE(binary.stat().st_mode) != 0o755:
-        binary.chmod(0o755)
+    binary.chmod(0o755)
     environment = dict(os.environ, MESH_STATE_DIR=str(state), MESH_CONFIG_DIR=str(config), MESH_HOST_ID=host)
     reservation = reserve_worker(binary, state, index, environment)
     session = reservation["id"]
