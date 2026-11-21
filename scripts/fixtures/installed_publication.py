@@ -26,8 +26,9 @@ def require_main():
         raise RuntimeError("real draft installation requires an approved main-only hosted publication caller")
 
 
-def stage(root, output, native, version, source):
-    require_main()
+def stage(root, output, native, version, source, *, qualification=False):
+    if not qualification:
+        require_main()
     directory = Path(os.environ["MESH_PUBLICATION_DRAFT"])
     release = draft_intake.verify(directory, version, source, signed=True, run=int(os.environ["MESH_PUBLICATION_RUN"]))
     if directory.name != version:
@@ -221,18 +222,18 @@ def start_origin(root, output, releases, version):
 
 
 def prove_platform(root, output, native, version, source, preparer, registry, probe, plan_path, plan_sha256):
-    releases = stage(root, output, native, version, source)
+    plan = release_publication_platform.load_plan(plan_path, plan_sha256)
+    writer_run, evidence_run = int(os.environ["MESH_PUBLICATION_RUN"]), plan["evidenceRun"]
+    release_publication_platform.require_execution(writer_run, evidence_run)
+    releases = stage(root, output, native, version, source, qualification=writer_run != evidence_run)
     directory = releases.directory / version
     context = release_worker_completion.release_context(directory)
     index = json.loads((directory / "mesh-worker-groups.json").read_bytes())
     snapshot = json.loads((output / "draft-intake.json").read_bytes())
-    plan = release_publication_platform.load_plan(plan_path, plan_sha256)
     inventory = release_publication_platform.validate_plan_platform(plan, directory, native,
         os.environ["MESH_HARNESS_SOURCE"], snapshot, context, index)
-    binding = release_publication_platform.job_binding(native, int(os.environ["GITHUB_RUN_ID"]),
+    binding = release_publication_platform.job_binding(native, evidence_run,
         int(os.environ["GITHUB_RUN_ATTEMPT"]), plan_sha256)
-    if binding["run"] != snapshot["intake_run"]:
-        raise ValueError("native publication must run in the signed draft's writer run")
     cases = {task["id"]: task["prior"] for task in inventory["tasks"] if "prior" in task}
     routes = [task for task in inventory["tasks"] if "group" in task]
     with start_origin(root, output, releases, version) as origin:

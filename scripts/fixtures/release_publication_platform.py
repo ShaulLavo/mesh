@@ -1,5 +1,6 @@
 """Deterministic post-sign platform work and evidence for the signed draft."""
 import json
+import os
 from pathlib import Path
 import re
 
@@ -94,20 +95,21 @@ def reader_index(path, native, context):
     return {"indexSha256": groups.digest(raw), "outcome": {"target": context["version"], "platform": platform, "readers": readers}}
 
 
-def plan(directory, harness, snapshot, reader_indexes, context, index):
+def plan(directory, harness, snapshot, reader_indexes, context, index, evidence_run=None):
     platforms = {}
     for native in PLATFORMS:
         readers = reader_index(reader_indexes / platform_key(native) / "index.json", native, context)
         platforms[native] = inventory(directory, native, harness, context, index) | {"readers": readers}
-    return {"schema": 1, "draft": draft_binding(snapshot, context), "platforms": platforms}
+    return {"schema": 1, "draft": draft_binding(snapshot, context), "platforms": platforms,
+            "evidenceRun": snapshot["intake_run"] if evidence_run is None else evidence_run}
 
 
-def prepare_plan(directory, physical, harness, reader_indexes, run):
+def prepare_plan(directory, physical, harness, reader_indexes, run, evidence_run=None):
     context = completion.release_context(directory)
     snapshot = draft_intake.verify(physical, context["version"], context["source"], signed=True, run=run)
     manifest = json.loads(read(directory / "mesh-release.json"))
     index = release_worker_index.validate_index(directory / "mesh-worker-groups.json", manifest)
-    return plan(directory, harness, snapshot, reader_indexes, context, index)
+    return plan(directory, harness, snapshot, reader_indexes, context, index, evidence_run)
 
 
 def load_plan(path, expected_sha256):
@@ -118,6 +120,23 @@ def load_plan(path, expected_sha256):
     if value["schema"] != 1 or set(value["platforms"]) != set(PLATFORMS):
         raise ValueError("publication plan requires the exact platform set")
     return value
+
+
+def require_execution(writer_run, evidence_run):
+    if int(os.environ["GITHUB_RUN_ID"]) != evidence_run:
+        raise ValueError("publication plan belongs to another evidence run")
+    if writer_run == evidence_run:
+        from fixtures.installed_publication import require_main
+        require_main()
+        return
+    require_qualification()
+
+
+def require_qualification():
+    expected = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+                "GITHUB_REPOSITORY": "ShaulLavo/mesh", "MESH_PUBLICATION_QUALIFICATION": "true"}
+    if any(os.environ.get(key) != value for key, value in expected.items()):
+        raise RuntimeError("signed draft replay requires the isolated hosted qualification workflow")
 
 
 def validate_plan_platform(plan_value, directory, native, harness, snapshot, context, index):
@@ -222,7 +241,7 @@ def record_platform(output, plan_value, plan_sha256, native, run, attempt):
 
 def validate_platform(output, value, plan_value, plan_sha256, native, run, attempt):
     binding = job_binding(native, run, attempt, plan_sha256)
-    if (type(value["run"]) is not int or type(value["attempt"]) is not int or run != plan_value["draft"]["run"]
+    if (type(value["run"]) is not int or type(value["attempt"]) is not int or run != plan_value["evidenceRun"]
             or value["run"] != run or value["attempt"] != attempt):
         raise ValueError("publication platform evidence has another run or producer attempt")
     if (value["schema"], value["planSha256"], value["platform"]) != (1, plan_sha256, native):
@@ -255,7 +274,8 @@ def validate_platforms(directory, plan_value, plan_sha256, attempts, logical, sn
     for path in paths:
         native = expected[path.parent.name]
         inventory = validate_plan_platform(plan_value, logical, native, harness, snapshot, context, index)
+        run = plan_value["evidenceRun"]
         installed = validate_platform(path.parent, json.loads(read(path)), plan_value, plan_sha256,
-                                      native, snapshot["intake_run"], attempts[native])
-        binding = job_binding(native, snapshot["intake_run"], attempts[native], plan_sha256)
+                                      native, run, attempts[native])
+        binding = job_binding(native, run, attempts[native], plan_sha256)
         validate_installed(path.parent, installed, inventory, binding, context, index["selection"])

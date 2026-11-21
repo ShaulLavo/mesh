@@ -293,7 +293,7 @@ class ReducedPublicationTests(unittest.TestCase):
         self.evidence.mkdir()
         self.packet_root = self.root / "packets"
 
-    def configure(self, *, first=True, staged=True):
+    def configure(self, *, first=True, staged=True, evidence_run=None):
         self.old.configure(first=first, staged=staged)
         self.context = self.old.context
         fleet = completion.fleet_baselines.load()
@@ -305,7 +305,7 @@ class ReducedPublicationTests(unittest.TestCase):
         self.snapshot = self.physical_snapshot()
         for native in platforms.PLATFORMS:
             self.write_reader_index(native, first)
-        self.plan = platforms.plan(self.logical, controls.SOURCE, self.snapshot, self.packet_root, self.context, self.index)
+        self.plan = platforms.plan(self.logical, controls.SOURCE, self.snapshot, self.packet_root, self.context, self.index, evidence_run)
         self.plan_path = self.root / "plan.json"
         self.plan_path.write_bytes(groups.encode(self.plan))
         self.sha = groups.digest(self.plan_path.read_bytes())
@@ -375,14 +375,15 @@ class ReducedPublicationTests(unittest.TestCase):
             output = self.directory(native)
             output.mkdir()
             planned = self.plan["platforms"][native]
-            binding = platforms.job_binding(native, self.RUN, attempt, self.sha)
+            run = self.plan["evidenceRun"]
+            binding = platforms.job_binding(native, run, attempt, self.sha)
             self.emit_installed(output, native, planned, binding)
             dist = output / platforms.READERS
             dist.parent.mkdir()
             dist.write_bytes(groups.encode(planned["readers"]["outcome"] | {"publication": binding}))
             (output / "scratch-cleanup.json").write_bytes(groups.encode({"root": str(self.root / "removed"), "absent": True}))
             (output / "publication-transport-cleanup.json").write_bytes(groups.encode({"proxyStopped": True, "testSignatureRootUsed": False}))
-            platforms.record_platform(output, self.plan, self.sha, native, self.RUN, attempt)
+            platforms.record_platform(output, self.plan, self.sha, native, run, attempt)
 
     def emit_installed(self, output, native, planned, binding):
         source = self.root / platforms.platform_key(native)
@@ -421,17 +422,24 @@ class ReducedPublicationTests(unittest.TestCase):
         path.write_bytes(groups.encode(json.loads(original) | changes))
         return original
 
-    def validate(self):
+    def validate(self, *, qualification=False):
         finalizer = importlib.import_module("verify-worker-publication")
         with (
             mock.patch.object(finalizer.draft_intake, "documents", side_effect=self.materialize),
             mock.patch.object(finalizer.release_worker_index, "validate_index", return_value=self.index),
             mock.patch.object(finalizer.installed_publication, "verify_signature"),
             mock.patch.object(finalizer.draft_intake, "compare_live") as compare,
+            mock.patch.object(importlib.import_module("qualify-publication"), "confirm_unpublished") as unpublished,
         ):
             finalizer.verify(self.context["version"], controls.SOURCE, self.evidence, self.root / "draft", self.RUN,
-                             platform_plan=self.plan_path, plan_sha256=self.sha, harness=controls.SOURCE, attempts=self.ATTEMPTS)
+                             platform_plan=self.plan_path, plan_sha256=self.sha, harness=controls.SOURCE,
+                             attempts=self.ATTEMPTS, qualification=qualification)
+        if qualification:
+            unpublished.assert_called_once_with(self.context["version"], self.RUN)
+            compare.assert_not_called()
+            return
         compare.assert_called_once()
+        unpublished.assert_not_called()
 
     def materialize(self, _snapshot, _version, _source, target, _run):
         shutil.copytree(self.logical, target)
@@ -442,31 +450,45 @@ class ReducedPublicationTests(unittest.TestCase):
         self.emit()
         self.validate()
 
+    def test_cross_run_replay_rejects_bad_evidence_and_cannot_authorize_publication(self):
+        self.configure(evidence_run=180)
+        self.emit()
+        with self.assertRaisesRegex(ValueError, "cannot authorize publication"):
+            self.validate()
+        with mock.patch.dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                             GITHUB_REPOSITORY="ShaulLavo/mesh", MESH_PUBLICATION_QUALIFICATION="true",
+                             GITHUB_RUN_ID="180"):
+            self.validate(qualification=True)
+            self.check_platform_rejections(qualification=True)
+
     def test_finalizer_refuses_missing_duplicate_other_attempt_and_wrong_platform_evidence(self):
         self.configure()
         self.emit()
+        self.check_platform_rejections()
+
+    def check_platform_rejections(self, *, qualification=False):
         output = self.directory("linux/amd64")
         path = output / platforms.RECEIPT
         missing = path.read_bytes()
         path.unlink()
         with self.assertRaisesRegex(ValueError, "missing, duplicate"):
-            self.validate()
+            self.validate(qualification=qualification)
         path.write_bytes(missing)
         duplicate = output / "duplicate"
         duplicate.mkdir()
         (duplicate / platforms.RECEIPT).write_bytes(missing)
         with self.assertRaisesRegex(ValueError, "missing, duplicate"):
-            self.validate()
+            self.validate(qualification=qualification)
         shutil.rmtree(duplicate)
         for changes, error in (({"attempt": 1}, "producer attempt"), ({"run": 177}, "producer attempt"),
                                ({"platform": "darwin/arm64"}, "native platform")):
-            self.reject_platform_claim(path, changes, error)
-        self.validate()
+            self.reject_platform_claim(path, changes, error, qualification)
+        self.validate(qualification=qualification)
 
-    def reject_platform_claim(self, path, changes, error):
+    def reject_platform_claim(self, path, changes, error, qualification):
         original = self.rewrite(path, changes)
         with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
-            self.validate()
+            self.validate(qualification=qualification)
         path.write_bytes(original)
 
     def test_finalizer_refuses_other_attempt_inside_a_current_receipt(self):
@@ -530,7 +552,7 @@ class ReducedPublicationTests(unittest.TestCase):
             self.reject_reader_index(runner, args, raw + b"\n")
 
     def reject_reader_index(self, runner, args, raw):
-        with self.assertRaisesRegex(ValueError, "exact signer plan"):
+        with self.assertRaisesRegex(ValueError, "exact publication plan"):
             runner.platform_publication(args, raw)
 
     def test_native_driver_consumes_one_draft_and_only_its_planned_cases(self):
@@ -544,12 +566,14 @@ class ReducedPublicationTests(unittest.TestCase):
         shutil.copytree(self.logical, releases.directory / version)
         with (
             mock.patch.object(installed_publication, "stage", return_value=releases) as stage,
+            mock.patch.object(installed_publication, "require_main"),
             mock.patch.object(installed_publication, "start_origin") as origin,
             mock.patch.object(installed_publication, "run_fresh") as fresh,
             mock.patch.object(installed_publication, "run_pairs") as pairs,
             mock.patch.object(installed_publication, "run_first_published") as routes,
             mock.patch.object(platforms, "record_installed") as record,
-            mock.patch.dict(os.environ, MESH_HARNESS_SOURCE=controls.SOURCE, GITHUB_RUN_ID=str(self.RUN), GITHUB_RUN_ATTEMPT="2"),
+            mock.patch.dict(os.environ, MESH_HARNESS_SOURCE=controls.SOURCE, GITHUB_RUN_ID=str(self.RUN),
+                            GITHUB_RUN_ATTEMPT="2", MESH_PUBLICATION_RUN=str(self.RUN)),
         ):
             installed_publication.prove_platform(self.root, output, native, version, controls.SOURCE,
                                                  "helper", "registry", "probe", self.plan_path, self.sha)

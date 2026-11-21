@@ -37,7 +37,7 @@ def main():
     args = parser.parse_args()
     if hasattr(args, "harness") and not re.fullmatch(r"[0-9a-f]{40}", args.harness):
         parser.error("harness must be an exact source SHA")
-    if args.command in ("reduced-plan", "record-platform"):
+    if args.command == "reduced-plan":
         from fixtures import installed_publication
         installed_publication.require_main()
     if args.command == "reduced-plan":
@@ -52,6 +52,7 @@ def main():
         return
     if args.command == "record-platform":
         value = platforms.load_plan(args.plan, args.plan_sha256)
+        platforms.require_execution(value["draft"]["run"], value["evidenceRun"])
         platforms.record_platform(args.output, value, args.plan_sha256, args.platform,
                                   int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"]))
         return

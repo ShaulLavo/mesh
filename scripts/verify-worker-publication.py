@@ -11,7 +11,8 @@ from fixtures import draft_intake, installed_publication, release_documents, rel
 from fixtures import release_publication_platform
 
 
-def verify(version, source, completions, snapshot, run, *, platform_plan=None, plan_sha256=None, harness=None, attempts=None):
+def verify(version, source, completions, snapshot, run, *, platform_plan=None, plan_sha256=None, harness=None, attempts=None,
+           qualification=False):
     parent = Path(os.environ.get("RUNNER_TEMP", "/tmp"))
     with tempfile.TemporaryDirectory(prefix="worker-finalize-", dir=parent) as temporary:
         root = Path(temporary) / "logical"
@@ -28,11 +29,21 @@ def verify(version, source, completions, snapshot, run, *, platform_plan=None, p
         context = release_worker_completion.release_context(root)
         if platform_plan is not None:
             plan = release_publication_platform.load_plan(platform_plan, plan_sha256)
+            if qualification:
+                release_publication_platform.require_qualification()
+                if plan["evidenceRun"] != int(os.environ["GITHUB_RUN_ID"]) or plan["evidenceRun"] == int(run):
+                    raise ValueError("qualification requires its own hosted evidence run")
+            elif plan["evidenceRun"] != int(run):
+                raise ValueError("cross-run qualification evidence cannot authorize publication")
             release_publication_platform.validate_platforms(Path(completions), plan, plan_sha256, attempts,
                                                             root, recorded, harness, context, index)
         else:
             validate_legacy(completions, context, index)
-        draft_intake.compare_live(snapshot, version, source, int(run))
+        if qualification:
+            import importlib
+            importlib.import_module("qualify-publication").confirm_unpublished(version, int(run))
+        else:
+            draft_intake.compare_live(snapshot, version, source, int(run))
 
 
 def validate_legacy(completions, context, index):
@@ -54,13 +65,14 @@ def main():
     parser.add_argument("--plan-sha256")
     parser.add_argument("--harness")
     parser.add_argument("--attempts", type=json.loads, help="exact producing attempt per native platform, from the evidence job handoff")
+    parser.add_argument("--qualification", action="store_true", help="verify read-only cross-run evidence")
     args = parser.parse_args()
     reduced = (args.platform_plan, args.plan_sha256, args.harness, args.attempts)
-    if any(value is not None for value in reduced):
+    if args.qualification or any(value is not None for value in reduced):
         if any(value is None for value in reduced) or not re.fullmatch(r"[0-9a-f]{40}", args.harness):
             parser.error("reduced publication requires its plan, signer digest, exact harness and producer attempts")
     verify(args.version, args.source, args.completions, args.snapshot, args.run, platform_plan=args.platform_plan,
-           plan_sha256=args.plan_sha256, harness=args.harness, attempts=args.attempts)
+           plan_sha256=args.plan_sha256, harness=args.harness, attempts=args.attempts, qualification=args.qualification)
 
 
 if __name__ == "__main__":

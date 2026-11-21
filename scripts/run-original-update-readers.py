@@ -57,16 +57,15 @@ def verify_invocation(item, args, root, environment):
 def platform_publication(args, raw):
     if not args.publication_platform_plan:
         return None
-    from fixtures import installed_publication
-    installed_publication.require_main()
     target = release_tool.native_target()
     if target != dict(zip(("os", "arch"), args.platform.split("/"), strict=True)):
         raise ValueError("original readers must execute on their planned native platform")
     plan = release_publication_platform.load_plan(args.publication_platform_plan, args.publication_plan_sha256)
+    release_publication_platform.require_execution(plan["draft"]["run"], plan["evidenceRun"])
     readers = plan["platforms"][args.platform]["readers"]
     run, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
-    if run != plan["draft"]["run"] or hashlib.sha256(raw).hexdigest() != readers["indexSha256"]:
-        raise ValueError("original reader index differs from the exact signer plan or writer run")
+    if hashlib.sha256(raw).hexdigest() != readers["indexSha256"]:
+        raise ValueError("original reader index differs from the exact publication plan")
     return release_publication_platform.job_binding(args.platform, run, attempt, args.publication_plan_sha256)
 
 
