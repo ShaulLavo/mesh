@@ -31,7 +31,7 @@ def verify_invocation(item, args, root, environment):
     if hashlib.sha256(packet.read_bytes()).hexdigest() != item["sha256"]:
         raise ValueError("original reader packet bytes changed")
     artifact = item["artifact"]
-    archive = BASELINES.acquire(item["source"], artifact["archive"], artifact["sha256"], root, args.cache)
+    archive = BASELINES.acquire(item["source"], artifact["archive"], artifact["sha256"], args.cache)
     binary = root / item["source"]
     BASELINES.unpack(archive, artifact["binarySha256"], binary)
     capabilities = READER.probe(binary, item["source"], args.platform, environment)

@@ -37,10 +37,12 @@ class BaselineTests(unittest.TestCase):
 
     def download(self, command, **_):
         self.calls += 1
+        directory = Path(command[command.index("--dir") + 1])
+        self.assertEqual(directory.parent, self.cache)
         if self.calls <= self.failures:
             return subprocess.CompletedProcess(command, 1)
         name = command[command.index("--pattern") + 1]
-        destination = Path(command[command.index("--dir") + 1]) / name
+        destination = directory / name
         destination.write_bytes(self.archive)
         return subprocess.CompletedProcess(command, 0)
 
@@ -55,7 +57,7 @@ class BaselineTests(unittest.TestCase):
 
     def acquire(self, digest):
         with mock.patch.object(BASELINES.subprocess, "run", side_effect=self.download), mock.patch.object(BASELINES.time, "sleep"):
-            return BASELINES.acquire("v0.1.249", "mesh_linux_amd64.tar.gz", digest, self.output, self.cache)
+            return BASELINES.acquire("v0.1.249", "mesh_linux_amd64.tar.gz", digest, self.cache)
 
     def test_two_acquisition_failures_then_success_and_real_cache_hit(self):
         archive, binary = self.fixture()
@@ -66,6 +68,7 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual((self.output / "mesh").read_bytes(), b"original published executable")
         self.assertEqual(self.acquire(archive), path)
         self.assertEqual(self.calls, 3)
+        self.assertEqual(list(self.cache.iterdir()), [path])
 
     def test_bounded_failure_never_drops_a_source(self):
         archive, _ = self.fixture()
@@ -73,7 +76,7 @@ class BaselineTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "required baseline acquisition failed"):
             self.acquire(archive)
         self.assertEqual(self.calls, 3)
-        self.assertFalse((self.cache / archive).exists())
+        self.assertEqual(list(self.cache.iterdir()), [])
 
     def test_changed_archive_binary_or_immutable_cache_fails(self):
         archive, binary = self.fixture()
