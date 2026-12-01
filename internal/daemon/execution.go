@@ -112,7 +112,7 @@ func (l *lifecycle) createExecution(ctx context.Context, request protocol.Contro
 	defer func() { stop(); cancel() }()
 	// Both reservation paths dispatch a new job in the lock hold that
 	// accepted it; a reservation that was not is dispatched here.
-	if r.Phase == "reserved" {
+	if r.Phase == executionReservedPhase {
 		if err := journal.Dispatch(owned, r.Binding, intent); err != nil {
 			return executionResponse(request, r, err)
 		}
@@ -311,18 +311,19 @@ func (l *lifecycle) lookupExecution(ctx context.Context, journal *execution.Jour
 	if r.Binding.Reservation.BootID != worker.BootID() {
 		return uncertainExecution(r)
 	}
-	if !l.boundExecutionRunning(ctx, r) {
-		if r.Binding.Mode() != execution.KindPTY {
-			// Finalization may close the socket after the preceding journal read.
-			if settled, err := journal.Lookup(ctx, key); err == nil && settled.Phase == executionTerminalPhase {
-				return settled, nil
-			}
-		}
+	if l.boundExecutionRunning(ctx, r) {
+		return l.confirmExecutionPublication(ctx, r, func(ctx context.Context) (execution.Receipt, error) {
+			return journal.Published(ctx, r.Binding)
+		})
+	}
+	if r.Binding.Mode() == execution.KindPTY {
 		return uncertainExecution(r)
 	}
-	return l.confirmExecutionPublication(ctx, r, func(ctx context.Context) (execution.Receipt, error) {
-		return journal.Published(ctx, r.Binding)
-	})
+	// Finalization may close the socket after the preceding journal read.
+	if settled, err := journal.Lookup(ctx, key); err == nil && settled.Phase == executionTerminalPhase {
+		return settled, nil
+	}
+	return uncertainExecution(r)
 }
 
 func (l *lifecycle) boundExecutionRunning(ctx context.Context, r execution.Receipt) bool {

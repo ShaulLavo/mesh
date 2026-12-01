@@ -69,9 +69,6 @@ func (j *Journal) ListPage(ctx context.Context, query ListQuery, encodeSize func
 	if err != nil {
 		return ListPageResult{}, err
 	}
-	if err := j.PrepareList(ctx); err != nil {
-		return ListPageResult{}, err
-	}
 	state := listPage{query: query, after: after, limit: limit, maxBytes: maxBytes, encodeSize: encodeSize}
 	return j.collectPage(ctx, &state)
 }
@@ -139,12 +136,12 @@ func (j *Journal) collectPage(ctx context.Context, page *listPage) (ListPageResu
 	scope := listScope{q.Host, q.Class, q.Principal, q.Context, q.IncludeEnded}
 	page.result.Receipts = make([]Receipt, 0, min(page.limit, 32))
 	for {
-		if err := ctx.Err(); err != nil {
-			return ListPageResult{}, executionBoundaryError("list execution receipts", err)
+		if err := j.PrepareList(ctx); err != nil {
+			return ListPageResult{}, err
 		}
 		tree, batch := j.list.candidates(scope, page.after, min(32, page.limit-len(page.result.Receipts)+1))
 		if tree == nil {
-			return ListPageResult{}, errListChanged
+			continue
 		}
 		if len(batch) == 0 {
 			return page.result, nil
@@ -318,15 +315,22 @@ func (p ListObservation) Published(ctx context.Context) (Receipt, error) {
 	return p.journal.published(ctx, p.r.Binding, p.current)
 }
 
+// Settle returns a terminal receipt if a final result was proved. An empty
+// receipt leaves the worker's outcome uncertain. A changed revision retries
+// the enclosing list observation.
 func (p ListObservation) Settle(ctx context.Context) (Receipt, error) {
 	result, err := p.journal.result(ctx, p.r.Binding)
-	if IsResultPending(err) {
-		return p.unchanged(p.r)
+	if err != nil {
+		return p.unchanged(Receipt{})
+	}
+	settled, err := p.apply(ctx, result, nil)
+	if errors.Is(err, errListChanged) {
+		return settled, err
 	}
 	if err != nil {
-		return p.r, err
+		return p.unchanged(Receipt{})
 	}
-	return p.apply(ctx, result, nil)
+	return settled, nil
 }
 
 func (p ListObservation) current() bool {

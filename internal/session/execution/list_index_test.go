@@ -233,3 +233,91 @@ func TestListIndexBudgetsObservedReceipts(t *testing.T) {
 		t.Fatalf("list must measure the observed receipt: %+v, %v", page, err)
 	}
 }
+
+func TestListIndexReconcilesWritesDuringRebuild(t *testing.T) {
+	j, key, intent, env := journalFixture(t)
+	save := func(suffix string) Receipt {
+		t.Helper()
+		k := key
+		k.Opaque += suffix
+		r, _, err := reserveTest(t, j, k, intent, env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	ended, purged := save("-ended"), save("-purged")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	release, scanned := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	j.list.afterScan = sync.OnceFunc(func() {
+		close(scanned)
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	errs := make(chan error, 1)
+	go func() { errs <- j.PrepareList(ctx) }()
+	select {
+	case <-scanned:
+	case <-ctx.Done():
+		t.Fatal("index rebuild did not decode the initial tree")
+	}
+
+	newest := save("-new")
+	if _, err := j.NotStarted(ctx, ended.Binding, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	fence, err := j.lock(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = errors.Join(j.purgeListReceipt(purged.Key.Hash()), fence.Close())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume()
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+	query := ListQuery{Host: key.Host, Class: key.Class, Principal: key.Principal}
+	active, err := j.ListPage(ctx, query, nil)
+	if err != nil || len(active.Receipts) != 1 || active.Receipts[0].Key != newest.Key {
+		t.Fatalf("active page after concurrent rebuild: %+v, %v", active, err)
+	}
+	query.IncludeEnded = true
+	all, err := j.ListPage(ctx, query, nil)
+	if err != nil || len(all.Receipts) != 2 || all.Receipts[0].Key != newest.Key || all.Receipts[1].Key != ended.Key {
+		t.Fatalf("all page after concurrent rebuild: %+v, %v", all, err)
+	}
+}
+
+func TestListIndexRestartsInvalidatedBuildAndResumesInvalidatedPage(t *testing.T) {
+	root := t.TempDir()
+	j, err := Open(root, "boot-1", "owner-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = j.Close() })
+	q, first := seedListReceipts(t, root, 2)
+	q.Limit = 2
+	j.list.afterScan = sync.OnceFunc(j.list.invalidate)
+	if err := j.PrepareList(t.Context()); err != nil {
+		t.Fatalf("prepare amid invalidation: %v", err)
+	}
+	second := first
+	second.Opaque = "job-0"
+	invalidate := sync.OnceFunc(j.list.invalidate)
+	j.list.beforeConfirm = func(hash string) {
+		if hash == second.Hash() {
+			invalidate()
+		}
+	}
+	page, err := j.ListPage(t.Context(), q, nil)
+	if err != nil || len(page.Receipts) != 2 || page.Receipts[0].Key != first || page.Receipts[1].Key != second || page.NextCursor != nil {
+		t.Fatalf("page after invalidation: %+v, %v", page, err)
+	}
+}

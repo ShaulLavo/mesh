@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -316,5 +317,46 @@ func TestExecutionListFramedOwnershipGrantsAndFieldRejection(t *testing.T) {
 	})
 	if err != nil || noCallerCtx.Type != protocol.TypeError || noCallerCtx.ErrorCode != "usage.invalid" {
 		t.Fatalf("expected usage.invalid for executionContext without caller: resp=%+v err=%v", noCallerCtx, err)
+	}
+}
+
+func TestExecutionListReportsUnreachablePipeWithDamagedResultAsUncertain(t *testing.T) {
+	state := t.TempDir()
+	host := storage.Host{ID: "fixture-host", MeshIdentity: "fixture-host"}
+	l := mustLifecycle(t, lifecycleConfig{
+		Catalog: &scopedCatalog{}, Connector: failingLifecycleConnector(),
+		Host: host, SessionsDir: filepath.Join(state, "s"),
+	})
+	t.Cleanup(l.closeExecution)
+	journal, err := l.executionJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), localClientKey{}, true)
+	key, err := l.executionKey(ctx, "unreachable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := execution.Intent{Kind: execution.KindPipe, Command: []string{"/bin/true"}, Cwd: state, Stdin: execution.StdinClosed}
+	ref, err := session.NewReservation("7K3A", worker.BootID(), execution.PurposeForKind(intent.Kind))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, elected, err := journal.Reserve(ctx, key, intent, func() (execution.Binding, error) {
+		return execution.NewBinding(key, intent, ref, nil), nil
+	})
+	if err != nil || !elected {
+		t.Fatalf("reserve: elected=%v err=%v", elected, err)
+	}
+	live, err := journal.Published(ctx, r.Binding)
+	if err != nil || live.Phase != executionLivePhase {
+		t.Fatalf("record publication: phase=%q err=%v", live.Phase, err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "execution", "attempts", ref.Instance, "result.json"), []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	page, err := l.executionListControl(ctx, protocol.Control{Type: protocol.TypeExecutionList, RequestID: "list"})
+	if err != nil || len(page.ExecutionReceipts) != 1 || page.ExecutionReceipts[0].Phase != "uncertain" {
+		t.Fatalf("list must not report an unreachable pipe as live: %+v, %v", page.ExecutionReceipts, err)
 	}
 }

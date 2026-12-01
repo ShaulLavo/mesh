@@ -37,7 +37,7 @@ func (p listPosition) less(q listPosition) bool {
 
 func positionOf(r Receipt) listPosition {
 	ref := r.Binding.Reservation
-	return listPosition{r.AcceptedAt, ref.ID, ref.Instance, r.Binding.RequestHash}
+	return listPosition{r.AcceptedAt.UTC(), ref.ID, ref.Instance, r.Binding.RequestHash}
 }
 
 // Entry identity is its revision. Every visible replacement gets a new entry,
@@ -123,6 +123,7 @@ type listIndex struct {
 	changing map[string]chan struct{}
 
 	beforeConfirm func(string) // test hook after decoding the open descriptor
+	afterScan     func()       // test hook before reconciling changes with the scanned tree
 }
 
 func (ix *listIndex) begin(hash string) {
@@ -171,32 +172,44 @@ func (ix *listIndex) invalidate() {
 
 // PrepareList rebuilds the in-memory listing index when needed.
 func (j *Journal) PrepareList(ctx context.Context) error {
-	ix := &j.list
 	for ctx.Err() == nil {
-		ix.mu.Lock()
-		if ix.tree != nil {
-			ix.mu.Unlock()
-			return nil
-		}
-		if ix.build == nil {
-			build := &listBuild{make(chan struct{}), make(map[string]*listEntry)}
-			ix.build = build
-			ix.mu.Unlock()
-			return j.buildListIndex(ctx, build)
-		}
-		done := ix.build.done
-		ix.mu.Unlock()
-		select {
-		case <-done:
-		case <-ctx.Done():
+		err := j.prepareList(ctx)
+		if !errors.Is(err, errListChanged) {
+			return err
 		}
 	}
 	return executionBoundaryError("prepare receipt index", ctx.Err())
 }
 
+func (j *Journal) prepareList(ctx context.Context) error {
+	ix := &j.list
+	ix.mu.Lock()
+	if ix.tree != nil {
+		ix.mu.Unlock()
+		return nil
+	}
+	if ix.build == nil {
+		build := &listBuild{make(chan struct{}), make(map[string]*listEntry)}
+		ix.build = build
+		ix.mu.Unlock()
+		return j.buildListIndex(ctx, build)
+	}
+	done := ix.build.done
+	ix.mu.Unlock()
+	select {
+	case <-done:
+		return errListChanged
+	case <-ctx.Done():
+		return executionBoundaryError("wait for receipt index", ctx.Err())
+	}
+}
+
 func (j *Journal) buildListIndex(ctx context.Context, build *listBuild) error {
 	tree, err := j.scanListTree(ctx)
 	ix := &j.list
+	if hook := ix.afterScan; hook != nil && err == nil {
+		hook()
+	}
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	if ix.build != build {
