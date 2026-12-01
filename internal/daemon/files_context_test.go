@@ -146,7 +146,7 @@ func TestFileControlsAcceptTheApplicationCallerThroughTheClientServer(t *testing
 		t.Fatal(err)
 	}
 	contextID := f.open(caller, f.root)
-	server, err := newClientServer(f.l, &contextWorkerCounter{}, &contextControlCounter{}, disabledCertificateController{})
+	server, err := newClientServer(f.l, &contextWorkerCounter{}, &contextControlCounter{})
 	if err != nil {
 		t.Fatal(err)
 	}

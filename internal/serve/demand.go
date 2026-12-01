@@ -86,6 +86,9 @@ func (d *Demand) Equal(other *Demand) bool {
 // Label names the session an on-demand route starts. The daemon finds a
 // running session again by it after a restart.
 func (s Service) Label() string {
+	if label, ok := ParseAppRouteName(s.Name); ok {
+		return "app " + label
+	}
 	return "serve " + s.Route()
 }
 

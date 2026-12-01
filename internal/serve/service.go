@@ -78,12 +78,40 @@ type ServiceStatus struct {
 	Problem string
 }
 
+// AppHostRouter dispatches private app hosts through the shared serve.Registry.
+type AppHostRouter interface {
+	HasHost(host string) bool
+	ServeHost(w http.ResponseWriter, r *http.Request, host string) bool
+}
+
+// AppRoutePrefix reserves internal managed route names for temporary apps.
+// User route names in mesh serve continue to reject ':'.
+const AppRoutePrefix = "app:"
+
+// AppRouteName builds the internal service_runtime route name for an app label.
+func AppRouteName(label string) string { return AppRoutePrefix + label }
+
+// ParseAppRouteName extracts a canonical 4-char app label from an internal route name.
+func ParseAppRouteName(name string) (string, bool) {
+	label, ok := strings.CutPrefix(name, AppRoutePrefix)
+	if !ok || len(label) != 4 {
+		return "", false
+	}
+	for _, ch := range label {
+		if !strings.ContainsRune("0123456789abcdefghjkmnpqrstvwxyz", ch) {
+			return "", false
+		}
+	}
+	return label, true
+}
+
 // Registry routes requests to a complete service snapshot. Replace publishes a
 // new snapshot atomically, so in-flight requests keep using the old handlers.
 type Registry struct {
 	reservedPrefix string
 	snapshot       atomic.Pointer[registrySnapshot]
 	gate           atomic.Pointer[demandGate]
+	appRouter      atomic.Pointer[AppHostRouter]
 }
 
 type registrySnapshot struct {
@@ -99,12 +127,36 @@ type serviceRoute struct {
 
 // Normalize validates service and resolves directory targets to absolute paths.
 func Normalize(service Service) (Service, error) {
-	return normalizeService(service)
+	return normalizeService(service, false)
+}
+
+// NormalizeRuntime validates a service definition for service_runtime, allowing
+// internal app:<label> route names while keeping user route names strict.
+func NormalizeRuntime(service Service) (Service, error) {
+	return normalizeService(service, true)
 }
 
 // ValidateName checks one service route name without requiring a target.
 func ValidateName(name string) error {
 	return validateRouteName(name)
+}
+
+// ValidateRuntimeName accepts user service names and reserved internal app:<label> names.
+func ValidateRuntimeName(name string) error {
+	if _, ok := ParseAppRouteName(name); ok {
+		return nil
+	}
+	return validateRouteName(name)
+}
+
+// SetAppHostRouter attaches or detaches the temporary app host dispatcher on the
+// single shared serve.Registry.
+func (r *Registry) SetAppHostRouter(router AppHostRouter) {
+	if router == nil {
+		r.appRouter.Store(nil)
+		return
+	}
+	r.appRouter.Store(&router)
 }
 
 // ReservedPrefix returns the protocol path this registry keeps free of services.
@@ -228,6 +280,13 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		servePrivateHost(w, request, host, handler)
 		return
 	}
+	if router := r.appRouter.Load(); router != nil && (*router).HasHost(host) {
+		if (*router).ServeHost(w, request, host) {
+			return
+		}
+		http.NotFound(w, request)
+		return
+	}
 	requestPath := request.URL.EscapedPath()
 	for _, route := range snapshot.routes {
 		if requestPath != route.prefix && !strings.HasPrefix(requestPath, route.prefix+"/") {
@@ -257,7 +316,7 @@ func (r *Registry) buildSnapshot(services []Service) (*registrySnapshot, error) 
 		privateHosts: make(map[string]http.Handler),
 	}
 	for _, service := range services {
-		normalized, err := normalizeService(service)
+		normalized, err := normalizeService(service, false)
 		if err != nil {
 			return nil, err
 		}
@@ -323,12 +382,16 @@ func (r *Registry) buildSnapshot(services []Service) (*registrySnapshot, error) 
 	return snapshot, nil
 }
 
-func normalizeService(service Service) (Service, error) {
+func normalizeService(service Service, allowInternal bool) (Service, error) {
 	if err := ValidateDisplayName(service.DisplayName); err != nil {
 		return Service{}, err
 	}
-	if err := validateRouteName(service.Name); err != nil {
-		return Service{}, err
+	nameErr := validateRouteName(service.Name)
+	if allowInternal {
+		nameErr = ValidateRuntimeName(service.Name)
+	}
+	if nameErr != nil {
+		return Service{}, nameErr
 	}
 
 	if err := validatePrivateHostService(service); err != nil {

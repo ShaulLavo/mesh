@@ -24,11 +24,11 @@ func proxyTestUID(t *testing.T) uint32 {
 	return 0
 }
 
-func TestAppRegistryValidatesPeerUIDSupportAtStartup(t *testing.T) {
+func TestPrivateHTTPSProxyValidatesPeerUIDSupportAtStartup(t *testing.T) {
 	cfg := ListenerConfig{
-		StateDir: t.TempDir(), AppRegistryListenAddress: "127.0.0.1:8445",
-		AppRegistryHTTPHandler: http.NotFoundHandler(),
-		AppRegistryTLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		StateDir: t.TempDir(), HTTPSPort: 8445, HTTPSProxyProtocol: true, WebSocketPath: "/mesh",
+		HTTPHandler: http.NotFoundHandler(),
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return nil, nil
 		}},
 	}

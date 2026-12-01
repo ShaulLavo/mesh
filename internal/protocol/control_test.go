@@ -150,36 +150,3 @@ func TestMaximalServiceListFitsOneBoundedFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestCertificateControlRoundTrip(t *testing.T) {
-	want := Control{
-		Type:      TypeCertificateInstall,
-		RequestID: "certificate-1",
-		Certificate: &CertificateInstall{
-			Profile:        "private-origin",
-			Environment:    "staging",
-			TargetID:       "origin-key",
-			SignerID:       "renewer-key",
-			PrivateName:    "desktop.mesh.mesh.test",
-			CertificatePEM: []byte("certificate"),
-			PrivateKeyPEM:  []byte("private-key"),
-			Signature:      []byte("signature"),
-		},
-		CertificateFingerprint: "sha256-fingerprint",
-		CertificateEnvironment: "staging",
-		CertificateProfile:     "private-origin",
-		CertificatePrivateName: "desktop.mesh.mesh.test",
-	}
-
-	payload, err := want.Encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeControl(payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("decoded control = %#v, want %#v", got, want)
-	}
-}

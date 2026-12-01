@@ -372,6 +372,26 @@ func (l *lifecycle) pruneLabelled(ctx context.Context, label, current string) []
 	return ids
 }
 
+// sessionProcesses enumerates live PIDs belonging to session id verified with
+// kernel process birth evidence for positive loopback socket attribution.
+func (l *lifecycle) sessionProcesses(ctx context.Context, id string) ([]int, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("session %s: inspect processes: %w", id, err)
+	}
+	meta, err := worker.ReadMeta(filepath.Join(l.sessionsDir, id))
+	if err != nil {
+		return nil, fmt.Errorf("session %s: read metadata: %w", id, err)
+	}
+	if meta.ID != id || meta.PID <= 0 {
+		return nil, fmt.Errorf("session %s: no command process recorded", id)
+	}
+	pids, err := worker.SessionProcessesWithBirth(id, meta.PID, meta.ProcessBirth)
+	if err != nil {
+		return nil, fmt.Errorf("session %s: inspect processes: %w", id, err)
+	}
+	return pids, nil
+}
+
 // forgetLabelled is a disposable app's explicit Forget: it removes every
 // ended session carrying label except keep, the way `mesh rm` does, and still
 // refuses live and owner-pinned ones. Route history uses pruneLabelled.

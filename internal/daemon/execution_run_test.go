@@ -71,7 +71,7 @@ func (f *runFixture) request(script string) protocol.Control {
 // serve runs the client server on one test connection.
 func (f *runFixture) serve() (*serverTestConn, <-chan error) {
 	f.t.Helper()
-	server, err := newClientServer(f.l, &contextWorkerCounter{}, &contextControlCounter{}, disabledCertificateController{})
+	server, err := newClientServer(f.l, &contextWorkerCounter{}, &contextControlCounter{})
 	if err != nil {
 		f.t.Fatal(err)
 	}

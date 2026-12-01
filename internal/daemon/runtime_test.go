@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -16,18 +15,14 @@ import (
 	"math/big"
 	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/coder/websocket"
-	"github.com/shaul/mesh/internal/dnsname"
+	"github.com/shaul/mesh/internal/domainpolicy"
+	"github.com/shaul/mesh/internal/privatetls"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
@@ -369,15 +364,29 @@ func TestServeWebSocketUsesExactAddressAndPath(t *testing.T) {
 
 func TestServeHTTPSRejectsRawLoopbackServicesAndHotReloads(t *testing.T) {
 	listener, port := newTCPListener(t, "127.0.0.1:0")
-	store, err := dnsname.NewBundleStore(filepath.Join(t.TempDir(), "tls"), dnsname.WildcardName())
-	if err != nil {
-		t.Fatal(err)
-	}
-	source, err := dnsname.NewCertificateSource(store)
-	if err != nil {
-		t.Fatal(err)
-	}
 	stateDir := compactSocketTempDir(t)
+	tokenFile := filepath.Join(t.TempDir(), "cf.token")
+	if err := os.WriteFile(tokenFile, []byte("test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wildcard := "*.mesh." + domainpolicy.Primary()
+	var cachePEM func(context.Context, []byte, []byte) (string, error)
+	mgr, err := privatetls.NewManager(privatetls.ManagerOptions{
+		StateDir: stateDir,
+		Config: privatetls.Config{
+			Environment:  privatetls.EnvironmentLive,
+			Email:        "test@mesh.test",
+			AcceptTerms:  true,
+			SANs:         []string{wildcard},
+			PrivateNames: []string{"probe.mesh." + domainpolicy.Primary()},
+			Zones:        []privatetls.ZoneConfig{{Domain: domainpolicy.Primary(), TokenFile: tokenFile}},
+		},
+		OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	services := http.NewServeMux()
 	service := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -388,7 +397,7 @@ func TestServeHTTPSRejectsRawLoopbackServicesAndHotReloads(t *testing.T) {
 	services.Handle("/service", service)
 	done := runRuntime(t, ctx, ListenerConfig{
 		StateDir: stateDir, HTTPSPort: port, WebSocketPath: "/mesh",
-		TLSConfig:   &tls.Config{MinVersion: tls.VersionTLS12, GetCertificate: source.GetCertificate},
+		TLSConfig:   mgr.TLSConfig(),
 		HTTPHandler: services,
 		PrivateName: func() string { return "probe.mesh.mesh.test" },
 	}, func(context.Context, transport.Conn) error {
@@ -409,13 +418,13 @@ func TestServeHTTPSRejectsRawLoopbackServicesAndHotReloads(t *testing.T) {
 
 	now := time.Now().UTC()
 	firstCertificate, firstKey := daemonTestCertificate(t, 1, now)
-	if _, err := source.Install(firstCertificate, firstKey); err != nil {
+	if _, err := cachePEM(ctx, firstCertificate, firstKey); err != nil {
 		t.Fatal(err)
 	}
 	assertHTTPSCertificateAndRoute(t, port, firstCertificate, 1)
 
 	secondCertificate, secondKey := daemonTestCertificate(t, 2, now)
-	if _, err := source.Install(secondCertificate, secondKey); err != nil {
+	if _, err := cachePEM(ctx, secondCertificate, secondKey); err != nil {
 		t.Fatal(err)
 	}
 	assertHTTPSCertificateAndRoute(t, port, secondCertificate, 2)
@@ -437,7 +446,7 @@ func TestServeFailsWhenHTTPSPortCannotBind(t *testing.T) {
 	err = Serve(context.Background(), ListenerConfig{
 		StateDir: stateDir, HTTPSPort: port, WebSocketPath: "/mesh", HTTPHandler: http.NotFoundHandler(),
 		TLSConfig: &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			return nil, dnsname.ErrNoCertificate
+			return nil, privatetls.ErrUnknownSNI
 		}},
 	}, echoOneFrame)
 	if err == nil || !strings.Contains(err.Error(), "bind HTTPS") {
@@ -666,7 +675,6 @@ func TestServeBoundListenersCancelsSharedContextBeforeWaitingForHandlers(t *test
 			listener,
 			nil,
 			nil,
-			nil,
 		)
 	}()
 
@@ -711,7 +719,6 @@ func TestServeBoundListenersForcesStuckServiceRequestClosed(t *testing.T) {
 			unixListener,
 			[]net.Listener{httpListener},
 			nil,
-			nil,
 		)
 	}()
 	go func() {
@@ -734,386 +741,6 @@ func TestServeBoundListenersForcesStuckServiceRequestClosed(t *testing.T) {
 		t.Fatal("stuck client request did not unblock after forced close")
 	}
 }
-
-func TestAppRegistryServerGivesInFlightRequestShutdownGrace(t *testing.T) {
-	registryTLS := appRegistryTestTLS(t)
-	unixListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	appRegistryListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		_ = unixListener.Close()
-		t.Fatal(err)
-	}
-	requestStarted := make(chan struct{})
-	releaseRequest := make(chan struct{})
-	clientDone := make(chan error, 1)
-	runCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- serveBoundListeners(
-			runCtx, cancel,
-			listenerConfig{
-				webSocketPath: "/mesh", reporter: newErrorReporter(nil), shutdownTimeout: time.Second,
-				appRegistryTLSConfig: registryTLS, proxyForwarderUIDs: []uint32{proxyTestUID(t)},
-				appRegistryHTTPHandler: http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
-					close(requestStarted)
-					<-releaseRequest
-					response.WriteHeader(http.StatusNoContent)
-				}),
-			},
-			func(context.Context, transport.Conn) error { return nil }, unixListener, nil, nil, appRegistryListener,
-		)
-	}()
-	go func() {
-		response, err := appRegistryTestClient(t, registryTLS).Get("https://" + appRegistryListener.Addr().String() + "/stream")
-		if response != nil {
-			if response.StatusCode != http.StatusNoContent && err == nil {
-				err = fmt.Errorf("status %d", response.StatusCode)
-			}
-			_ = response.Body.Close()
-		}
-		clientDone <- err
-	}()
-	waitSignal(t, requestStarted, "app registry request startup")
-	cancel()
-	select {
-	case err := <-done:
-		t.Fatalf("app registry server returned before the request completed: %v", err)
-	case <-time.After(25 * time.Millisecond):
-	}
-	close(releaseRequest)
-	if err := <-clientDone; err != nil {
-		t.Fatal(err)
-	}
-	if err := waitRuntime(t, done); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAppRegistryServerClosesHijackedWebSocketOnShutdown(t *testing.T) {
-	registryTLS := appRegistryTestTLS(t)
-	unixListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	appRegistryListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		_ = unixListener.Close()
-		t.Fatal(err)
-	}
-	hijacked := make(chan struct{})
-	handlerDone := make(chan struct{})
-	runCtx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	done := make(chan error, 1)
-	go func() {
-		done <- serveBoundListeners(
-			runCtx, cancel,
-			listenerConfig{
-				webSocketPath: "/mesh", reporter: newErrorReporter(nil), shutdownTimeout: time.Second,
-				appRegistryReadTimeout: 200 * time.Millisecond,
-				appRegistryTLSConfig:   registryTLS, proxyForwarderUIDs: []uint32{proxyTestUID(t)},
-				appRegistryHTTPHandler: http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-					connection, acceptErr := websocket.Accept(response, request, nil)
-					if acceptErr != nil {
-						close(handlerDone)
-						return
-					}
-					close(hijacked)
-					_, _, _ = connection.Read(context.WithoutCancel(request.Context()))
-					close(handlerDone)
-				}),
-			},
-			func(context.Context, transport.Conn) error { return nil }, unixListener, nil, nil, appRegistryListener,
-		)
-	}()
-	ctx, stop := context.WithTimeout(context.Background(), runtimeTestTimeout)
-	defer stop()
-	connection, response, err := websocket.Dial(ctx, "wss://"+appRegistryListener.Addr().String()+"/socket", &websocket.DialOptions{HTTPClient: appRegistryTestClient(t, registryTLS)})
-	if response != nil && response.Body != nil {
-		defer response.Body.Close() //nolint:errcheck // test cleanup
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.CloseNow() //nolint:errcheck // test connection cleanup
-	clientReadDone := make(chan error, 1)
-	go func() {
-		_, _, readErr := connection.Read(ctx)
-		clientReadDone <- readErr
-	}()
-	waitSignal(t, hijacked, "app registry WebSocket upgrade")
-	select {
-	case <-time.After(250 * time.Millisecond):
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	if err := connection.Ping(ctx); err != nil {
-		t.Fatalf("app registry WebSocket stopped after the HTTP read timeout: %v", err)
-	}
-	cancel()
-	if err := waitRuntime(t, done); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-handlerDone:
-	case <-time.After(runtimeTestTimeout):
-		t.Fatal("hijacked app registry WebSocket handler did not unblock")
-	}
-	select {
-	case readErr := <-clientReadDone:
-		if readErr == nil {
-			t.Fatal("app registry WebSocket remained open after daemon shutdown")
-		}
-	case <-time.After(runtimeTestTimeout):
-		t.Fatal("app registry WebSocket client did not observe daemon shutdown")
-	}
-}
-
-func TestAppRegistryServerTimesOutIncompleteProxiedBody(t *testing.T) {
-	registryTLS := appRegistryTestTLS(t)
-	unixListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	appRegistryListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		_ = unixListener.Close()
-		t.Fatal(err)
-	}
-	backend := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		_, _ = io.Copy(io.Discard, request.Body)
-		response.WriteHeader(http.StatusNoContent)
-	}))
-	defer backend.Close()
-	target, _ := url.Parse(backend.URL)
-	registry := httputil.NewSingleHostReverseProxy(target)
-	registry.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, _ error) {
-		http.Error(w, "App origin is unavailable.", http.StatusServiceUnavailable)
-	}
-	runCtx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	done := make(chan error, 1)
-	go func() {
-		done <- serveBoundListeners(
-			runCtx, cancel,
-			listenerConfig{
-				webSocketPath: "/mesh", reporter: newErrorReporter(nil), shutdownTimeout: time.Second,
-				appRegistryReadTimeout: 100 * time.Millisecond,
-				appRegistryTLSConfig:   registryTLS, proxyForwarderUIDs: []uint32{proxyTestUID(t)},
-				appRegistryHTTPHandler: registry,
-			},
-			func(context.Context, transport.Conn) error { return nil }, unixListener, nil, nil, appRegistryListener,
-		)
-	}()
-	connection, err := appRegistryTestDialTLS(t.Context(), appRegistryListener.Addr().String(), registryTLS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.Close() //nolint:errcheck // test cleanup
-	_ = connection.SetDeadline(time.Now().Add(runtimeTestTimeout))
-	if _, err := io.WriteString(connection, "POST /app HTTP/1.1\r\nHost: app.mesh.test\r\nContent-Length: 10\r\nX-Forwarded-For: 198.51.100.1\r\nX-Forwarded-Proto: https\r\n\r\na"); err != nil {
-		t.Fatal(err)
-	}
-	status, err := bufio.NewReader(connection).ReadString('\n')
-	if err != nil || !strings.Contains(status, " 503 ") {
-		t.Fatalf("incomplete-body response = %q, %v", status, err)
-	}
-	cancel()
-	if err := waitRuntime(t, done); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAppRegistryReadTimeoutDoesNotStopStreamingResponse(t *testing.T) {
-	registryTLS := appRegistryTestTLS(t)
-	unixListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	appRegistryListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		_ = unixListener.Close()
-		t.Fatal(err)
-	}
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseResponse := func() { releaseOnce.Do(func() { close(release) }) }
-	runCtx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() {
-		releaseResponse()
-		cancel()
-	})
-	done := make(chan error, 1)
-	go func() {
-		done <- serveBoundListeners(
-			runCtx, cancel,
-			listenerConfig{
-				webSocketPath: "/mesh", reporter: newErrorReporter(nil), shutdownTimeout: time.Second,
-				appRegistryReadTimeout: 100 * time.Millisecond,
-				appRegistryTLSConfig:   registryTLS, proxyForwarderUIDs: []uint32{proxyTestUID(t)},
-				appRegistryHTTPHandler: http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
-					_, _ = io.WriteString(response, "first\n")
-					response.(http.Flusher).Flush()
-					<-release
-					_, _ = io.WriteString(response, "second\n")
-				}),
-			},
-			func(context.Context, transport.Conn) error { return nil }, unixListener, nil, nil, appRegistryListener,
-		)
-	}()
-	response, err := appRegistryTestClient(t, registryTLS).Get("https://" + appRegistryListener.Addr().String() + "/stream")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close() //nolint:errcheck // test cleanup
-	reader := bufio.NewReader(response.Body)
-	if first, err := reader.ReadString('\n'); err != nil || first != "first\n" {
-		t.Fatalf("first streamed chunk = %q, %v", first, err)
-	}
-	select {
-	case <-time.After(150 * time.Millisecond):
-	case <-runCtx.Done():
-		t.Fatal(runCtx.Err())
-	}
-	releaseResponse()
-	if second, err := reader.ReadString('\n'); err != nil || second != "second\n" {
-		t.Fatalf("second streamed chunk = %q, %v", second, err)
-	}
-	cancel()
-	if err := waitRuntime(t, done); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestAppRegistryServerRejectsOversizedHeadersBeforeHandler(t *testing.T) {
-	registryTLS := appRegistryTestTLS(t)
-	unixListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	appRegistryListener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		_ = unixListener.Close()
-		t.Fatal(err)
-	}
-	handlerCalled := make(chan struct{}, 1)
-	runCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- serveBoundListeners(
-			runCtx, cancel,
-			listenerConfig{
-				webSocketPath: "/mesh", reporter: newErrorReporter(nil), shutdownTimeout: time.Second,
-				appRegistryTLSConfig: registryTLS, proxyForwarderUIDs: []uint32{proxyTestUID(t)},
-				appRegistryHTTPHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { handlerCalled <- struct{}{} }),
-			},
-			func(context.Context, transport.Conn) error { return nil }, unixListener, nil, nil, appRegistryListener,
-		)
-	}()
-	connection, err := appRegistryTestDialTLS(t.Context(), appRegistryListener.Addr().String(), registryTLS)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.Close() //nolint:errcheck // test cleanup
-	_ = connection.SetDeadline(time.Now().Add(runtimeTestTimeout))
-	request := "GET / HTTP/1.1\r\nHost: app.mesh.test\r\nX-Oversized: " + strings.Repeat("a", maximumAppRegistryHeaderBytes+(8<<10)) + "\r\n\r\n"
-	if _, err := io.WriteString(connection, request); err != nil {
-		t.Fatal(err)
-	}
-	status, err := bufio.NewReader(connection).ReadString('\n')
-	if err != nil || !strings.Contains(status, " 431 ") {
-		t.Fatalf("oversized-header response = %q, %v", status, err)
-	}
-	select {
-	case <-handlerCalled:
-		t.Fatal("oversized header reached the app registry handler")
-	default:
-	}
-	cancel()
-	if err := waitRuntime(t, done); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestBoundedAppRegistryListenerRejectsFullActivePool(t *testing.T) {
-	base := &queuedAppRegistryListener{
-		connections: make(chan net.Conn, 3), accepted: make(chan struct{}, 8), closed: make(chan struct{}),
-	}
-	for i := range 3 {
-		server, peer := net.Pipe()
-		base.connections <- appRegistryAddressedConn{Conn: server, address: &net.TCPAddr{IP: net.IPv4(127, 0, 0, byte(i+1)), Port: 1234}}
-		t.Cleanup(func() { _ = peer.Close() })
-	}
-	listener := newBoundedAppRegistryListener(base, 2)
-	t.Cleanup(func() { _ = listener.Close(); _ = listener.closeActive() })
-	first, err := listener.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := listener.Accept(); err != nil {
-		t.Fatal(err)
-	}
-	<-base.accepted
-	<-base.accepted
-	result := make(chan error, 1)
-	go func() { _, err := listener.Accept(); result <- err }()
-	<-base.accepted
-	<-base.accepted
-	listener.mu.Lock()
-	admitted := listener.admitted
-	listener.mu.Unlock()
-	if admitted != 2 {
-		t.Fatalf("admitted %d connections, want 2", admitted)
-	}
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-result:
-		if !errors.Is(err, net.ErrClosed) {
-			t.Fatalf("Accept error = %v, want net.ErrClosed", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("listener shutdown did not unblock Accept")
-	}
-}
-
-type appRegistryAddressedConn struct {
-	net.Conn
-	address net.Addr
-}
-
-func (c appRegistryAddressedConn) RemoteAddr() net.Addr { return c.address }
-
-type queuedAppRegistryListener struct {
-	connections chan net.Conn
-	accepted    chan struct{}
-	closed      chan struct{}
-	closeOnce   sync.Once
-}
-
-func (l *queuedAppRegistryListener) Accept() (net.Conn, error) {
-	l.accepted <- struct{}{}
-	select {
-	case connection := <-l.connections:
-		return connection, nil
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *queuedAppRegistryListener) Close() error {
-	l.closeOnce.Do(func() { close(l.closed) })
-	return nil
-}
-
-func (*queuedAppRegistryListener) Addr() net.Addr { return &net.TCPAddr{} }
 
 type failingListener struct {
 	err error
@@ -1379,7 +1006,7 @@ func assertHTTPSCertificateAndRoute(t *testing.T, port uint16, certificatePEM []
 }
 
 func daemonTestCertificate(t *testing.T, serial int64, now time.Time) ([]byte, []byte) {
-	return daemonTestNamedCertificate(t, serial, now, dnsname.WildcardName())
+	return daemonTestNamedCertificate(t, serial, now, "*.mesh."+domainpolicy.Primary())
 }
 
 func daemonTestNamedCertificate(t *testing.T, serial int64, now time.Time, name string) ([]byte, []byte) {

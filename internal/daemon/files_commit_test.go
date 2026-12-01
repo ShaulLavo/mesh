@@ -296,7 +296,7 @@ func TestFileWriteWaitingForTheCommitSlotStopsWhenTheCallerLeaves(t *testing.T) 
 	f := newFileFixture(t)
 	path := f.path("never.txt")
 	lifecycle := mustServerTestLifecycle(t, &serverTestCatalog{}, &contextWorkerCounter{})
-	server, err := newClientServer(lifecycle, &contextWorkerCounter{}, &contextControlCounter{}, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, &contextWorkerCounter{}, &contextControlCounter{})
 	if err != nil {
 		t.Fatal(err)
 	}

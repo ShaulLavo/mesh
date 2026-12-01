@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/shaul/mesh/internal/dnsname"
+	"github.com/shaul/mesh/internal/privatetls"
 	meshserve "github.com/shaul/mesh/internal/serve"
 	dbsqlc "github.com/shaul/mesh/internal/storage/sqlc"
 )
@@ -129,7 +129,7 @@ func cachedServiceParams(cached CachedService) (dbsqlc.UpsertCachedServiceParams
 		return dbsqlc.UpsertCachedServiceParams{}, err
 	}
 	if cached.PrivateName != "" {
-		if err := dnsname.ValidatePrivateName(cached.PrivateName); err != nil {
+		if err := privatetls.ValidatePrivateName(cached.PrivateName); err != nil {
 			return dbsqlc.UpsertCachedServiceParams{}, fmt.Errorf("storage: cached private name: %w", err)
 		}
 	}

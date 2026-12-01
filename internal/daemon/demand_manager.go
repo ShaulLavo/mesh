@@ -14,6 +14,7 @@ import (
 
 	"github.com/shaul/mesh/internal/protocol"
 	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/sockdiag"
 )
 
 const (
@@ -36,6 +37,15 @@ type demandSessions interface {
 	pruneLabelled(ctx context.Context, label, current string) []string
 }
 
+type attributedDemandSessions interface {
+	sessionProcesses(ctx context.Context, id string) ([]int, error)
+}
+
+type verifiedRouteListeners struct {
+	sessionID string
+	ports     map[uint16]sockdiag.AttributedListener
+}
+
 // demandManager runs on-demand routes and the loopback listeners of every
 // route that has them. The daemon owns the listeners; the session's worker
 // owns the process, so a daemon restart drops connections but never the
@@ -47,11 +57,12 @@ type demandManager struct {
 	sessions    demandSessions
 	report      func(error)
 	// Correlated diagnostics must bypass report's lossy queue.
-	logger *log.Logger
-	bind   func(port uint16) (net.Listener, error)
-	dial   func(ctx context.Context, address string) error
-	holder func(port uint16) string
-	poll   time.Duration
+	logger          *log.Logger
+	bind            func(port uint16) (net.Listener, error)
+	dial            func(ctx context.Context, address string) error
+	verifyListeners func(ctx context.Context, processes func() ([]int, error), ports []uint16) (map[uint16]sockdiag.AttributedListener, error)
+	holder          func(port uint16) string
+	poll            time.Duration
 	// entered runs in Enter between counting the connection and waiting for
 	// its start. Tests use it to let that start finish first; nil otherwise.
 	entered func()
@@ -76,6 +87,7 @@ type demandManager struct {
 	mu        sync.Mutex
 	routes    map[string]*demandRoute
 	listeners map[uint16]*demandListener
+	verified  map[string]verifiedRouteListeners
 	// retiring holds removed routes that may still own a session, so the
 	// next Sync retries their stop and a route added back under the same
 	// name takes its old session over instead of launching beside it.
@@ -95,10 +107,10 @@ func newDemandManager(ctx context.Context, sessions demandSessions, report func(
 	}
 	return &demandManager{
 		ctx: ctx, sessions: sessions, report: report, logger: log.Default(),
-		bind: bindLoopback, dial: dialUpstream, holder: portHolder, poll: demandPollInterval, cleanupRetry: demandCleanupRetry, adoptionRetry: demandSuperviseInterval,
+		bind: bindLoopback, dial: dialUpstream, verifyListeners: verifyManagedRouteListeners, holder: portHolder, poll: demandPollInterval, cleanupRetry: demandCleanupRetry, adoptionRetry: demandSuperviseInterval,
 		now:    time.Now,
 		routes: make(map[string]*demandRoute), listeners: make(map[uint16]*demandListener),
-		retiring: make(map[string]*demandRoute),
+		retiring: make(map[string]*demandRoute), verified: make(map[string]verifiedRouteListeners),
 	}
 }
 
@@ -203,6 +215,9 @@ type demandDefinition struct {
 
 func (m *demandManager) syncRoutesLocked(wanted map[string]meshserve.Service) []demandDefinition {
 	for name, route := range m.routes {
+		if _, isApp := meshserve.ParseAppRouteName(name); isApp {
+			continue
+		}
 		if _, keep := wanted[name]; !keep {
 			delete(m.routes, name)
 			m.retiring[name] = route
@@ -459,6 +474,9 @@ func (m *demandManager) Retiring() []protocol.ServiceInfo {
 	m.mu.Unlock()
 	var infos []protocol.ServiceInfo
 	for _, route := range routes {
+		if _, isApp := meshserve.ParseAppRouteName(route.service.Name); isApp {
+			continue
+		}
 		if info, owning := route.retiringInfo(); owning {
 			infos = append(infos, info)
 		}
@@ -498,4 +516,210 @@ func (m *demandManager) Close() {
 	if m.persistence != nil {
 		m.persistence.phases.Wait()
 	}
+}
+
+func (m *demandManager) recordVerifiedListeners(name, sessionID string, ports map[uint16]sockdiag.AttributedListener) {
+	m.mu.Lock()
+	m.verified[name] = verifiedRouteListeners{sessionID: sessionID, ports: ports}
+	m.mu.Unlock()
+}
+
+// UpsertAppRoute registers or redefines an internal app:<label> managed route on
+// service_runtime, starts its exact worker attempt with positive socket attribution,
+// and returns the live session ID and verified loopback listener.
+func (m *demandManager) UpsertAppRoute(ctx context.Context, service meshserve.Service, port uint16) (string, sockdiag.AttributedListener, error) {
+	if _, ok := meshserve.ParseAppRouteName(service.Name); !ok {
+		return "", sockdiag.AttributedListener{}, fmt.Errorf("daemon: %q is not an internal app route", service.Name)
+	}
+	release, err := m.BeginDefinition(ctx)
+	if err != nil {
+		return "", sockdiag.AttributedListener{}, err
+	}
+	m.mu.Lock()
+	if m.closed.Load() {
+		m.mu.Unlock()
+		release()
+		return "", sockdiag.AttributedListener{}, errors.New("daemon: route manager is shut down")
+	}
+	route := m.routes[service.Name]
+	readded := route == nil
+	if readded {
+		route = m.retiring[service.Name]
+		delete(m.retiring, service.Name)
+	}
+	fresh := route == nil
+	if fresh {
+		route = newDemandRoute(m, service, false)
+	} else {
+		route = route.bindDefinition(service, readded)
+	}
+	m.routes[service.Name] = route
+	m.publishLocked()
+	m.mu.Unlock()
+
+	m.syncRoute(route, service, fresh)
+	release()
+
+	route.mu.Lock()
+	adopting := route.pending
+	if adopting != nil && !adopting.adopting {
+		adopting = nil
+	}
+	route.mu.Unlock()
+	if adopting != nil {
+		if err := waitForTransition(ctx, service.Route(), adopting); err != nil {
+			return "", sockdiag.AttributedListener{}, err
+		}
+	}
+
+	if err := m.Start(ctx, service.Name); err != nil {
+		return "", sockdiag.AttributedListener{}, err
+	}
+	route.mu.Lock()
+	sessionID := route.sessionID
+	route.mu.Unlock()
+	m.mu.Lock()
+	verified := m.verified[service.Name]
+	m.mu.Unlock()
+	listener, ok := verified.ports[port]
+	if ok && verified.sessionID == sessionID && listener.Address.IsValid() {
+		return sessionID, listener, nil
+	}
+	listener, err = m.VerifyAppRoute(ctx, service.Name, port)
+	if err != nil {
+		return "", sockdiag.AttributedListener{}, err
+	}
+	return sessionID, listener, nil
+}
+
+// RemoveAppRoute stops an internal app:<label> managed route until its worker
+// process group is gone and clears its service_runtime row.
+func (m *demandManager) RemoveAppRoute(ctx context.Context, name string) error {
+	if _, ok := meshserve.ParseAppRouteName(name); !ok {
+		return fmt.Errorf("daemon: %q is not an internal app route", name)
+	}
+	if route := m.route(name); route != nil {
+		if err := m.Stop(ctx, name); err != nil {
+			return err
+		}
+	}
+	release, err := m.BeginDefinition(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	m.mu.Lock()
+	route := m.routes[name]
+	if route != nil {
+		delete(m.routes, name)
+		m.retiring[name] = route
+		m.publishLocked()
+	} else {
+		route = m.retiring[name]
+	}
+	delete(m.verified, name)
+	m.mu.Unlock()
+	if route != nil {
+		m.retireRoute(route)
+	}
+	return nil
+}
+
+// VerifyAppRoute re-verifies positive loopback socket attribution and kernel
+// socket identity for an internal app:<label> managed worker.
+func (m *demandManager) VerifyAppRoute(ctx context.Context, name string, port uint16) (sockdiag.AttributedListener, error) {
+	route := m.route(name)
+	if route == nil {
+		return sockdiag.AttributedListener{}, fmt.Errorf("daemon: app route %s is not registered", name)
+	}
+	route.mu.Lock()
+	sessionID := route.sessionID
+	route.mu.Unlock()
+	if sessionID == "" {
+		return sockdiag.AttributedListener{}, fmt.Errorf("daemon: app route %s has no active worker", name)
+	}
+	attr, ok := m.sessions.(attributedDemandSessions)
+	if !ok || m.verifyListeners == nil {
+		return sockdiag.AttributedListener{}, errors.New("daemon: positive socket attribution is unavailable")
+	}
+	verified, err := m.verifyListeners(ctx, func() ([]int, error) {
+		return attr.sessionProcesses(ctx, sessionID)
+	}, []uint16{port})
+	if err != nil {
+		return sockdiag.AttributedListener{}, err
+	}
+	listener, ok := verified[port]
+	if !ok {
+		return sockdiag.AttributedListener{}, fmt.Errorf("daemon: app route %s not listening on port %d", name, port)
+	}
+	m.recordVerifiedListeners(name, sessionID, verified)
+	return listener, nil
+}
+
+// RestoreAppRoutes registers active temporary server app routes on startup so
+// existing service_runtime workers are adopted and orphaned app:* attempts retire.
+func (m *demandManager) RestoreAppRoutes(services []meshserve.Service) {
+	release, err := m.BeginDefinition(m.ctx)
+	if err != nil {
+		m.report(err)
+		return
+	}
+	defer release()
+	m.mu.Lock()
+	if m.closed.Load() {
+		m.mu.Unlock()
+		return
+	}
+	definitions := m.syncAppRoutesLocked(services)
+	retiring := m.retireOrphanedAppRoutesLocked()
+	m.publishLocked()
+	m.mu.Unlock()
+	for _, def := range definitions {
+		m.syncRoute(def.route, def.service, def.fresh)
+	}
+	for _, route := range retiring {
+		m.retireRoute(route)
+	}
+}
+
+func (m *demandManager) syncAppRoutesLocked(services []meshserve.Service) []demandDefinition {
+	var definitions []demandDefinition
+	for _, svc := range services {
+		if _, ok := meshserve.ParseAppRouteName(svc.Name); !ok {
+			continue
+		}
+		route := m.routes[svc.Name]
+		fresh := route == nil
+		if fresh {
+			route = newDemandRoute(m, svc, false)
+		} else {
+			route = route.bindDefinition(svc, false)
+		}
+		m.routes[svc.Name] = route
+		definitions = append(definitions, demandDefinition{route: route, service: svc, fresh: fresh})
+	}
+	return definitions
+}
+
+func (m *demandManager) retireOrphanedAppRoutesLocked() []*demandRoute {
+	if m.persistence == nil {
+		return nil
+	}
+	var retiring []*demandRoute
+	for name, record := range m.persistence.records {
+		if _, isApp := meshserve.ParseAppRouteName(name); !isApp {
+			continue
+		}
+		if m.routes[name] != nil || m.retiring[name] != nil {
+			continue
+		}
+		svc := meshserve.Service{Name: name}
+		if record.Attempt != nil {
+			svc = record.Attempt.Launched
+		}
+		r := newDemandRoute(m, svc, true)
+		m.retiring[name] = r
+		retiring = append(retiring, r)
+	}
+	return retiring
 }

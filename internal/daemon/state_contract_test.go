@@ -187,7 +187,7 @@ func TestWatchSubscriberCapIndependentAcrossActualTransports(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), runtimeTestTimeout)
 			defer cancel()
 			lifecycle := mustServerTestLifecycle(t, &serverTestCatalog{}, failingServerTestConnector())
-			server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{}, disabledCertificateController{})
+			server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -315,7 +315,7 @@ func TestHostMetricsOneShotWarmsAcrossDemandStopStart(t *testing.T) {
 func TestWatchRejectsTerminalUsedConnectionAndPreservesAttachment(t *testing.T) {
 	client, worker := newServerTestConn(), newServerTestConn()
 	lifecycle := mustServerTestLifecycle(t, &serverTestCatalog{}, failingServerTestConnector())
-	server, err := newClientServer(lifecycle, newServerTestConnector(worker), noServiceControl{}, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, newServerTestConnector(worker), noServiceControl{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,7 +354,7 @@ func TestWatchRejectsTerminalUsedConnectionAndPreservesAttachment(t *testing.T) 
 func TestWatchRejectsTerminalModeChangeAndKeepsStream(t *testing.T) {
 	client := newServerTestConn()
 	lifecycle := mustServerTestLifecycle(t, &serverTestCatalog{}, failingServerTestConnector())
-	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{}, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{})
 	if err != nil {
 		t.Fatal(err)
 	}

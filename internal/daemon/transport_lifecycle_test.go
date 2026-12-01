@@ -35,7 +35,7 @@ func TestDaemonLifecycleRecordsShutdownOrderingWithoutNativeServices(t *testing.
 			close(started)
 			<-ctx.Done()
 			return nil
-		}, listener, nil, nil, nil)
+		}, listener, nil, nil)
 	}()
 	waitSignal(t, started, "in-memory handler")
 	cancel()

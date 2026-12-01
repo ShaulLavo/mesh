@@ -7,10 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -29,19 +27,17 @@ func TestParseSizeLimit(t *testing.T) {
 }
 
 func TestUploadUsesSavedSizeLimit(t *testing.T) {
-	f := newAppFixture(t)
-	begun, err := f.origin.Handle(context.Background(), Request{Action: "upload.begin", MaxBytes: 1024})
+	f := newUnifiedFixture(t)
+	begun, err := f.holder.Handle(context.Background(), Request{Action: "upload.begin", MaxBytes: 1024})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.origin.Close()
-	restartAppOrigin(t, f)
-	t.Cleanup(f.origin.Close)
-	_, err = f.origin.Handle(context.Background(), Request{Action: "upload.chunk", UploadID: begun.UploadID, Offset: 1024, Data: []byte("x"), MaxBytes: -1})
+	f.restart(t)
+	_, err = f.holder.Handle(context.Background(), Request{Action: "upload.chunk", UploadID: begun.UploadID, Offset: 1024, Data: []byte("x"), MaxBytes: -1})
 	if !errors.Is(err, ErrArchiveTooLarge) {
 		t.Fatalf("chunk changed saved limit: %v", err)
 	}
-	_, err = f.origin.Handle(context.Background(), Request{Action: "upload.chunk", UploadID: begun.UploadID, Offset: 1<<63 - 1, Data: []byte("x")})
+	_, err = f.holder.Handle(context.Background(), Request{Action: "upload.chunk", UploadID: begun.UploadID, Offset: 1<<63 - 1, Data: []byte("x")})
 	if !errors.Is(err, ErrArchiveTooLarge) {
 		t.Fatalf("overflow bypassed limit: %v", err)
 	}
@@ -85,26 +81,18 @@ func (w *countedResponse) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func TestBrowserDownloadStreamsPastDefaultLimit(t *testing.T) {
-	f := newAppFixture(t)
-	app := createStaticApp(t, f)
-	owner := pairedOwner(t, f)
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		data := make([]byte, 1<<20)
-		for range 65 {
-			if _, err := w.Write(data); err != nil {
-				return
-			}
-		}
-	}))
-	defer origin.Close()
-	endpoint := netip.MustParseAddrPort(strings.TrimPrefix(origin.URL, "http://"))
-	f.edge.config.Resolve = func(context.Context, string) (netip.AddrPort, error) { return endpoint, nil }
+func TestBrowserDownloadStreamsDirectlyFromWorkspace(t *testing.T) {
+	f := newUnifiedFixture(t)
+	app := f.createStatic(t, map[string]string{"index.html": "<h1>stream</h1>", "blob.txt": string(bytes.Repeat([]byte("a"), 256<<10))})
+	owner := f.pairBrowser(t)
 	request := httptest.NewRequest(http.MethodGet, ManagementOrigin()+"/download?id="+app.ID, nil)
 	request.AddCookie(owner)
 	response := &countedResponse{header: http.Header{}}
-	f.edge.downloadSource(response, request, app)
-	if response.status != 0 || response.bytes != 65<<20 {
+	f.holder.ServeHost(response, request, ManagementHost())
+	if response.status != 0 || response.bytes == 0 {
 		t.Fatalf("browser download: status=%d bytes=%d", response.status, response.bytes)
+	}
+	if ct := response.Header().Get("Content-Type"); ct != "application/gzip" {
+		t.Fatalf("content-type = %q, want application/gzip", ct)
 	}
 }

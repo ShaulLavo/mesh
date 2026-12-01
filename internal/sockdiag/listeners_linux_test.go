@@ -12,6 +12,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func tcpListenersForTest(ctx context.Context, port int) ([]Listener, error) {
+	if port < 1 || port > math.MaxUint16 {
+		return nil, errors.New("TCP listener port must be from 1 to 65535")
+	}
+	return listeners(ctx, uint16(port))
+}
+
 func TestListenerDiagRequestFiltersStateAndSourcePort(t *testing.T) {
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
 		raw, err := marshalListenerDiagRequest(3000, family)
@@ -208,7 +215,7 @@ func TestTCPListenersFindsEveryBindingAcrossDatagrams(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = other.Close() })
-	addresses, err := TCPListeners(context.Background(), port)
+	addresses, err := tcpListenersForTest(context.Background(), port)
 	if err != nil || len(addresses) != count {
 		t.Fatalf("multipart listeners = %d, %v; want %d", len(addresses), err, count)
 	}
@@ -257,10 +264,10 @@ func TestAllTCPListenersAttributesEveryPort(t *testing.T) {
 func TestTCPListenersCancellationAndInvalidPort(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if addresses, err := TCPListeners(ctx, 3000); len(addresses) != 0 || !errors.Is(err, context.Canceled) {
+	if addresses, err := tcpListenersForTest(ctx, 3000); len(addresses) != 0 || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled query = %v, %v", addresses, err)
 	}
-	if _, err := TCPListeners(context.Background(), 0); err == nil {
+	if _, err := tcpListenersForTest(context.Background(), 0); err == nil {
 		t.Fatal("zero port accepted")
 	}
 }

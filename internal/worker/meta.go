@@ -30,12 +30,21 @@ const (
 	StateInterrupted = "interrupted"
 )
 
+// ProcessBirth records kernel process creation evidence so socket attribution
+// proves a PID still identifies the exact worker process and was not recycled.
+type ProcessBirth struct {
+	Sec   uint64 `json:"sec,omitempty"`
+	Usec  uint64 `json:"usec,omitempty"`
+	Ticks uint64 `json:"ticks,omitempty"`
+}
+
 // Meta is the worker's authoritative on-disk record. It exists so a session's
 // fate survives the daemon being down: the worker can record its own death
 // without anyone listening.
 type Meta struct {
 	Reservation    *session.Reservation `json:"reservation,omitempty"`
 	Build          *release.Build       `json:"build,omitempty"`
+	ProcessBirth   *ProcessBirth        `json:"processBirth,omitempty"`
 	ExecutionKind  string               `json:"executionKind,omitempty"`
 	RecoveredFrom  string               `json:"recoveredFrom,omitempty"`
 	ID             string               `json:"id"`

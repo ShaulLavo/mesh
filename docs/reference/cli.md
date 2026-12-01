@@ -43,7 +43,6 @@ Run `mesh COMMAND --help` for the same text. A bare name is a host or a session,
 | [`mesh daemon`](#mesh-daemon) | Run this host's coordinator |
 | [`mesh device`](#mesh-device) | Approve device keys for this daemon's OS account |
 | [`mesh mcp`](#mesh-mcp) | Run Mesh's stdio MCP server |
-| [`mesh private-names`](#mesh-private-names) | Manage private DNS and wildcard certificates |
 | [`mesh shell-init`](#mesh-shell-init) | Print opt-in directory and history recovery hooks |
 | [`mesh skill`](#mesh-skill) | Show and manage the embedded Mesh agent skill |
 | [`mesh update`](#mesh-update) | Check for a signed update on this machine |
@@ -126,7 +125,6 @@ SETUP
   daemon [command] [--flags]                            Run this host's coordinator
   device [command]                                      Approve device keys for this daemon's OS account
   mcp [command] [--flags]                               Run Mesh's stdio MCP server
-  private-names [command]                               Manage private DNS and wildcard certificates
   shell-init bash|zsh [--flags]                         Print opt-in directory and history recovery hooks
   skill [command] [--flags]                             Show and manage the embedded Mesh agent skill
   update                                                Check for a signed update on this machine
@@ -1755,22 +1753,19 @@ COMMANDS
 FLAGS
 
   --app-data-root                   Managed temporary app workload root; Linux defaults to /work/mesh/apps
-  --app-registry-config             Private HTTPS app registry and origin allowlist config file
-  --app-registry-target             Pinned private app registry config file
-  --certificate-renewer-id          Pinned Mesh identity allowed to install certificates
+  --apps                            Enable durable temporary apps on this host
   -h --help                         Help for daemon
   --hibernate-idle                  Stop a Codex or Claude conversation after its session is detached and quiet this long, resuming it on attach; zero disables (0s)
   --https-port                      Loopback HTTPS service port; zero disables HTTPS
   --leave-key                       Key that leaves all nested sessions, or none (ctrl+^)
   --privacy                         Mask personal data for recording and screen sharing (MESH_PRIVACY)
-  --private-names-config            Pi private-name reconciliation config file
   --ssh-port                        Tailnet SSH port; zero disables SSH
   --subscriber-limit                Maximum state.watch subscribers across all transports (64)
   --tailnet-connection-limit        Maximum concurrent Tailnet control connections across all addresses (128)
   --tailnet-port                    Tailnet WebSocket port; zero disables remote listening
   --tailscale-serve                 Persist raw Tailscale TCP/443 forwarding to the HTTPS port
-  --tailscale-serve-port            Loopback TLS gateway port; zero forwards directly to --https-port
   --tailscale-serve-proxy-protocol  Require verified PROXY v1 client addresses for private HTTPS and Tailscale Serve
+  --tls-config                      Native CertMagic + Cloudflare DNS-01 private TLS config file
   --unix-connection-limit           Maximum concurrent Unix control connections (128)
   --websocket-path                  Tailnet WebSocket path (/mesh)
 ```
@@ -2151,47 +2146,6 @@ Flags:
 Global Flags:
       --leave-key string   key that leaves all nested sessions, or none (default "ctrl+^")
       --privacy            mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh private-names
-
-```text
-Manage private DNS and wildcard certificates
-
-USAGE
-
-  mesh private-names [command] [--flags]
-
-COMMANDS
-
-  reconcile [--flags]  Reconcile DNS, renew, and distribute one certificate
-
-FLAGS
-
-  -h --help            Help for private-names
-  --leave-key          Key that leaves all nested sessions, or none (ctrl+^)
-  --privacy            Mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh private-names reconcile
-
-```text
-Reconcile DNS, renew, and distribute one certificate
-
-USAGE
-
-  mesh private-names reconcile [--flags]
-
-FLAGS
-
-  --accept-tos  Accept the Let's Encrypt subscriber agreement
-  --config      Private-Name JSON config file
-  --force       Issue a new certificate even when the current one is fresh
-  -h --help     Help for reconcile
-  --leave-key   Key that leaves all nested sessions, or none (ctrl+^)
-  --live        Use the isolated Let's Encrypt production environment
-  --privacy     Mask personal data for recording and screen sharing (MESH_PRIVACY)
-  --staging     Use the isolated Let's Encrypt staging environment
 ```
 
 ## mesh shell-init

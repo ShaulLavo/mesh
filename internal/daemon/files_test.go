@@ -782,7 +782,7 @@ func TestFileControlsAreServedThroughTheClientServer(t *testing.T) {
 	f := newFileFixture(t)
 	path := f.put("a.txt", []byte("served\n"))
 	lifecycle := mustServerTestLifecycle(t, &serverTestCatalog{}, &contextWorkerCounter{})
-	server, err := newClientServer(lifecycle, &contextWorkerCounter{}, &contextControlCounter{}, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, &contextWorkerCounter{}, &contextControlCounter{})
 	if err != nil {
 		t.Fatal(err)
 	}

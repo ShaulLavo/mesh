@@ -65,7 +65,7 @@ func (a *application) appCreateCommand(output *appOutput, update bool) *cobra.Co
 	flags := &appFlags{maxSize: "64MiB"}
 	verb, use, n := "create", "create HOST SOURCE...", 2
 	if update {
-		verb, use, n = "update", "update HOST ID SOURCE...", 3
+		verb, use, n = appVerbUpdate, "update HOST ID SOURCE...", 3
 	}
 	cmd := &cobra.Command{Use: use, Short: verb + " a temporary app from files or a directory", Args: cobra.MinimumNArgs(n), RunE: func(cmd *cobra.Command, args []string) error {
 		request, err := flags.recipe()
@@ -216,7 +216,11 @@ func (a *application) runBrowserApproval(cmd *cobra.Command, host, code string, 
 	if err != nil || !confirmed {
 		return err
 	}
-	result, err := transport.request(cmd.Context(), appspkg.Request{Action: "browser.approve", Code: code})
+	token, err := appspkg.RandomToken()
+	if err != nil {
+		return fmt.Errorf("mint browser approval token: %w", err)
+	}
+	result, err := transport.request(cmd.Context(), appspkg.Request{Action: "browser.approve", Code: code, RequestToken: token})
 	if err != nil {
 		return err
 	}
@@ -248,6 +252,13 @@ func confirmBrowserApproval(cmd *cobra.Command, yes bool) (bool, error) {
 }
 
 func (a *application) runAppAction(cmd *cobra.Command, host string, request appspkg.Request, output *appOutput) error {
+	if isMutatingAppAction(request.Action) && request.RequestToken == "" {
+		token, err := appspkg.RandomToken()
+		if err != nil {
+			return fmt.Errorf("mint app request token: %w", err)
+		}
+		request.RequestToken = token
+	}
 	transport, err := a.appConnection(cmd.Context(), host, output)
 	if err != nil {
 		return err
@@ -258,6 +269,17 @@ func (a *application) runAppAction(cmd *cobra.Command, host string, request apps
 		return err
 	}
 	return writeAppResult(cmd.OutOrStdout(), host, result, output.json, a.privacy)
+}
+
+const appVerbUpdate = "update"
+
+func isMutatingAppAction(action string) bool {
+	switch action {
+	case "create", appVerbUpdate, "renew", "delete", "browser.approve", "browser.revoke":
+		return true
+	default:
+		return false
+	}
 }
 func uploadApp(ctx context.Context, transport appTransport, directory string, request appspkg.Request) (appspkg.Result, error) {
 	root, err := filepath.Abs(directory)
@@ -290,6 +312,13 @@ func uploadApp(ctx context.Context, transport appTransport, directory string, re
 	})
 	if err != nil {
 		return appspkg.Result{}, fmt.Errorf("app: upload archive: %w", err)
+	}
+	if request.RequestToken == "" {
+		token, err := appspkg.RandomToken()
+		if err != nil {
+			return appspkg.Result{}, fmt.Errorf("app: mint request token: %w", err)
+		}
+		request.RequestToken = token
 	}
 	request.UploadID = begin.UploadID
 	request.Digest = digest

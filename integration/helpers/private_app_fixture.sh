@@ -15,15 +15,19 @@ app_endpoint() {
 }
 
 private_app_denies_outsiders() {
-  local source status path=${1:-/api}
+  local source status want path=${1:-/api}
   for source in 127.0.0.1 203.0.113.77 100.64.0.10; do
+    want=404
+    if [ "$source" = 127.0.0.1 ]; then
+      want=403
+    fi
     status=$(curl --noproxy '*' --silent --show-error --max-time 3 \
       --haproxy-clientip "$source" --cacert "$TEST_ROOT/tls.pem" \
       --resolve "$APP_ID.mesh.test:$PROXY_PORT:127.0.0.1" \
       --header 'X-Forwarded-For: 100.64.0.9' --header 'X-Forwarded-Proto: https' \
       --header 'Tailscale-User-Login: owner@example.test' --cookie 'mesh_app_session=forged' \
       -o "$TEST_ROOT/private.body" -w '%{http_code}' "$(app_endpoint)$path") || return 1
-    [ "$status" = 404 ] || { echo "source $source returned $status, want 404" >&2; return 1; }
+    [ "$status" = "$want" ] || { echo "source $source returned $status, want $want" >&2; return 1; }
     if grep -Eq 'APP_LABELLED_WORKER|"pid"' "$TEST_ROOT/private.body"; then
       echo "source $source received private backend bytes" >&2
       return 1

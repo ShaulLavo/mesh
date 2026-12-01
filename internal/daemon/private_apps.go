@@ -14,13 +14,15 @@ type privateAppRouter interface {
 	ServeHost(http.ResponseWriter, *http.Request, string) bool
 }
 
-type privateAppsHandler struct {
+// privateAppsRouter enforces verified Tailnet PROXY ingress and exact TLS SNI
+// match before dispatching private app or management hosts into apps.Holder.
+type privateAppsRouter struct {
 	apps   privateAppRouter
 	owners func(context.Context, netip.Addr) ([]string, error)
 }
 
-func privateAppsHTTPHandler(apps privateAppRouter, owners func(context.Context, netip.Addr) ([]string, error)) http.Handler {
-	return &privateAppsHandler{apps: apps, owners: owners}
+func newPrivateAppsRouter(apps privateAppRouter, owners func(context.Context, netip.Addr) ([]string, error)) *privateAppsRouter {
+	return &privateAppsRouter{apps: apps, owners: owners}
 }
 
 func appClientAddress(request *http.Request) netip.Addr {
@@ -31,33 +33,36 @@ func appClientAddress(request *http.Request) netip.Addr {
 	return peer.Addr().Unmap()
 }
 
-func (h *privateAppsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	host, valid := meshserve.CanonicalHost(r.Host)
-	if !valid || !h.apps.HasHost(host) {
-		http.NotFound(w, r)
-		return
+func (h *privateAppsRouter) HasHost(host string) bool {
+	return h != nil && h.apps != nil && h.apps.HasHost(host)
+}
+
+func (h *privateAppsRouter) ServeHost(w http.ResponseWriter, r *http.Request, host string) bool {
+	if !h.HasHost(host) {
+		return false
 	}
 	if r.TLS == nil {
 		http.NotFound(w, r)
-		return
+		return true
 	}
 	sni, valid := meshserve.CanonicalHost(r.TLS.ServerName)
 	if !valid || sni != host {
 		w.WriteHeader(http.StatusMisdirectedRequest)
-		return
+		return true
 	}
 	if !h.admitted(r) {
 		http.NotFound(w, r)
-		return
+		return true
 	}
 	if !h.apps.ServeHost(w, r, host) {
 		http.NotFound(w, r)
 	}
+	return true
 }
 
 // The TLS listener authenticates the PROXY source before this handler runs.
 // Forwarded headers and browser cookies never establish private ingress.
-func (h *privateAppsHandler) admitted(r *http.Request) bool {
+func (h *privateAppsRouter) admitted(r *http.Request) bool {
 	if h.owners == nil {
 		return false
 	}
@@ -69,10 +74,4 @@ func (h *privateAppsHandler) admitted(r *http.Request) bool {
 	defer cancel()
 	owners, err := h.owners(ctx, address)
 	return err == nil && len(owners) != 0
-}
-
-func (h *privateAppsHandler) Close() {
-	if closer, ok := h.apps.(interface{ Close() }); ok {
-		closer.Close()
-	}
 }

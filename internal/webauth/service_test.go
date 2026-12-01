@@ -31,7 +31,7 @@ func fixture(t *testing.T) (*Service, *memoryStore, *time.Time) {
 	t.Helper()
 	now := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
 	store := &memoryStore{}
-	s, err := New(store, func() time.Time { return now })
+	s, err := NewWithSaver(context.Background(), store, func() time.Time { return now }, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestPairingExpiryRateLimitAndPersistence(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	restarted, err := New(store, s.now)
+	restarted, err := NewWithSaver(context.Background(), store, s.now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestViewTicketScopeReplayRevocationAndRestart(t *testing.T) {
 	if strings.Contains(string(store.raw), ticket) || strings.Contains(string(store.raw), view.Value) {
 		t.Fatal("view bearers stored in plaintext")
 	}
-	restarted, err := New(store, s.now)
+	restarted, err := NewWithSaver(context.Background(), store, s.now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestStoredStateVersionFailsClosed(t *testing.T) {
 	}
 	stored["version"] = float64(2)
 	store.raw, _ = json.Marshal(stored)
-	if _, err := New(store, s.now); err == nil {
+	if _, err := NewWithSaver(context.Background(), store, s.now, nil); err == nil {
 		t.Fatal("accepted unknown security state version")
 	}
 }

@@ -18,7 +18,6 @@ import (
 const (
 	TypeAppRequest         = "app.request"
 	TypeAppResult          = "app.result"
-	TypeAppRegistry        = "app.registry"
 	TypeAttach             = "session.attach"
 	TypeAttachDetached     = "session.attach-detached"
 	TypeAttached           = "session.attached"
@@ -59,18 +58,16 @@ const (
 	TypeServiceDelete      = "service.delete"
 	TypeServiceStart       = "service.start"
 	TypeServiceStop        = "service.stop"
-	TypeCertificateInstall = "certificate.install"
 	TypeCopyRequest        = "copy.request"
 	TypeCopyResult         = "copy.result"
 
-	TypeHostInfoResult       = "host.info.result"
-	TypeServiceUpserted      = "service.upserted"
-	TypeServiceLabeled       = "service.labeled"
-	TypeServiceListed        = "service.listed"
-	TypeServiceDeleted       = "service.deleted"
-	TypeCertificateInstalled = "certificate.installed"
-	TypeOK                   = "ok"
-	TypeError                = "error"
+	TypeHostInfoResult  = "host.info.result"
+	TypeServiceUpserted = "service.upserted"
+	TypeServiceLabeled  = "service.labeled"
+	TypeServiceListed   = "service.listed"
+	TypeServiceDeleted  = "service.deleted"
+	TypeOK              = "ok"
+	TypeError           = "error"
 )
 
 // Log request limits keep one JSON control response below MaxPayload after
@@ -240,19 +237,6 @@ type ServicePreview struct {
 	Service ServiceInfo `json:"service"`
 }
 
-// CertificateInstall is a certificate bundle signed by the configured
-// renewer for one exact origin identity.
-type CertificateInstall struct {
-	Profile        string `json:"profile"`
-	Environment    string `json:"environment"`
-	TargetID       string `json:"targetId"`
-	SignerID       string `json:"signerId"`
-	PrivateName    string `json:"privateName,omitempty"`
-	CertificatePEM []byte `json:"certificatePem"`
-	PrivateKeyPEM  []byte `json:"privateKeyPem"`
-	Signature      []byte `json:"signature"`
-}
-
 // Control is the envelope for every JSON control message. Unused fields are
 // omitted so messages stay readable on the wire during debugging.
 type Control struct {
@@ -361,13 +345,6 @@ type Control struct {
 	Service            *ServiceInfo    `json:"service,omitempty"`
 	Services           []ServiceInfo   `json:"services,omitempty"`
 	ServicePreview     *ServicePreview `json:"servicePreview,omitempty"`
-
-	// Certificate distribution
-	Certificate            *CertificateInstall `json:"certificate,omitempty"`
-	CertificateFingerprint string              `json:"certificateFingerprint,omitempty"`
-	CertificateEnvironment string              `json:"certificateEnvironment,omitempty"`
-	CertificateProfile     string              `json:"certificateProfile,omitempty"`
-	CertificatePrivateName string              `json:"certificatePrivateName,omitempty"`
 
 	// Keyed detached admission is distinct from legacy correlation IDs.
 	ExecutionKind      string                `json:"kind,omitempty"`

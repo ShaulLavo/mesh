@@ -35,7 +35,7 @@ func TestAgentContextDispatchNeverTouchesWorkersOrServices(t *testing.T) {
 	workers := &contextWorkerCounter{}
 	services := &contextControlCounter{}
 	lifecycle := mustServerTestLifecycle(t, &serverTestCatalog{}, workers)
-	server, err := newClientServer(lifecycle, workers, services, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, workers, services)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ type directoryEntry struct {
 
 // Handler returns the HTTP handler for service mounted at prefix.
 func Handler(service Service, prefix string) (http.Handler, error) {
-	normalized, err := normalizeService(service)
+	normalized, err := normalizeService(service, false)
 	if err != nil {
 		return nil, err
 	}

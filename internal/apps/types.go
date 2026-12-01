@@ -1,10 +1,9 @@
-// Package apps implements disposable websites with owner authorization and traffic expiry.
+// Package apps implements disposable private websites backed by SQLite durable
+// rows, shared managed route workers, and owner browser authorization.
 package apps
 
 import (
-	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,12 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"net/netip"
 	"regexp"
 	"time"
 
 	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/sockdiag"
 	"github.com/shaul/mesh/internal/transfer"
 	"github.com/shaul/mesh/internal/webauth"
 )
@@ -28,14 +28,31 @@ func Domain() string           { return domainpolicy.Primary() }
 func ManagementHost() string   { return managementLabel + "." + Domain() }
 func ManagementOrigin() string { return "https://" + ManagementHost() }
 
-const IdleTTL = 24 * time.Hour
+const (
+	IdleTTL    = 24 * time.Hour
+	MaxArchive = 64 << 20
+	ChunkSize  = transfer.ChunkSize
 
-// LeaseTTL is a variable only so integration builds can let a lease lapse
-// within a script's time budget.
-var LeaseTTL = 3 * time.Minute
+	statusActive   = "active"
+	statusExpired  = "expired"
+	statusDeleted  = "deleted"
+	cleanupPending = "pending"
+	kindStatic     = "static"
+	kindServer     = "server"
+	phaseReady     = "ready"
+	phasePreparing = "preparing"
+	phaseFailed    = "failed"
+)
 
-const MaxArchive = 64 << 20
-const ChunkSize = transfer.ChunkSize
+var (
+	// ErrCapacity reports transient concurrency saturation.
+	ErrCapacity = errors.New("app: concurrency capacity exhausted")
+	// ErrUnavailable reports that the app/auth runtime is reloading or closed.
+	ErrUnavailable = errors.New("app: service is temporarily unavailable; retry")
+	// ErrRequestConflict reports a reused request token with a different payload
+	// or a mismatched expected generation.
+	ErrRequestConflict = errors.New("app: request conflicts with committed state")
+)
 
 var idPattern = regexp.MustCompile(`^[0123456789abcdefghjkmnpqrstvwxyz]{4}$`)
 
@@ -43,29 +60,32 @@ func ValidID(id string) bool {
 	return storedID(id) && id != managementLabel && !serve.ReservedLabel(id)
 }
 
-// Stored IDs predate allocation reservations; syntax still confines their filesystem paths.
 func storedID(id string) bool { return idPattern.MatchString(id) }
 
 func URL(id string) string { return "https://" + id + "." + Domain() }
 
+// Request carries one owner app control command over local Unix socket or Mesh SSH.
 type Request struct {
-	MaxBytes  SizeLimit `json:"maxBytes,omitempty"`
-	Action    string    `json:"action"`
-	ID        string    `json:"id,omitempty"`
-	Path      string    `json:"path,omitempty"`
-	Kind      string    `json:"kind,omitempty"`
-	Command   string    `json:"command,omitempty"`
-	Setup     string    `json:"setup,omitempty"`
-	Port      int       `json:"port,omitempty"`
-	Env       []string  `json:"env,omitempty"`
-	UploadID  string    `json:"uploadId,omitempty"`
-	Data      []byte    `json:"data,omitempty"`
-	Digest    string    `json:"digest,omitempty"`
-	Code      string    `json:"code,omitempty"`
-	BrowserID string    `json:"browserId,omitempty"`
-	Offset    int64     `json:"offset,omitempty"`
+	MaxBytes           SizeLimit `json:"maxBytes,omitempty"`
+	RequestToken       string    `json:"requestToken,omitempty"`
+	ExpectedGeneration uint64    `json:"expectedGeneration,omitempty"`
+	Action             string    `json:"action"`
+	ID                 string    `json:"id,omitempty"`
+	Path               string    `json:"path,omitempty"`
+	Kind               string    `json:"kind,omitempty"`
+	Command            string    `json:"command,omitempty"`
+	Setup              string    `json:"setup,omitempty"`
+	Port               int       `json:"port,omitempty"`
+	Env                []string  `json:"env,omitempty"`
+	UploadID           string    `json:"uploadId,omitempty"`
+	Data               []byte    `json:"data,omitempty"`
+	Digest             string    `json:"digest,omitempty"`
+	Code               string    `json:"code,omitempty"`
+	BrowserID          string    `json:"browserId,omitempty"`
+	Offset             int64     `json:"offset,omitempty"`
 }
 
+// Record is the public summary of a managed temporary app.
 type Record struct {
 	Revision   string    `json:"revision,omitempty"`
 	ID         string    `json:"id"`
@@ -76,9 +96,9 @@ type Record struct {
 	ExpiresAt  time.Time `json:"expiresAt"`
 	Generation uint64    `json:"generation"`
 	Ready      bool      `json:"ready"`
-	LeaseUntil time.Time `json:"leaseUntil,omitempty"`
 }
 
+// RuntimeInfo describes the local managed worker and workspace status of an app.
 type RuntimeInfo struct {
 	Phase     string        `json:"phase"`
 	SessionID string        `json:"sessionId,omitempty"`
@@ -86,20 +106,18 @@ type RuntimeInfo struct {
 	Port      int           `json:"port,omitempty"`
 	Root      string        `json:"root,omitempty"`
 	Failure   *SetupFailure `json:"failure,omitempty"`
-	// Problem is why a server app stopped being served, such as a listener
-	// beyond loopback or a port another process holds.
-	Problem string `json:"problem,omitempty"`
+	Problem   string        `json:"problem,omitempty"`
 }
 
-// SetupFailure is the owner's account of an app's last failed setup. It outlives
-// the workspace and worker it describes, so an owner can still learn why a
-// create failed after the app is gone.
+// SetupFailure records bounded diagnostic output from the last failed setup run.
 type SetupFailure struct {
 	UploadID  string    `json:"uploadId"`
 	Error     string    `json:"error"`
 	Output    string    `json:"output,omitempty"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
+
+// Result is the typed reply to an app control Request.
 type Result struct {
 	MaxBytes SizeLimit            `json:"maxBytes,omitempty"`
 	Pairing  *webauth.PairingInfo `json:"pairing,omitempty"`
@@ -112,113 +130,83 @@ type Result struct {
 	Browsers json.RawMessage      `json:"browsers,omitempty"`
 }
 
-type StateStore interface {
-	LoadAppState(context.Context, string) ([]byte, error)
-	SaveAppState(context.Context, string, []byte) error
-}
-type NameStore interface {
-	StateStore
-	ReserveAppNames(context.Context, []string, string) error
-	AppNameExists(context.Context, string) (bool, error)
-	SetAppNameInactive(context.Context, string, string) error
+// ServerSpec describes one temporary server app launched through the shared
+// daemon route manager and service_runtime.
+type ServerSpec struct {
+	Command string
+	Cwd     string
+	Port    int
+	Env     []string
 }
 
-type Signed struct {
-	Domain    string          `json:"domain"`
-	Target    string          `json:"target"`
-	Owner     string          `json:"owner"`
-	ID        string          `json:"id"`
-	Sequence  uint64          `json:"sequence"`
-	IssuedAt  time.Time       `json:"issuedAt"`
-	Body      json.RawMessage `json:"body"`
-	Signature string          `json:"signature,omitempty"`
+// ServerRunning reports the verified managed worker attempt and loopback socket.
+type ServerRunning struct {
+	SessionID string
+	Upstream  sockdiag.AttributedListener
 }
 
-func Sign(domain, target string, sequence uint64, body any, key ed25519.PrivateKey, now time.Time) (Signed, error) {
-	if len(key) != ed25519.PrivateKeySize {
-		return Signed{}, errors.New("app: invalid signing key")
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return Signed{}, err
-	}
-	id, err := RandomToken()
-	if err != nil {
-		return Signed{}, err
-	}
-	s := Signed{Domain: domain, Target: target, Owner: base64.RawURLEncoding.EncodeToString(key.Public().(ed25519.PublicKey)), ID: id, Sequence: sequence, IssuedAt: now.UTC(), Body: payload}
-	data, err := json.Marshal(s)
-	if err != nil {
-		return Signed{}, err
-	}
-	s.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, data))
-	return s, nil
+// ManagedWorkers connects temporary apps to the shared daemon route manager
+// (service_runtime + demandManager) for exact managed server attempts and bounded setup.
+type ManagedWorkers interface {
+	StartServer(ctx context.Context, label string, spec ServerSpec) (ServerRunning, error)
+	StopServer(ctx context.Context, label string) error
+	VerifyServer(ctx context.Context, label string, port int) (sockdiag.AttributedListener, error)
+	RunSetup(ctx context.Context, label, command, cwd string, env []string) (string, error)
 }
-func (s Signed) Verify(domain, target, owner string, now time.Time) error {
-	if s.Domain != domain || s.Target != target || s.Owner != owner || len(s.ID) != 43 || len(s.Body) > 1<<20 {
-		return errors.New("app: invalid signed envelope")
+
+// ParseWorkerOwner validates legacy pre-cutover worker owner markers so the
+// one-time cutover stops only verified legacy managed app workers.
+func ParseWorkerOwner(marker string) (string, string, error) {
+	label, token, ok := cutString(marker, "\n")
+	if !ok || (!hasPrefix(label, "app ") && !hasPrefix(label, "app-setup ")) || len(token) != 32 {
+		return "", "", errors.New("app: malformed worker owner marker")
 	}
-	if s.IssuedAt.Before(now.Add(-2*time.Minute)) || s.IssuedAt.After(now.Add(30*time.Second)) {
-		return errors.New("app: expired signed envelope")
+	if _, err := hex.DecodeString(token); err != nil {
+		return "", "", errors.New("app: malformed worker owner token")
 	}
-	pub, err := base64.RawURLEncoding.DecodeString(owner)
-	if err != nil || len(pub) != ed25519.PublicKeySize {
-		return errors.New("app: invalid signer")
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(s.Signature)
-	if err != nil {
-		return err
-	}
-	s.Signature = ""
-	data, err := json.Marshal(s)
-	if err != nil {
-		return err
-	}
-	if !ed25519.Verify(pub, data, sig) {
-		return errors.New("app: bad signature")
-	}
-	return nil
+	return label, token, nil
 }
+
+// RandomToken mints a 43-character URL-safe base64 256-bit token.
 func RandomToken() (string, error) {
 	var b [32]byte
-	_, err := rand.Read(b[:])
-	return base64.RawURLEncoding.EncodeToString(b[:]), err
-}
-func digestBytes(b []byte) string { d := sha256.Sum256(b); return hex.EncodeToString(d[:]) }
-func save(ctx context.Context, s StateStore, key string, value any) error {
-	b, err := json.Marshal(value)
-	if err != nil {
-		return err
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("app: generate random token: %w", err)
 	}
-	return s.SaveAppState(ctx, key, b)
-}
-func load(ctx context.Context, s StateStore, key string, value any) error {
-	b, err := s.LoadAppState(ctx, key)
-	if err != nil || len(b) == 0 {
-		return err
-	}
-	return json.Unmarshal(b, value)
-}
-func decode(raw []byte, value any) error {
-	dec := json.NewDecoder(io.LimitReader(bytes.NewReader(raw), 1<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(value); err != nil {
-		return fmt.Errorf("app: decode: %w", err)
-	}
-	var trailing any
-	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-		return errors.New("app: trailing JSON data")
-	}
-	return nil
+	return base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
-func refresh(s Signed, key ed25519.PrivateKey, now time.Time) (Signed, error) {
-	s.IssuedAt = now.UTC()
-	s.Signature = ""
-	b, err := json.Marshal(s)
-	if err != nil {
-		return Signed{}, err
+// ValidRequestToken checks a client-minted 43-character app request token.
+func ValidRequestToken(token string) bool {
+	if len(token) != 43 {
+		return false
 	}
-	s.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, b))
-	return s, nil
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	return err == nil && len(decoded) == 32
+}
+
+func digestBytes(b []byte) string {
+	d := sha256.Sum256(b)
+	return hex.EncodeToString(d[:])
+}
+
+func cutString(s, sep string) (string, string, bool) {
+	for i := 0; i+len(sep) <= len(s); i++ {
+		if s[i:i+len(sep)] == sep {
+			return s[:i], s[i+len(sep):], true
+		}
+	}
+	return s, "", false
+}
+
+func hasPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
+}
+
+func loopbackUpstream(addr netip.AddrPort) bool {
+	if !addr.IsValid() {
+		return false
+	}
+	ip := addr.Addr().Unmap()
+	return ip == netip.MustParseAddr("127.0.0.1") || ip == netip.IPv6Loopback()
 }

@@ -767,6 +767,9 @@ func (m *demandManager) syncRuntimeBindings(services []meshserve.Service) {
 		wanted[service.Name] = service
 	}
 	for name, record := range p.records {
+		if _, isApp := meshserve.ParseAppRouteName(name); isApp {
+			continue
+		}
 		service, exists := wanted[name]
 		var definition *meshserve.Service
 		if exists {
@@ -818,6 +821,9 @@ func (m *demandManager) restoreRetiringRuntime() {
 		return
 	}
 	for name, record := range p.records {
+		if _, isApp := meshserve.ParseAppRouteName(name); isApp {
+			continue
+		}
 		if m.routes[name] != nil || m.retiring[name] != nil {
 			continue
 		}

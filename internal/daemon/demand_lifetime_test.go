@@ -323,6 +323,7 @@ func TestDemandRouteStartKeepsEarlierLabelledHistory(t *testing.T) {
 		writeEndedLabelledSession(t, sessions.sessionsDir, id, "serve /dev", now.Add(-time.Duration(3-index)*time.Hour), 2*time.Minute)
 	}
 	manager := demandManagerWithParent(t.Context(), t, sessions)
+	manager.verifyListeners = nil
 	manager.Sync([]meshserve.Service{demandService(time.Hour)})
 	if err := manager.Start(context.Background(), "dev"); err != nil {
 		t.Fatal(err)

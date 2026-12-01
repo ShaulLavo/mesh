@@ -25,7 +25,7 @@ func TestClientServerCopyDoesNotCreateSessionAndCleansDisconnect(t *testing.T) {
 	client := newServerTestConn()
 	catalog := &lifecycleTestCatalog{}
 	lifecycle := mustServerTestLifecycle(t, catalog, failingServerTestConnector())
-	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{}, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestClientServerCopyDoesNotCreateSessionAndCleansDisconnect(t *testing.T) {
 func TestClientServerMalformedCopyIsCorrelatedAndKeepsServing(t *testing.T) {
 	client := newServerTestConn()
 	lifecycle := mustServerTestLifecycle(t, &serverTestCatalog{}, failingServerTestConnector())
-	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{}, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{})
 	if err != nil {
 		t.Fatal(err)
 	}

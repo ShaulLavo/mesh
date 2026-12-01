@@ -155,12 +155,3 @@ func (p Policy) Label(host string, private bool) (string, string, bool) {
 	return "", "", false
 }
 func Label(host string, private bool) (string, string, bool) { return active.Label(host, private) }
-func Wildcard(domain string, private bool) string {
-	if domain == "" {
-		return ""
-	}
-	if private {
-		return "*.mesh." + domain
-	}
-	return "*." + domain
-}

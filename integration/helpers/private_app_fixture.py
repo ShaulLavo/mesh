@@ -1,27 +1,19 @@
 #!/usr/bin/env python3
 import argparse
 import base64
-import hashlib
 import json
 import os
 from pathlib import Path
 import socket
 import ssl
 import sqlite3
-import struct
 import subprocess
 
-from mesh_control import round_trip
 from http_fixture import MARKER, receive_frame, receive_headers
 
 
 def run(*arguments):
     return subprocess.run(arguments, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
-
-
-def identity(root, state):
-    blob = base64.b64decode((root / state / 'identity.key.pub').read_text().split()[1])
-    return base64.urlsafe_b64encode(blob[-32:]).decode().rstrip('=')
 
 
 def fixture_ports(pid):
@@ -48,55 +40,46 @@ def fixture_ports(pid):
 
 def configure(root, pid):
     ports = fixture_ports(pid)
-    control, proxy, _ = ports
+    _, proxy, _ = ports
     (root / 'ports').write_text('\n'.join(map(str, ports)) + '\n')
-    renewer = root / 'renewer.key'
-    run('openssl', 'genpkey', '-algorithm', 'ED25519', '-out', str(renewer))
-    os.chmod(renewer, 0o600)
-    public = run('openssl', 'pkey', '-in', str(renewer), '-pubout', '-outform', 'DER')
-    renewer_id = base64.urlsafe_b64encode(public[-32:]).decode().rstrip('=')
-    (root / 'renewer.id').write_text(renewer_id)
     run('openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
         '-sha256', '-nodes', '-days', '30', '-subj', '/CN=*.mesh.test',
-        '-addext', 'subjectAltName=DNS:*.mesh.test', '-keyout', str(root / 'tls.key'),
+        '-addext', 'subjectAltName=DNS:*.mesh.test,DNS:*.mesh.mesh.test,DNS:fregat.old.test',
+        '-keyout', str(root / 'tls.key'),
         '-out', str(root / 'tls.pem'))
-    nodes = {'e': ('registry.app.test', '127.0.0.1'), 'o': ('origin.app.test', '127.0.0.21')}
-    for key, (name, address) in nodes.items():
-        peers = {peer: {'DNSName': peer_name + '.', 'TailscaleIPs': [peer_address], 'Online': True, 'UserID': 1}
-                 for peer, (peer_name, peer_address) in nodes.items() if peer != key}
-        peers['owner-client'] = {'DNSName': 'phone.app.test.', 'TailscaleIPs': ['100.64.0.9'], 'Online': True, 'UserID': 1}
-        peers['other-user'] = {'DNSName': 'outsider.app.test.', 'TailscaleIPs': ['100.64.0.10'], 'Online': True, 'UserID': 2}
-        status = {'BackendState': 'Running', 'Self': {'DNSName': name + '.', 'TailscaleIPs': [address], 'Online': True, 'UserID': 1}, 'Peer': peers}
-        (root / (key + '-status.json')).write_text(json.dumps(status))
-    origin = {'identity': identity(root, 'o'), 'tailscaleName': nodes['o'][0], 'controlPort': control, 'websocketPath': '/mesh'}
-    (root / 'registry.json').write_text(json.dumps({
-        'listenAddress': f'127.0.0.1:{proxy}', 'certificateRenewerId': renewer_id, 'origins': [origin]}))
-    (root / 'target.json').write_text(json.dumps({'identity': identity(root, 'e'), 'tailscaleName': nodes['e'][0], 'controlPort': control, 'websocketPath': '/mesh'}))
-
-
-def install(root):
-    target_id, signer_id = identity(root, 'e'), (root / 'renewer.id').read_text()
-    certificate, private_key = (root / 'tls.pem').read_bytes(), (root / 'tls.key').read_bytes()
-    fields = [b'mesh/certificate-bundle/v3', b'private-service', b'live', target_id.encode(), signer_id.encode(), b'', certificate, private_key]
-    digest = hashlib.sha256()
-    for field in fields:
-        digest.update(struct.pack('>Q', len(field)))
-        digest.update(field)
-    (root / 'tls.digest').write_bytes(digest.digest())
-    signature = run('openssl', 'pkeyutl', '-sign', '-rawin', '-inkey', str(root / 'renewer.key'), '-in', str(root / 'tls.digest'))
-    response = round_trip(str(root / 'e' / 'daemon.sock'), {
-        'type': 'certificate.install', 'requestId': 'integration-private-app-tls',
-        'certificate': {'profile': 'private-service', 'environment': 'live', 'targetId': target_id, 'signerId': signer_id,
-            'certificatePem': base64.b64encode(certificate).decode(), 'privateKeyPem': base64.b64encode(private_key).decode(),
-            'signature': base64.b64encode(signature).decode()}})
-    if response.get('type') != 'certificate.installed' or not response.get('certificateFingerprint'):
-        raise RuntimeError(f'certificate installation failed: {response!r}')
+    token_path = root / 'cf.token'
+    token_path.write_text('integration-dummy-token\n')
+    os.chmod(token_path, 0o600)
+    (root / 'tls-config.json').write_text(json.dumps({
+        'environment': 'live',
+        'email': 'integration@mesh.test',
+        'acceptTerms': True,
+        'sans': ['*.mesh.test', '*.mesh.mesh.test', 'fregat.old.test'],
+        'privateNames': ['host.mesh.mesh.test'],
+        'zones': [
+            {'domain': 'mesh.test', 'tokenFile': str(token_path)},
+            {'domain': 'old.test', 'tokenFile': str(token_path)},
+        ],
+    }))
+    peers = {
+        'owner-client': {'DNSName': 'phone.app.test.', 'TailscaleIPs': ['100.64.0.9'], 'Online': True, 'UserID': 1},
+        'other-user': {'DNSName': 'outsider.app.test.', 'TailscaleIPs': ['100.64.0.10'], 'Online': True, 'UserID': 2},
+    }
+    status = {
+        'BackendState': 'Running',
+        'Self': {'DNSName': 'host.app.test.', 'TailscaleIPs': ['127.0.0.1'], 'Online': True, 'UserID': 1},
+        'Peer': peers,
+    }
+    (root / 'status.json').write_text(json.dumps(status))
+    (root / 'serve-status.json').write_text(json.dumps({
+        'TCP': {'443': {'TCPForward': f'127.0.0.1:{proxy}', 'ProxyProtocol': 1}}
+    }))
 
 
 def websocket_echo(connection, host):
     key = base64.b64encode(os.urandom(16)).decode()
     headers = ['GET /socket HTTP/1.1', f'Host: {host}', f'Origin: https://{host}',
-        'Connection: Upgrade', 'Upgrade: websocket', 'Sec-WebSocket-Version: 13', f'Sec-WebSocket-Key: {key}']
+               'Connection: Upgrade', 'Upgrade: websocket', 'Sec-WebSocket-Version: 13', f'Sec-WebSocket-Key: {key}']
     connection.sendall(('\r\n'.join(headers) + '\r\n\r\n').encode())
     response = receive_headers(connection)
     if not response.startswith(b'HTTP/1.1 101 '):
@@ -120,24 +103,22 @@ def websocket(root, port, app_id):
 
 
 def expire(root, app_id):
-    # Set the persisted deadline while the registry is stopped to exercise its real recovery and cleanup paths.
-    with sqlite3.connect(root / 'e' / 'mesh.db') as database:
-        raw, = database.execute("SELECT data FROM private_app_state WHERE key = 'apps.edge'").fetchone()
-        state = json.loads(raw)
-        state['apps'][app_id]['expiresAt'] = '2000-01-01T00:00:00Z'
-        database.execute("UPDATE private_app_state SET data = ? WHERE key = 'apps.edge'", (json.dumps(state).encode(),))
+    # Set the persisted SQLite deadline while the daemon is stopped to exercise recovery and sweep cleanup.
+    with sqlite3.connect(root / 'state' / 'mesh.db') as database:
+        database.execute(
+            'UPDATE app_registry_apps SET expires_at_ms = ? WHERE label = ?',
+            (946684800000, app_id),
+        )
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('operation', choices=('configure', 'install', 'websocket', 'expire'))
+    parser.add_argument('operation', choices=('configure', 'websocket', 'expire'))
     parser.add_argument('root', type=Path)
     parser.add_argument('arguments', nargs='*')
     args = parser.parse_args()
     if args.operation == 'configure':
         configure(args.root, int(args.arguments[0]))
-    elif args.operation == 'install':
-        install(args.root)
     elif args.operation == 'expire':
         expire(args.root, args.arguments[0])
     else:

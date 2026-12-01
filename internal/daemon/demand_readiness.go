@@ -2,12 +2,16 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"strconv"
 	"strings"
 	"time"
 
 	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/sockdiag"
+	"github.com/shaul/mesh/internal/worker"
 )
 
 const (
@@ -29,16 +33,23 @@ func dialUpstream(ctx context.Context, address string) error {
 	return connection.Close()
 }
 
-// awaitReady waits until every upstream of service accepts, the session
-// ends, or the ready timeout passes.
+// awaitReady waits until every upstream of service accepts (with positive socket
+// attribution on managed proxy routes), the session ends, or the ready timeout passes.
 func (m *demandManager) awaitReady(ctx context.Context, service meshserve.Service, id string) error {
 	deadline := time.Now().Add(service.Demand.ReadyTimeout)
 	ports := service.UpstreamPorts()
+	numPorts := parseNumericPorts(ports)
+	attr, hasAttr := m.sessions.(attributedDemandSessions)
+	requireAttribution := hasAttr && service.Kind == meshserve.Proxy && len(numPorts) > 0 && m.verifyListeners != nil
 	for {
 		if code, ended := m.sessions.sessionExit(id); ended {
 			return m.startFailure(ctx, service, id, exitDescription(code), false)
 		}
-		if m.allAccept(ctx, ports) {
+		ready, fatal := m.probeReadyOnce(ctx, service, id, ports, numPorts, attr, requireAttribution)
+		if fatal != nil {
+			return m.startFailure(ctx, service, id, fatal.Error(), true)
+		}
+		if ready {
 			return nil
 		}
 		if !time.Now().Before(deadline) {
@@ -51,6 +62,79 @@ func (m *demandManager) awaitReady(ctx context.Context, service meshserve.Servic
 		case <-time.After(m.poll):
 		}
 	}
+}
+
+func (m *demandManager) probeReadyOnce(
+	ctx context.Context,
+	service meshserve.Service,
+	id string,
+	ports []string,
+	numPorts []uint16,
+	attr attributedDemandSessions,
+	requireAttribution bool,
+) (bool, error) {
+	if !requireAttribution {
+		return m.allAccept(ctx, ports), nil
+	}
+	verified, ok, fatal := m.checkAttributedListeners(ctx, attr, id, numPorts)
+	if fatal != nil {
+		return false, fatal
+	}
+	if !ok || !m.allAccept(ctx, ports) {
+		return false, nil
+	}
+	m.recordVerifiedListeners(service.Name, id, verified)
+	return true, nil
+}
+
+func (m *demandManager) checkAttributedListeners(
+	ctx context.Context,
+	attr attributedDemandSessions,
+	id string,
+	ports []uint16,
+) (map[uint16]sockdiag.AttributedListener, bool, error) {
+	var pidErr error
+	processes := func() ([]int, error) {
+		pids, err := attr.sessionProcesses(ctx, id)
+		pidErr = err
+		return pids, err
+	}
+	verified, err := m.verifyListeners(ctx, processes, ports)
+	if errors.Is(pidErr, worker.ErrCommandGone) {
+		return nil, false, errors.New("command exited before listener attribution")
+	}
+	var fault sockdiag.ListenerFault
+	if errors.As(err, &fault) {
+		return nil, false, fault
+	}
+	if err != nil || len(verified) != len(ports) {
+		return nil, false, nil //nolint:nilerr // transient non-fatal attribution error keeps polling until ReadyTimeout
+	}
+	return verified, true, nil
+}
+
+func verifyManagedRouteListeners(ctx context.Context, processes func() ([]int, error), ports []uint16) (map[uint16]sockdiag.AttributedListener, error) {
+	out := make(map[uint16]sockdiag.AttributedListener, len(ports))
+	for _, port := range ports {
+		listener, err := sockdiag.VerifyManagedListeners(ctx, int(port), processes)
+		if err != nil {
+			return nil, fmt.Errorf("daemon: verify managed listener on port %d: %w", port, err)
+		}
+		out[port] = listener
+	}
+	return out, nil
+}
+
+func parseNumericPorts(ports []string) []uint16 {
+	out := make([]uint16, 0, len(ports))
+	for _, raw := range ports {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 65535 {
+			continue
+		}
+		out = append(out, uint16(n))
+	}
+	return out
 }
 
 func (m *demandManager) allAccept(ctx context.Context, ports []string) bool {

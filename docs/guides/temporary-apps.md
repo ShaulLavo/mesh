@@ -32,17 +32,17 @@ single source directory. Loose-file preparation uses the system temporary
 directory, configurable with `TMPDIR`, and removes staging files after upload
 or failure.
 
-Use `local` for this machine. Remote operations use the origin's authenticated
+Use `local` for this machine. Remote operations use the publishing host's authenticated
 Mesh SSH service, default port 2222. `--ssh-port` selects a different configured
-port. The owner host sends signed lifecycle operations to its configured app
-registry. Configure its daemon with `--app-registry-target /path/to/registry.json`.
-The file pins the registry identity, Tailnet name, control port, and WebSocket
-path. Private app maintenance uses its own authenticated registry connection. Mesh
-has no public service publisher or public gateway target.
+port. Each publishing host owns its temporary apps, workspaces, workers, and idle
+expiry locally in SQLite. Enable temporary apps on a publishing host daemon with
+`--apps` (plus `--https-port`, `--tailscale-serve-proxy-protocol`, and `--tls-config`
+for private Tailnet HTTPS). An unconfigured host rejects app commands before upload.
+Mesh has no public service publisher, separate app registry host, or SNI splitter.
 
-App and management names must resolve to the private Tailnet ingress,
-with HTTPS certificates covering them. See the
-[Tailnet gateway example](../../examples/tailnet-gateway/README.md).
+App and management names must resolve to the publishing host's private Tailnet
+HTTPS listener, with native CertMagic DNS-01 certificates configured via `--tls-config`.
+See [deployment domains](../reference/deployment-domains.md).
 
 Creation returns a short URL such as `https://7k3d.new.example`. Source is
 copied; your input directory remains yours. Mesh excludes environment files,
@@ -147,13 +147,12 @@ Admitted app HTTP traffic, streamed data and WebSocket application frames extend
 the 24-hour deadline. Denied requests, management polling, idle upgrades and
 WebSocket ping/pong do not. `renew` explicitly extends the deadline.
 
-Expiry or deletion first removes access, then stops workers and deletes managed
-source, dependencies, local data and retained app output. Original source and
-external databases remain yours. If the origin is offline, cleanup stays pending;
-its short registry lease stops serving or running during a partition. Cleanup
-completes when the origin reconnects. If the registry loses an app record, the
-origin stops it after its lease lapses and retains the managed copy for another
-24 hours before cleanup. Expired names are never reassigned or revived.
+Expiry or deletion first commits withdrawal and retires the app's exact stored
+hostnames in SQLite, cancels active HTTP and WebSocket streams, then stops its
+managed worker and deletes managed source, dependencies, local data and retained
+app output. Original source and external databases remain yours. If stopping the
+worker or deleting files fails, cleanup stays pending and background sweeps retry
+until complete. Expired names and hostnames are never reassigned or revived.
 
 ## Preserved widget source
 

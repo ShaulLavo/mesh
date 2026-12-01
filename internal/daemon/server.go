@@ -30,7 +30,6 @@ type clientServer struct {
 	lifecycle    *lifecycle
 	workers      WorkerConnector
 	services     controlHandler
-	certificates controlHandler
 	wake         *wakeController
 	localUpdates *local.Updater
 	apps         controlHandler
@@ -44,7 +43,7 @@ type controlHandler interface {
 	HandleControl(context.Context, protocol.Control) (protocol.Control, bool, error)
 }
 
-func newClientServer(lifecycle *lifecycle, workers WorkerConnector, services, certificates controlHandler) (*clientServer, error) {
+func newClientServer(lifecycle *lifecycle, workers WorkerConnector, services controlHandler) (*clientServer, error) {
 	if lifecycle == nil {
 		return nil, fmt.Errorf("daemon: nil client lifecycle")
 	}
@@ -54,11 +53,8 @@ func newClientServer(lifecycle *lifecycle, workers WorkerConnector, services, ce
 	if services == nil {
 		return nil, fmt.Errorf("daemon: nil service controller")
 	}
-	if certificates == nil {
-		return nil, fmt.Errorf("daemon: nil certificate controller")
-	}
 	scopedServices, _ := services.(accessServices)
-	return &clientServer{access: &accessReader{lifecycle: lifecycle, services: scopedServices, slots: make(chan struct{}, 16)}, lifecycle: lifecycle, workers: workers, services: services, certificates: certificates}, nil
+	return &clientServer{access: &accessReader{lifecycle: lifecycle, services: scopedServices, slots: make(chan struct{}, 16)}, lifecycle: lifecycle, workers: workers, services: services}, nil
 }
 
 // Handle serves one client until it disconnects or ctx is cancelled. This is
@@ -182,9 +178,6 @@ func (s *clientServer) Handle(ctx context.Context, conn transport.Conn) (resultE
 		}
 		if !lifecycleHandled {
 			response, lifecycleHandled, requestErr = s.services.HandleControl(ctx, request)
-		}
-		if !lifecycleHandled {
-			response, lifecycleHandled, requestErr = s.certificates.HandleControl(ctx, request)
 		}
 		if !lifecycleHandled && s.wake != nil {
 			response, lifecycleHandled, requestErr = s.wake.HandleControl(ctx, request)

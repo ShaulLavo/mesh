@@ -23,15 +23,6 @@ type Listener struct {
 	Inode   uint32
 }
 
-// TCPListeners returns every binding on port, including wildcard and non-loopback
-// addresses. Filtering in the kernel keeps unrelated connections out of the reply.
-func TCPListeners(ctx context.Context, port int) ([]Listener, error) {
-	if port < 1 || port > math.MaxUint16 {
-		return nil, errors.New("TCP listener port must be from 1 to 65535")
-	}
-	return listeners(ctx, uint16(port))
-}
-
 // AllTCPListeners returns every listening TCP socket in this network namespace.
 func AllTCPListeners(ctx context.Context) ([]Listener, error) {
 	return listeners(ctx, 0)

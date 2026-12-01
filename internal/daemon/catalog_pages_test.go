@@ -98,7 +98,7 @@ func catalogPipe(t *testing.T) (transport.Conn, transport.Conn) {
 func TestOversizedCatalogEntryReturnsStructuredError(t *testing.T) {
 	catalog := &lifecycleTestCatalog{sessions: []storage.Session{{ID: "HUGE", HostID: "host-a", Command: []string{strings.Repeat("x", protocol.MaxPayload)}, State: storage.StateExited}}}
 	lifecycle := mustServerTestLifecycle(t, catalog, failingServerTestConnector())
-	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{}, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{})
 	if err != nil {
 		t.Fatal(err)
 	}
