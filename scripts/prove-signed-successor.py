@@ -508,7 +508,7 @@ def main():
     parser.add_argument("successor", type=lambda path: Path(path).resolve(strict=True))
     args = parser.parse_args()
     record = {"passed": False}
-    clock = installed_clock.Clock({"mode": "signed-successor"}, hang_seconds=180)
+    clock = installed_clock.Clock()
     try:
         with termination_cleanup(), clock.activate(watchdog=True):
             old, new = binary_build(args.bridge), binary_build(args.successor)

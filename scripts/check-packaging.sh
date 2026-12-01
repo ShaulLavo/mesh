@@ -136,8 +136,6 @@ check_source_contract() {
   contains .github/workflows/ci.yml 'Complete CI gate'
   contains .github/workflows/ci.yml '  pull_request:'
   contains .github/workflows/ci.yml 'types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]'
-  contains scripts/finalize-release.sh 'gh workflow run'
-  contains scripts/finalize-release.sh 'branch=automation/cask-updates'
   does_not_contain .github/workflows/ci.yml 'uses: ./.github/workflows/release.yml'
   contains .github/workflows/ci.yml "python3 scripts/check-default-branch.py '\${{ github.repository }}'"
   contains .github/workflows/ci.yml 'python3 scripts/test-check-default-branch.py'
@@ -180,10 +178,8 @@ check_source_contract() {
   contains .github/workflows/release.yml 'verify-metadata dist/mesh-update.json dist/mesh-update.sig.json dist/mesh-release.json'
   contains .github/workflows/release.yml 'scripts/finalize-release.sh'
   contains .github/workflows/release.yml 'Reconcile published Cask'
-  contains scripts/finalize-release.sh 'gh release edit "$version" --draft=false --latest'
   contains scripts/reserve-release.sh 'scripts/plan-release.sh'
   contains scripts/reserve-release.sh 'Complete CI gate'
-  contains scripts/finalize-release.sh 'git merge-base --is-ancestor'
   scripts/test-plan-release.sh
   scripts/test-reserve-release.sh
   bash scripts/test-finalize-release.sh

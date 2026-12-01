@@ -34,7 +34,7 @@ class ClassifyTests(unittest.TestCase):
             "Casks/mesh.rb": ("code", "packaging", "installed"),
             "go.mod": CLASSIFIER["ALL"],
             ".github/actions/apt-packages/install.sh": CLASSIFIER["ALL"],
-            ".github/workflows/installed-catchup.yml": CLASSIFIER["ALL"],
+            ".github/workflows/update-proofs.yml": CLASSIFIER["ALL"],
             "unfamiliar/input.bin": CLASSIFIER["ALL"],
         }
         for path, selected in cases.items():

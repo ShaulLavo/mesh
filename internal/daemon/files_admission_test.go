@@ -54,7 +54,7 @@ func TestScopedGrantsAreDeniedEveryFileControl(t *testing.T) {
 	}
 }
 
-// The update carrier role admits only update.control frames.
+// The profile carrier admits only fleet profile publication.
 func TestProfileCarrierIsAdmittedNoFileControl(t *testing.T) {
 	state := t.TempDir()
 	if _, _, err := identity.LoadOrCreate(state); err != nil {

@@ -23,13 +23,13 @@ def cleanup_all(actions):
         try:
             installed_clock.timeout()
         except installed_clock.ClockExpired as error:
-            installed_clock.failure(error)
+            installed_clock.failure()
             failures.append(str(error))
             break
         try:
             action()
         except BaseException as error:
-            installed_clock.failure(error)
+            installed_clock.failure()
             failures.append(str(error))
     if failures:
         raise RuntimeError("; ".join(failures))

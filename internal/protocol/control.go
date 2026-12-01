@@ -150,59 +150,23 @@ type HostRename struct {
 	ExpectedRevision uint64 `json:"expectedRevision"`
 }
 
-type HostUpdateSummary struct {
-	Mode           string             `json:"mode"`
-	Phase          string             `json:"phase"`
-	Revision       uint64             `json:"revision"`
-	Installation   string             `json:"installation"`
-	Target         *HostUpdateRelease `json:"target"`
-	Next           *HostUpdateRelease `json:"next"`
-	Head           *HostUpdateRelease `json:"head"`
-	Latest         *HostUpdateRelease `json:"latest"`
-	LatestEpoch    uint32             `json:"latestEpoch"`
-	SourceVerified bool               `json:"sourceVerified"`
-	Lag            *uint64            `json:"lag"`
-	Pending        string             `json:"pending"`
-	WaitingState   string             `json:"waitingState"`
-	WaitingPeer    string             `json:"waitingPeer,omitempty"`
-	PendingSince   *time.Time         `json:"pendingSince"`
-	Soak           time.Duration      `json:"soak"`
-	ObservedAt     *time.Time         `json:"observedAt"`
-	Last           *HostUpdateCommit  `json:"last"`
-	Problem        string             `json:"problem,omitempty"`
-}
-
-type HostUpdateRelease struct {
-	Version     string     `json:"version"`
-	Metadata    string     `json:"metadata"`
-	PublishedAt *time.Time `json:"publishedAt"`
-}
-
-type HostUpdateCommit struct {
-	Version  string    `json:"version"`
-	Metadata string    `json:"metadata"`
-	Binary   string    `json:"binary"`
-	At       time.Time `json:"at"`
-}
-
 // HostInfo is the transport representation of one daemon's identity.
 type HostInfo struct {
-	MachineName               string             `json:"machineName,omitempty"`
-	NameRevision              uint64             `json:"nameRevision,omitempty"`
-	Build                     *release.Build     `json:"build,omitempty"`
-	HostUpdate                *HostUpdateSummary `json:"hostUpdate,omitempty"`
-	RecoverySupported         bool               `json:"recoverySupported,omitempty"`
-	ServiceHealthSupported    bool               `json:"serviceHealthSupported,omitempty"`
-	FilesSupported            bool               `json:"filesSupported,omitempty"`
-	ExecutionPipeSupported    bool               `json:"executionPipeSupported,omitempty"`
-	ExecutionContextSupported bool               `json:"executionContextSupported,omitempty"`
-	MCPHostingSupported       bool               `json:"mcpHostingSupported,omitempty"`
-	ID                        string             `json:"id"`
-	MeshIdentity              string             `json:"meshIdentity"`
-	Account                   string             `json:"account,omitempty"`
-	TailscaleName             string             `json:"tailscaleName,omitempty"`
-	PrivateName               string             `json:"privateName,omitempty"`
-	Wake                      *wake.Grant        `json:"wake,omitempty"`
+	MachineName               string         `json:"machineName,omitempty"`
+	NameRevision              uint64         `json:"nameRevision,omitempty"`
+	Build                     *release.Build `json:"build,omitempty"`
+	RecoverySupported         bool           `json:"recoverySupported,omitempty"`
+	ServiceHealthSupported    bool           `json:"serviceHealthSupported,omitempty"`
+	FilesSupported            bool           `json:"filesSupported,omitempty"`
+	ExecutionPipeSupported    bool           `json:"executionPipeSupported,omitempty"`
+	ExecutionContextSupported bool           `json:"executionContextSupported,omitempty"`
+	MCPHostingSupported       bool           `json:"mcpHostingSupported,omitempty"`
+	ID                        string         `json:"id"`
+	MeshIdentity              string         `json:"meshIdentity"`
+	Account                   string         `json:"account,omitempty"`
+	TailscaleName             string         `json:"tailscaleName,omitempty"`
+	PrivateName               string         `json:"privateName,omitempty"`
+	Wake                      *wake.Grant    `json:"wake,omitempty"`
 }
 
 // ServiceInfo is the transport representation of one origin service and its
