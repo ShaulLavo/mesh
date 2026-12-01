@@ -22,6 +22,7 @@ import (
 	inspectionwire "github.com/shaul/mesh/internal/inspection"
 	"github.com/shaul/mesh/internal/machinename"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/storage"
@@ -43,7 +44,6 @@ type lifecycleCatalog interface {
 type launchWorker func(worker.LaunchConfig) (worker.Launched, error)
 
 type lifecycleConfig struct {
-	UpdateSummary       func() *protocol.HostUpdateSummary
 	Names               *machinename.Store
 	NameChanged         func(protocol.HostInfo)
 	Context             context.Context
@@ -64,7 +64,6 @@ type lifecycleConfig struct {
 }
 
 type lifecycle struct {
-	updateSummary    func() *protocol.HostUpdateSummary
 	executionOnce    sync.Once
 	execution        *execution.Journal
 	executionErr     error
@@ -226,7 +225,6 @@ func newLifecycle(cfg lifecycleConfig) (*lifecycle, error) {
 	l := &lifecycle{
 		names:               cfg.Names,
 		nameChanged:         cfg.NameChanged,
-		updateSummary:       cfg.UpdateSummary,
 		context:             cfg.Context,
 		catalog:             cfg.Catalog,
 		connector:           cfg.Connector,
@@ -674,12 +672,10 @@ func (l *lifecycle) declaredHostInfo() protocol.HostInfo {
 	if l.host.TailscaleName != nil {
 		tailscaleName = *l.host.TailscaleName
 	}
+	build := release.Current()
 	host := protocol.HostInfo{
-		Build: executingBuild(), UpdateEvidenceSupported: true, UpdateSupported: true, RecoverySupported: true, ServiceHealthSupported: true, FilesSupported: true, ExecutionPipeSupported: true, ExecutionContextSupported: true,
+		Build: &build, RecoverySupported: true, ServiceHealthSupported: true, FilesSupported: true, ExecutionPipeSupported: true, ExecutionContextSupported: true,
 		ID: string(l.host.ID), MeshIdentity: l.host.MeshIdentity, Account: currentDaemonAccount(), TailscaleName: tailscaleName, PrivateName: l.privateName(),
-	}
-	if l.updateSummary != nil {
-		host.HostUpdate = l.updateSummary()
 	}
 	if l.names != nil {
 		claim := l.names.Current()

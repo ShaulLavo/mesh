@@ -7,7 +7,6 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/protocol/mcpframe"
-	"github.com/shaul/mesh/internal/update"
 )
 
 func mcpFrames(t *testing.T) []protocol.Frame {
@@ -41,13 +40,13 @@ func TestScopedPeersCannotReachMCP(t *testing.T) {
 }
 
 // A signed updater's key admits only update controls, never MCP.
-func TestUpdateCarrierCannotReachMCP(t *testing.T) {
+func TestProfileCarrierCannotReachMCP(t *testing.T) {
 	state := t.TempDir()
 	actor, _, err := identity.LoadOrCreate(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := update.Trust(t.Context(), state, actor.ID, true); err != nil {
+	if err := identity.TrustProfileAdministrator(t.Context(), state, actor.ID); err != nil {
 		t.Fatal(err)
 	}
 	auth, err := controlAuthentication(state)

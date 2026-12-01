@@ -16,7 +16,6 @@ import (
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 	"github.com/spf13/cobra"
 )
 
@@ -132,11 +131,11 @@ func scopeRoles(state string) access.ObserveOtherRoles {
 		if err != nil {
 			return access.OtherRoles{}, fmt.Errorf("observe full role: %w", err)
 		}
-		administrator, err := update.AdministratorMembership(state, string(subject))
+		administrator, err := identity.ProfileAdministratorMembership(state, string(subject))
 		if err != nil {
 			return access.OtherRoles{}, fmt.Errorf("observe updater role: %w", err)
 		}
-		return access.OtherRoles{FullDevice: full, UpdateAdministrator: administrator}, nil
+		return access.OtherRoles{FullDevice: full, ProfileAdministrator: administrator}, nil
 	}
 }
 func (a *application) scopeRevokeCommand() *cobra.Command {

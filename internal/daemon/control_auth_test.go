@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -17,7 +16,6 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 )
 
 func TestRemoteControlRejectsLegacyBeforeSessionDispatch(t *testing.T) {
@@ -72,13 +70,13 @@ func runtimeDialOptions(ctx context.Context, t *testing.T, stateDir string) tran
 	return transport.DialOptions{Auth: &transport.Authentication{Key: key, ExpectedIdentity: host.ID}}
 }
 
-func TestUpdateAdministratorHasNoImplicitSessionGrant(t *testing.T) {
+func TestProfileAdministratorHasNoImplicitSessionGrant(t *testing.T) {
 	state := t.TempDir()
 	actor, _, err := identity.LoadOrCreate(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := update.Trust(t.Context(), state, actor.ID, true); err != nil {
+	if err := identity.TrustProfileAdministrator(t.Context(), state, actor.ID); err != nil {
 		t.Fatal(err)
 	}
 	auth, err := controlAuthentication(state)
@@ -92,7 +90,7 @@ func TestUpdateAdministratorHasNoImplicitSessionGrant(t *testing.T) {
 		}
 		return protocol.Frame{Kind: protocol.KindControl, Payload: payload}
 	}
-	if !auth.Authorize(actor.ID) || !auth.Bind(actor.ID).Allows(control(update.ControlType)) {
+	if !auth.Authorize(actor.ID) || !auth.Bind(actor.ID).Allows(control(protocol.TypeFleetProfilePut)) {
 		t.Fatal("existing signed updater authority lost access")
 	}
 	if auth.Bind(actor.ID).Allows(control(protocol.TypeCreate)) || auth.Bind(actor.ID).Allows(protocol.Frame{Kind: protocol.KindInput}) {
@@ -111,7 +109,7 @@ func TestUpdateAdministratorHasNoImplicitSessionGrant(t *testing.T) {
 	if retainedDeviceGrant() || !auth.Bind(actor.ID).Current() {
 		t.Fatal("revoked device socket survived through its separate updater authority")
 	}
-	if auth.Bind(actor.ID).Allows(control(protocol.TypeCreate)) || !auth.Bind(actor.ID).Allows(control(update.ControlType)) {
+	if auth.Bind(actor.ID).Allows(control(protocol.TypeCreate)) || !auth.Bind(actor.ID).Allows(control(protocol.TypeFleetProfilePut)) {
 		t.Fatal("device revocation changed separate update authority or retained session access")
 	}
 }
@@ -183,91 +181,6 @@ func TestDaemonIdentityDoesNotImplicitlyGrantRemoteSessions(t *testing.T) {
 	}
 }
 
-func TestRevokedDeviceCanReconnectOnlyThroughSignedUpdater(t *testing.T) {
-	state := t.TempDir()
-	host, key, err := identity.LoadOrCreate(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	actor, actorKey, err := identity.LoadOrCreate(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := identity.ApproveDevice(t.Context(), state, actor.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := update.Trust(t.Context(), state, actor.ID, true); err != nil {
-		t.Fatal(err)
-	}
-	auth, err := controlAuthentication(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var actions atomic.Int32
-	authority := &update.Authority{StateDir: state, ID: host.ID, Key: key, Handle: func(_ context.Context, _ update.VerifiedActor, action string, _ json.RawMessage) (any, error) {
-		if action != "info" {
-			return nil, fmt.Errorf("unexpected fixture update action %q", action)
-		}
-		actions.Add(1)
-		return "healthy", nil
-	}}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = transport.ServeWithOptions(w, r, transport.ServeOptions{Auth: auth}, func(ctx context.Context, conn transport.Conn) error {
-			for {
-				frame, err := conn.ReadFrame()
-				if err != nil {
-					return fmt.Errorf("signed fixture read: %w", err)
-				}
-				request, err := protocol.DecodeControl(frame.Payload)
-				if err != nil {
-					return fmt.Errorf("signed fixture decode: %w", err)
-				}
-				response, handled, err := authority.HandleControl(ctx, request)
-				if err != nil {
-					return fmt.Errorf("signed fixture authority: %w", err)
-				}
-				if !handled {
-					return fmt.Errorf("signed fixture authority declined the control")
-				}
-				payload, err := response.Encode()
-				if err != nil {
-					return fmt.Errorf("signed fixture encode: %w", err)
-				}
-				if err := conn.WriteFrame(protocol.Frame{Kind: protocol.KindControl, Payload: payload}); err != nil {
-					return fmt.Errorf("signed fixture write: %w", err)
-				}
-			}
-		})
-	}))
-	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	clientAuth := &transport.Authentication{Key: actorKey, ExpectedIdentity: host.ID}
-	full, err := transport.DialOnce(ctx, server.URL, transport.DialOptions{Auth: clientAuth})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer full.Close() //nolint:errcheck // fixture cleanup
-	if err := identity.RevokeDevice(t.Context(), state, actor.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := full.ReadFrame(); err == nil {
-		t.Fatal("existing full-device socket retained independent updater authority")
-	}
-	denied, err := transport.DialOnce(ctx, server.URL, transport.DialOptions{Auth: clientAuth})
-	if denied != nil || !errors.Is(err, transport.ErrAuthentication) {
-		t.Fatalf("ordinary update-only dial: connection=%v error=%v", denied, err)
-	}
-	var result string
-	target := update.Host{ID: host.ID, MachineName: "fixture", Endpoint: "ws" + server.URL[4:]}
-	if err := (update.Client{ID: actor.ID, Key: actorKey}).Call(ctx, target, "info", nil, &result); err != nil {
-		t.Fatal(err)
-	}
-	if result != "healthy" || actions.Load() != 1 {
-		t.Fatalf("fresh signed update result=%q actions=%d", result, actions.Load())
-	}
-}
-
 func TestDeviceReapprovalCannotHealPriorGrantLifetime(t *testing.T) {
 	state := t.TempDir()
 	actor, _, err := identity.LoadOrCreate(t.TempDir())
@@ -277,7 +190,7 @@ func TestDeviceReapprovalCannotHealPriorGrantLifetime(t *testing.T) {
 	if err := identity.ApproveDevice(t.Context(), state, actor.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := update.Trust(t.Context(), state, actor.ID, true); err != nil {
+	if err := identity.TrustProfileAdministrator(t.Context(), state, actor.ID); err != nil {
 		t.Fatal(err)
 	}
 	auth, err := controlAuthentication(state)
@@ -317,7 +230,7 @@ func TestReapprovedDeviceRetiresActiveAndPassiveSockets(t *testing.T) {
 	if err := identity.ApproveDevice(t.Context(), state, actor.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := update.Trust(t.Context(), state, actor.ID, true); err != nil {
+	if err := identity.TrustProfileAdministrator(t.Context(), state, actor.ID); err != nil {
 		t.Fatal(err)
 	}
 	auth, err := controlAuthentication(state)

@@ -59,7 +59,7 @@ func TestVersionNoticeUsageErrors(t *testing.T) {
 func TestVersionNoticePropagatesWriterFailure(t *testing.T) {
 	command := versionCommand()
 	command.SetArgs([]string{"--licenses"})
-	command.SetOut(helperDiagnosticWriter(func([]byte) (int, error) { return 0, io.ErrClosedPipe }))
+	command.SetOut(versionDiagnosticWriter(func([]byte) (int, error) { return 0, io.ErrClosedPipe }))
 	command.SetErr(io.Discard)
 	if err := command.Execute(); !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("write failure: %v", err)
@@ -105,3 +105,7 @@ func testNoticeConfiguration(t *testing.T, mode string) {
 		t.Fatalf("changed configuration: %q, %v", after, err)
 	}
 }
+
+type versionDiagnosticWriter func([]byte) (int, error)
+
+func (w versionDiagnosticWriter) Write(p []byte) (int, error) { return w(p) }

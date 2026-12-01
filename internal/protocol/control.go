@@ -42,9 +42,13 @@ const (
 	TypeRemove               = "session.remove"
 	TypeLogged               = "session.logged"
 	TypeHostInfo             = "host.info"
+	TypeUpdateCheck          = "update.check"
+	TypeUpdateScheduled      = "update.scheduled"
 	TypeUpdateEvidence       = "update.evidence"
 	TypeUpdateEvidenceResult = "update.evidence.result"
 	TypeFleetProfileSync     = "fleet.profile.sync"
+	TypeFleetProfilePut      = "fleet.profile.put"
+	TypeFleetProfileResult   = "fleet.profile.result"
 	TypeHostContext          = "host.context"
 	TypeHostContextResult    = "host.context.result"
 	TypeHostRename           = "host.rename"
@@ -469,8 +473,8 @@ func DecodeControl(payload []byte) (Control, error) {
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return c, fmt.Errorf("protocol: decode control: %w", err)
 	}
-	if c.Type == TypeFleetProfileSync {
-		if err := validateFleetSyncPayload(payload); err != nil {
+	if c.Type == TypeFleetProfileSync || c.Type == TypeUpdateCheck {
+		if err := validateSignalPayload(c.Type, payload); err != nil {
 			return c, err
 		}
 	}
@@ -489,7 +493,7 @@ func (fw *Writer) WriteControlMsg(c Control) error {
 	return fw.WriteControl(b)
 }
 
-func validateFleetSyncPayload(payload []byte) error {
+func validateSignalPayload(kind string, payload []byte) error {
 	var signal struct {
 		Type      string `json:"type"`
 		RequestID string `json:"requestId,omitempty"`
@@ -497,7 +501,7 @@ func validateFleetSyncPayload(payload []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&signal); err != nil {
-		return fmt.Errorf("protocol: fleet profile sync accepts no payload: %w", err)
+		return fmt.Errorf("protocol: %s accepts no payload: %w", kind, err)
 	}
 	return nil
 }

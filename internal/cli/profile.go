@@ -12,7 +12,6 @@ import (
 	"fmt"
 	meshdaemon "github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/protocol"
-	"github.com/shaul/mesh/internal/update"
 	"io"
 	"os"
 	"os/exec"
@@ -32,7 +31,7 @@ func (a *application) profileCommand() *cobra.Command {
 		return agentapi.Usage("profile.show", "Choose mesh profile show, set, edit or status.")
 	}}
 	group.Flags().Bool("json", false, "write one agent result")
-	group.AddCommand(a.profileShowCommand(), a.profileSetCommand(), a.profileEditCommand(), a.profileStatusCommand())
+	group.AddCommand(a.profileShowCommand(), a.profileSetCommand(), a.profileEditCommand(), a.profileStatusCommand(), profileTrustCommand())
 	return group
 }
 
@@ -42,6 +41,19 @@ func profileArgs(operation string) cobra.PositionalArgs {
 			return agentapi.Usage(operation, "This command takes no positional arguments.")
 		}
 		return nil
+	}
+}
+
+func profileTrustCommand() *cobra.Command {
+	return &cobra.Command{
+		Use: "trust ID", Short: "Allow a device to publish fleet profiles", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			state, err := paths.StateDir()
+			if err != nil {
+				return fmt.Errorf("locate profile enrollment: %w", err)
+			}
+			return identity.TrustProfileAdministrator(cmd.Context(), state, args[0])
+		},
 	}
 }
 
@@ -373,9 +385,9 @@ func openLocalFleetProfile() (localFleetProfile, error) {
 	if err != nil {
 		return local, err
 	}
-	authority := &update.Authority{StateDir: state, ID: host.ID}
-	local = localFleetProfile{state: state, id: host.ID, key: key, store: hostprofile.OpenFleetStore(state), scope: hostprofile.FleetScope{Trusted: authority.IsAdministrator, Members: []string{}}}
-	fleet, err := update.ReadFleet(filepath.Join(filepath.Dir(config), "fleet.json"))
+	trusted := func(id string) bool { return identity.ProfileAdministrator(state, host.ID, id) }
+	local = localFleetProfile{state: state, id: host.ID, key: key, store: hostprofile.OpenFleetStore(state), scope: hostprofile.FleetScope{Trusted: trusted, Members: []string{}}}
+	fleet, err := hostprofile.ReadFleetMembership(filepath.Join(filepath.Dir(config), "fleet.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return local, nil
 	}

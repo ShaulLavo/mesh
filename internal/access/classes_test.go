@@ -15,7 +15,6 @@ import (
 
 	"github.com/shaul/mesh/internal/access"
 	"github.com/shaul/mesh/internal/identity"
-	"github.com/shaul/mesh/internal/update"
 )
 
 func roleObserver(state string) access.ObserveOtherRoles {
@@ -27,11 +26,11 @@ func roleObserver(state string) access.ObserveOtherRoles {
 		if err != nil {
 			return access.OtherRoles{}, fmt.Errorf("fixture role observation: %w", err)
 		}
-		administrator, err := update.AdministratorMembership(state, string(subject))
+		administrator, err := identity.ProfileAdministratorMembership(state, string(subject))
 		if err != nil {
 			return access.OtherRoles{}, fmt.Errorf("fixture updater role: %w", err)
 		}
-		return access.OtherRoles{FullDevice: full, UpdateAdministrator: administrator}, nil
+		return access.OtherRoles{FullDevice: full, ProfileAdministrator: administrator}, nil
 	}
 }
 func fixture(t *testing.T) (string, string, string, *access.Store) {
@@ -63,7 +62,7 @@ func approve(ctx context.Context, state, subject, role string) error {
 		}
 		return nil
 	}
-	if err := update.Trust(ctx, state, subject, false); err != nil {
+	if err := identity.TrustProfileAdministrator(ctx, state, subject); err != nil {
 		return fmt.Errorf("fixture approve updater: %w", err)
 	}
 	return nil
@@ -83,7 +82,7 @@ func testClassOrders(t *testing.T, role string) {
 		t.Fatal(err)
 	}
 	roles, err := roleObserver(state)(context.Background(), input.Subject)
-	if err != nil || roles.FullDevice || roles.UpdateAdministrator {
+	if err != nil || roles.FullDevice || roles.ProfileAdministrator {
 		t.Fatalf("latent approval after revoke: %+v %v", roles, err)
 	}
 	if err := approve(t.Context(), state, subject, role); err != nil {
@@ -131,7 +130,7 @@ func separateWriters(t *testing.T, role string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if registered && (roles.FullDevice || roles.UpdateAdministrator) {
+	if registered && (roles.FullDevice || roles.ProfileAdministrator) {
 		t.Fatal("published conflicting classes")
 	}
 }

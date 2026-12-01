@@ -152,10 +152,10 @@ func assertPreparedResize(t *testing.T, m *model, size [2]int) {
 	*m = updated.(model)
 	frame := m.View().Content
 	assertFits(t, frame, size[0], size[1])
-	rows := max(0, size[1]-6-len(m.updateNoticeLines()))
+	rows := max(0, size[1]-6)
 	show := size[1] >= 6
 	if !m.fullPreview {
-		_, rows, show = m.sessionLayout(max(0, size[1]-4-len(m.updateNoticeLines())))
+		_, rows, show = m.sessionLayout(max(0, size[1]-4))
 	}
 	if !show || rows <= 0 {
 		if strings.Contains(ansi.Strip(frame), "row 24") {

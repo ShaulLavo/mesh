@@ -3,8 +3,6 @@ package cli
 import (
 	"bytes"
 	"testing"
-
-	"github.com/shaul/mesh/internal/update"
 )
 
 func TestConfigurationMergeKeepsReadableSizeBound(t *testing.T) {
@@ -12,7 +10,7 @@ func TestConfigurationMergeKeepsReadableSizeBound(t *testing.T) {
 	document := append([]byte(nil), base...)
 	document = append(document, bytes.Repeat([]byte(" "), clientConfigLimit-len(base)-1)...)
 	path := writeClientConfigFixture(t, document)
-	err := withFeedConfiguration(t.Context(), func(file update.FeedFile) error { return file.Save(update.FeedValue{Present: true}) })
+	err := withFeedConfiguration(t.Context(), func(file *feedConfigFile) error { return file.Save(dashboardFeedValue{Present: true}) })
 	if err != nil {
 		actual, readErr := readClientConfigTestFile(path)
 		if readErr != nil || !bytes.Equal(actual, document) {

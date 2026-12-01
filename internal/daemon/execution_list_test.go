@@ -23,7 +23,6 @@ import (
 	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -43,7 +42,7 @@ func TestExecutionListFramedOwnershipGrantsAndFieldRejection(t *testing.T) {
 		t.Fatalf("DecodeControl rejected caller/executionContext on execution.list: %v", err)
 	}
 
-	// 2. Framed daemon test: owner full device, non-owner full device, and UpdateCarrier grant.
+	// 2. Framed daemon test: owner full device, non-owner full device, and ProfileCarrier grant.
 	stateDir := t.TempDir()
 	hostIdent, hostKey, err := identity.LoadOrCreate(stateDir)
 	if err != nil {
@@ -99,14 +98,14 @@ func TestExecutionListFramedOwnershipGrantsAndFieldRejection(t *testing.T) {
 			return transport.Authorization{Class: access.FullDevice, Current: func() bool { return true }}
 		case updaterID:
 			return transport.Authorization{
-				Class:   access.UpdateCarrier,
+				Class:   access.ProfileCarrier,
 				Current: func() bool { return true },
 				Admit: func(frame protocol.Frame) bool {
 					if frame.Kind != protocol.KindControl {
 						return false
 					}
 					req, decErr := protocol.DecodeControl(frame.Payload)
-					return decErr == nil && req.Type == update.ControlType
+					return decErr == nil && req.Type == protocol.TypeFleetProfilePut
 				},
 			}
 		default:
@@ -209,13 +208,13 @@ func TestExecutionListFramedOwnershipGrantsAndFieldRejection(t *testing.T) {
 		t.Fatalf("expected usage.invalid for cross-owner cursor, got resp=%+v err=%v", stolenCursor, err)
 	}
 
-	// UpdateCarrier grant is denied execution.list at the framed boundary.
-	updResp, updErr := exchange(updaterKey, transport.SignedUpdateAdmission, protocol.Control{
+	// ProfileCarrier grant is denied execution.list at the framed boundary.
+	updResp, updErr := exchange(updaterKey, transport.ProfileAdmission, protocol.Control{
 		Type: protocol.TypeExecutionList, RequestID: "upd-deny", ExecutionListAll: true,
 	})
 	if updErr == nil && updResp.Type == protocol.TypeExecutionListed {
 		raw, _ := json.Marshal(updResp)
-		t.Fatalf("UpdateCarrier grant should not receive execution.listed: %s", raw)
+		t.Fatalf("ProfileCarrier grant should not receive execution.listed: %s", raw)
 	}
 
 	// 3. Application caller isolation: caller A sees only its own application receipts

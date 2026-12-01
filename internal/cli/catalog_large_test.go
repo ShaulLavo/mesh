@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 	"sync"
 	"testing"
 	"time"
@@ -37,10 +36,6 @@ func TestLargeNativeCatalogPreservesEverySession(t *testing.T) {
 		}
 	}
 	t.Logf("native pinned catalog returned %d sessions with %d command bytes", len(rows), len(rows)*(32<<10))
-	legacy, err := update.Exchange(t.Context(), update.Host{ID: host.ID, Endpoint: host.Endpoint}, protocol.Control{Type: protocol.TypeList, RequestID: "updater", Lean: true})
-	if err != nil || len(legacy.Sessions) != 168 {
-		t.Fatal("updater observation lost catalog pages", err)
-	}
 	response, err = controlRequest(t.Context(), conn, protocol.Control{Type: protocol.TypeHostInfo, RequestID: "after-large"})
 	if err != nil || response.Type != protocol.TypeHostInfoResult {
 		t.Fatal("small control failed", err)

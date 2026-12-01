@@ -9,7 +9,7 @@ import (
 
 	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/hostprofile"
-	"github.com/shaul/mesh/internal/update"
+	"github.com/shaul/mesh/internal/identity"
 	"github.com/spf13/cobra"
 )
 
@@ -76,8 +76,8 @@ func (a *application) runAgentHosts(cmd *cobra.Command, cached bool, timeout tim
 	hosts = agentHostsWithLocal(hosts, local)
 	sort.Slice(hosts, func(i, j int) bool { return hosts[i].ID < hosts[j].ID })
 	results := collectAgentHosts(ctx, hosts, reader)
-	authority := &update.Authority{StateDir: reader.state, ID: local.ID}
-	fleet, _ := hostprofile.OpenFleetStore(reader.state).ReadReplica(authority.IsAdministrator)
+	trusted := func(id string) bool { return identity.ProfileAdministrator(reader.state, local.ID, id) }
+	fleet, _ := hostprofile.OpenFleetStore(reader.state).ReadReplica(trusted)
 	data := agentapi.HostsData{ReceivedAt: a.dependencies.Now().UTC(), Fleet: contextDeclared(hostprofile.ContextReply{Fleet: hostprofile.FleetSection(fleet, true)}, agentapi.FreshnessLive, a.dependencies.Now().UTC()).Fleet, Hosts: make([]agentapi.HostSummary, len(results))}
 	diagnostics := []agentapi.Error{}
 	for i, result := range results {

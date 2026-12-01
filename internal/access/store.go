@@ -240,7 +240,7 @@ func (s *Store) Grant(ctx context.Context, expected uint64, input GrantInput, ob
 		if err != nil {
 			return nil, fmt.Errorf("access: observe other key classes: %w", err)
 		}
-		if roles.FullDevice || roles.UpdateAdministrator {
+		if roles.FullDevice || roles.ProfileAdministrator {
 			return nil, errors.New("access: identity already has a full or update role")
 		}
 		return s.nextGrant(policy, input)

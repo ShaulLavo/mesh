@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaul/mesh/internal/update"
 	"github.com/shaul/mesh/internal/usagefeed"
 )
 
@@ -34,21 +33,18 @@ func (f controlledDashboardFeed) Run(ctx context.Context, publish func(usagefeed
 	publish(usagefeed.Result{Revision: 2, Snapshot: &usagefeed.Snapshot{Accounts: []usagefeed.Account{{ID: "late-" + f.name}}}})
 	return fmt.Errorf("fixture reader stopped: %w", ctx.Err())
 }
-func TestDashboardFeedWatcherGenerationHeartbeatAndJoinedReplacement(t *testing.T) {
+func TestDashboardFeedWatcherGenerationAndJoinedReplacement(t *testing.T) {
 	var mu sync.Mutex
-	value := update.FeedValue{}
+	value := dashboardFeedValue{}
 	var readErr error
 	var active, peak atomic.Int32
-	stopped := make(chan string, 4)
-	observations := make(chan update.ConfigurationObservation, 32)
-	w := &dashboardFeedWatcher{interval: 5 * time.Millisecond, heartbeat: 20 * time.Millisecond, hostID: "fixture-host", instanceID: "fixture-instance", acknowledgements: make(chan DashboardUsageAcknowledgement, 1)}
-	w.read = func() (update.FeedValue, error) { mu.Lock(); defer mu.Unlock(); return value, readErr }
+	w := &dashboardFeedWatcher{interval: 5 * time.Millisecond}
+	w.read = func() (dashboardFeedValue, error) { mu.Lock(); defer mu.Unlock(); return value, readErr }
 	w.fetcher = func(name string) (dashboardFeedRunner, error) {
 		done := make(chan struct{})
 		t.Cleanup(func() { assertDashboardFetcherJoined(t, done, name) })
 		return controlledDashboardFeed{name, &active, &peak, done}, nil
 	}
-	w.observe = func(_ context.Context, o update.ConfigurationObservation) error { observations <- o; return nil }
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
@@ -66,54 +62,36 @@ func TestDashboardFeedWatcherGenerationHeartbeatAndJoinedReplacement(t *testing.
 	if first.Generation != 1 || first.Enabled {
 		t.Fatal(first)
 	}
-	select {
-	case <-observations:
-		t.Fatal("unacknowledged event reported loaded")
-	case <-time.After(25 * time.Millisecond):
-	}
-	w.acknowledge(first.Acknowledgement())
-	_ = nextDashboardObservation(t, observations)
-	change := func(next update.FeedValue, err error) { mu.Lock(); value, readErr = next, err; mu.Unlock() }
-	change(update.FeedValue{Present: true, URL: "http://fixture/A"}, nil)
+	change := func(next dashboardFeedValue, err error) { mu.Lock(); value, readErr = next, err; mu.Unlock() }
+	change(dashboardFeedValue{Present: true, URL: "http://fixture/A"}, nil)
 	a := nextDashboardEvent(t, events, func(e DashboardUsageUpdate) bool { return e.Result.Snapshot != nil })
 	if a.Result.Revision != 1 || a.Result.Snapshot.Accounts[0].ID != "http://fixture/A" {
 		t.Fatal(a)
 	}
-	w.acknowledge(a.Acknowledgement())
-	oa := nextDashboardObservation(t, observations)
-	for oa.Generation != a.Generation {
-		oa = nextDashboardObservation(t, observations)
-	}
-	renewal := nextDashboardObservation(t, observations)
-	if renewal.HTTPAt != oa.HTTPAt || renewal.PublishedAt != oa.PublishedAt || renewal.FeedRevision != 1 || renewal.UpstreamAt == nil || !renewal.UpstreamAt.Equal(*oa.UpstreamAt) {
-		t.Fatal("heartbeat manufactured freshness", oa, renewal)
-	}
-	change(update.FeedValue{Present: true, URL: "http://fixture/B"}, nil)
+	change(dashboardFeedValue{Present: true, URL: "http://fixture/B"}, nil)
 	b := nextDashboardEvent(t, events, func(e DashboardUsageUpdate) bool { return e.Generation > a.Generation && e.Result.Snapshot != nil })
 	if b.Result.Revision != 1 || b.Result.Snapshot.Accounts[0].ID != "http://fixture/B" || b.Digest == a.Digest {
 		t.Fatal("B revision one was lost", b)
 	}
-	w.acknowledge(a.Acknowledgement())
-	change(update.FeedValue{}, errors.New("invalid fixture configuration"))
+	change(dashboardFeedValue{}, errors.New("invalid fixture configuration"))
 	invalid := nextDashboardEvent(t, events, func(e DashboardUsageUpdate) bool { return e.State == dashboardFeedInvalid })
 	if invalid.Enabled || invalid.Result.Snapshot != nil {
 		t.Fatal(invalid)
 	}
-	change(update.FeedValue{Present: true, URL: "http://fixture/B"}, nil)
+	change(dashboardFeedValue{Present: true, URL: "http://fixture/B"}, nil)
 	recovered := nextDashboardEvent(t, events, func(e DashboardUsageUpdate) bool {
 		return e.Generation > invalid.Generation && e.Result.Snapshot != nil
 	})
 	if recovered.Result.Revision != 1 {
 		t.Fatal(recovered)
 	}
-	change(update.FeedValue{Present: true}, nil)
+	change(dashboardFeedValue{Present: true}, nil)
 	disabled := nextDashboardEvent(t, events, func(e DashboardUsageUpdate) bool {
 		return e.State == dashboardFeedDisabled && e.Generation > recovered.Generation
 	})
 	if disabled.Result.Snapshot != nil || disabled.Enabled {
 		t.Fatal(disabled)
 	}
-	w.acknowledge(disabled.Acknowledgement())
 	cancel()
 	select {
 	case err := <-done:
@@ -127,7 +105,6 @@ func TestDashboardFeedWatcherGenerationHeartbeatAndJoinedReplacement(t *testing.
 	if peak.Load() != 1 || active.Load() != 0 {
 		t.Fatalf("fetchers peak=%d active=%d", peak.Load(), active.Load())
 	}
-	close(stopped)
 }
 func nextDashboardEvent(t *testing.T, events <-chan DashboardUsageUpdate, match func(DashboardUsageUpdate) bool) DashboardUsageUpdate {
 	t.Helper()
@@ -155,22 +132,5 @@ func assertDashboardFetcherJoined(t *testing.T, done <-chan struct{}, name strin
 	case <-done:
 	default:
 		t.Error("fetcher did not join", name)
-	}
-}
-
-func nextDashboardObservation(t *testing.T, events <-chan update.ConfigurationObservation) update.ConfigurationObservation {
-	t.Helper()
-	select {
-	case event := <-events:
-		return event
-	case <-time.After(time.Second):
-		t.Fatal("dashboard observation missing")
-		return update.ConfigurationObservation{}
-	}
-}
-func TestDashboardObserverUsesNoNewIdentityOrDaemon(t *testing.T) {
-	t.Setenv("MESH_STATE_DIR", t.TempDir())
-	if observer := localDashboardObserver("missing", "/missing/daemon.sock"); observer != nil {
-		t.Fatal("observer created identity")
 	}
 }

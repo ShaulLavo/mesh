@@ -3,9 +3,14 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"github.com/shaul/mesh/internal/identity"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -72,11 +77,37 @@ func TestClientServerMalformedCopyIsCorrelatedAndKeepsServing(t *testing.T) {
 }
 
 func TestUpdateOnlyConnectionCannotSendCopy(t *testing.T) {
-	_, auth, options := updaterPolicyAuthentication(t)
-	server := updaterPolicyServer(t, auth)
+	state := t.TempDir()
+	host, _, err := identity.LoadOrCreate(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, key, err := identity.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.TrustProfileAdministrator(t.Context(), state, peer.ID); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := controlAuthentication(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = transport.ServeWithOptions(w, r, transport.ServeOptions{Auth: auth}, func(_ context.Context, conn transport.Conn) error {
+			_, err := conn.ReadFrame()
+			if err != nil {
+				return fmt.Errorf("reject copy on profile carrier: %w", err)
+			}
+			t.Error("profile-only carrier admitted a copy frame")
+			return nil
+		})
+	}))
+	t.Cleanup(server.Close)
+	options := transport.DialOptions{Auth: &transport.Authentication{Key: key, ExpectedIdentity: host.ID, Admission: transport.ProfileAdmission}}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	conn, err := transport.DialOnce(ctx, server.URL, options)
+	conn, err := transport.DialOnce(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), options)
 	if err != nil {
 		t.Fatal(err)
 	}

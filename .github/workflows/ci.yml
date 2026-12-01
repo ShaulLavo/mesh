@@ -7,11 +7,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   workflow_dispatch:
-    inputs:
-      client_interrupt:
-        description: 'Diagnostic only: prepare the original PC fixture and observe one interrupted adoption'
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -26,47 +21,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  client-interrupt-diagnostic:
-    if: github.event_name == 'workflow_dispatch' && inputs.client_interrupt
-    name: Diagnostic only, one original-client interrupted adoption
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Fetch only the immutable failed product source reference
-        run: git fetch --no-tags --depth=1 https://github.com/ShaulLavo/mesh.git e46caa27a11a534345376df844cf30566d034efa
-      - name: Refuse occupied canonical units before any native fixture work
-        run: |
-          mkdir -p "$RUNNER_TEMP/client-interrupt-diagnostic"
-          git rev-parse HEAD > "$RUNNER_TEMP/client-interrupt-diagnostic/source-sha.txt"
-          python3 -B scripts/diagnose-client-interrupt.py --check-host > "$RUNNER_TEMP/client-interrupt-diagnostic/host-baseline.json"
-      - name: Install the external observer on this disposable runner
-        uses: ./.github/actions/apt-packages
-        with:
-          packages: strace
-      - uses: ./.github/actions/installed-go
-      - name: Prepare the private PC fixture and observe one pc-interrupt
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: |
-          python3 -B scripts/diagnose-client-interrupt.py --output "$RUNNER_TEMP/client-interrupt-diagnostic"
-      - name: Verify native and preparation cleanup
-        if: always()
-        run: |
-          python3 -B scripts/diagnose-client-interrupt.py --verify-cleanup --output "$RUNNER_TEMP/client-interrupt-diagnostic"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: always()
-        with:
-          name: client-interrupt-diagnostic
-          path: ${{ runner.temp }}/client-interrupt-diagnostic
-          retention-days: 7
-
   changes:
-    if: ${{ !inputs.client_interrupt && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-24.04
     outputs:
       code: ${{ steps.paths.outputs.code }}
@@ -265,7 +221,7 @@ jobs:
         id: auth
         if: matrix.platform != 'linux/amd64'
         run: |
-          go test -race -count=1 -timeout=180s -run 'Test(QueriedKeyMustNotOwnAuthenticatedSSHGrant|BootstrapReapprovalMustNotHealBareGrant|BootstrapMustSerializeWithDeviceRevocation|GrantLockMustRespectHandshakeCancellation|ManagedGrantWriterBoundsLockContention|GrantPolicyRejectsSpecialFilesWithoutBlocking|PublishedGrantSurvivesOtherAndIdempotentWriterContention|GrantContentionReleasesRealControlSlotBeforeUnlock|UpdaterPolicyFIFOReleasesRealControlSlot|UpdaterPolicyUnsafeSnapshotsRejectRealTLS)$' ./internal/identity ./internal/transport ./internal/sshd ./internal/daemon
+          go test -race -count=1 -timeout=180s -run 'Test(QueriedKeyMustNotOwnAuthenticatedSSHGrant|BootstrapReapprovalMustNotHealBareGrant|BootstrapMustSerializeWithDeviceRevocation|GrantLockMustRespectHandshakeCancellation|ManagedGrantWriterBoundsLockContention|GrantPolicyRejectsSpecialFilesWithoutBlocking|PublishedGrantSurvivesOtherAndIdempotentWriterContention|GrantContentionReleasesRealControlSlotBeforeUnlock)$' ./internal/identity ./internal/transport ./internal/sshd ./internal/daemon
       - name: Verify the Darwin installer activates launchd
         id: installer
         if: matrix.platform == 'darwin/arm64'
@@ -294,70 +250,23 @@ jobs:
           grep -Fq -- '--- PASS: TestApproveFleetSystemSSHRequiresExistingHostKeyTrust ' "$RUNNER_TEMP/device-enrollment-test.log"
           go test -race -count=1 -run '^Test(DestinationNamePublishedAfterCommitAndRetryCoalesces|HostRenameErrorsAreStructuredAndWatchReadOnly|HostRenameCannotHealRevokedConnection)$' ./internal/daemon
           go test -race -count=1 ./internal/machinename
-      - name: Verify Darwin retains its mapped executable
-        id: mapped
-        if: matrix.platform == 'darwin/arm64'
-        run: |
-          output="$RUNNER_TEMP/darwin-mapped-executable-test.log"
-          go test -count=1 -run '^TestDarwinMappedExecutableSurvivesAtomicReplacement$' -v ./internal/updatebootstrap | tee "$output"
-          grep -Fq -- '--- PASS: TestDarwinMappedExecutableSurvivesAtomicReplacement' "$output"
-      - name: Verify launch agent inspection skips other applications' stubs
-        id: launch_agent
-        if: matrix.platform == 'darwin/arm64'
-        run: |
-          output="$RUNNER_TEMP/darwin-launch-agent-test.log"
-          go test -count=1 -run '^TestInspectDaemonService' -v ./internal/updatebootstrap | tee "$output"
-          grep -Fq -- '--- PASS: TestInspectDaemonServiceSkipsLaunchAgentsWithoutLabel' "$output"
-          grep -Fq -- '--- PASS: TestInspectDaemonServiceFailsOnMeshAgentWithoutLabel' "$output"
-      - name: Exercise old local cutover and authenticated fleet recovery
-        id: cutover
-        env:
-          AUTH_CUTOVER_PLATFORM: ${{ matrix.platform }}
-        run: scripts/prove-device-auth-cutover.sh "$RUNNER_TEMP/auth-cutover"
       - name: Verify native retained terminal and authenticated source transition
         id: naming
         env:
           NAMING_PROOF_PLATFORM: ${{ matrix.platform }}
         run: scripts/prove-machine-naming.sh "$RUNNER_TEMP/machine-naming"
-      - name: Verify recovery cancellation, rejection and mapped helper identity
-        id: recovery_controls
-        if: matrix.platform == 'darwin/arm64'
-        run: |
-          mkdir -p "$RUNNER_TEMP/helper-recovery"
-          go test -race ./internal/updateinstall -run 'TestHelperRecovery|TestHelperProcess|TestHelperLaunchdTarget|TestLaunchdHelperPID|TestUpgradeHelper|TestFailedRollback|TestOriginalInode|TestDarwinMappedExecutable' -count=1 -timeout=180s 2>&1 | tee "$RUNNER_TEMP/helper-recovery/race-tests.log"
-      - name: Recover historical helper and run published bridge chain
-        id: bridge
-        if: matrix.platform != 'linux/arm64'
-        env:
-          HELPER_RECOVERY_PLATFORM: ${{ matrix.platform }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/helper-recovery"
-          git rev-parse HEAD > "$RUNNER_TEMP/helper-recovery/source-sha.txt"
-          go env GOHOSTOS GOHOSTARCH > "$RUNNER_TEMP/helper-recovery/native-platform.txt"
-          bash scripts/prove-helper-recovery.sh "$RUNNER_TEMP/helper-recovery"
-      # These checks can use the same native manager, console and listener as the
-      # preceding fixtures. Run them only after the native steps finish.
-      - name: Exercise signed updates and preserved sessions with the native manager
+      - name: Verify signed successor restart and worker continuity
         id: installed_proof
         if: github.event_name == 'pull_request' && needs.changes.outputs.installed == 'true'
         env:
-          INSTALLED_CATCHUP_PLATFORM: ${{ matrix.platform }}
-          MESH_HARNESS_SOURCE: ${{ github.sha }}
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -B scripts/prove-installed-catchup.py "$RUNNER_TEMP/installed-pr" --native-preflight --pull-request
-      - name: Verify native services and listeners stop after fixture errors
-        id: installed_cleanup
-        if: github.event_name == 'pull_request' && needs.changes.outputs.installed == 'true' && matrix.platform != 'linux/arm64'
-        env:
-          MESH_TEST_NATIVE_MANAGER: '1'
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          log="$RUNNER_TEMP/installed-pr/cleanup.log"
-          python3 -B scripts/test-installed-catchup.py \
-            NativeServiceTest.test_exception_after_launch_stops_real_service \
-            InstalledCleanupTest.test_terminal_failure_still_stops_actual_listener_and_both_units 2>&1 | tee "$log"
-          grep -q '^Ran 2 tests in ' "$log"
-          test "$(tail -n 1 "$log")" = OK
+          root=$(mktemp -d "$RUNNER_TEMP/mesh-signed-update.XXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          go build -tags mesh_integration -ldflags '-X github.com/shaul/mesh/internal/release.Version=v0.0.1' -o "$root/bridge" ./cmd/mesh
+          go build -tags mesh_integration -ldflags '-X github.com/shaul/mesh/internal/release.Version=v0.0.2' -o "$root/successor" ./cmd/mesh
+          mkdir -p "$RUNNER_TEMP/installed-pr"
+          python3 -B scripts/prove-signed-successor.py "$root/bridge" "$root/successor" | tee "$RUNNER_TEMP/installed-pr/signed-successor.log"
       - name: Upload native fixture evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
@@ -366,11 +275,9 @@ jobs:
           path: |
             ${{ runner.temp }}/native-socket-results.jsonl
             ${{ runner.temp }}/native-socket-results.schedule.json
-            ${{ runner.temp }}/auth-cutover
             ${{ runner.temp }}/darwin-*-test.log
             ${{ runner.temp }}/device-enrollment-test.log
             ${{ runner.temp }}/machine-naming
-            ${{ runner.temp }}/helper-recovery
           retention-days: 7
       - name: Upload installed fixture evidence
         if: ${{ always() && github.event_name == 'pull_request' && needs.changes.outputs.installed == 'true' }}
@@ -394,14 +301,8 @@ jobs:
           INSTALLER: ${{ steps.installer.outcome }}
           ENROLLMENT: ${{ steps.enrollment.outcome }}
           ARM_ENROLLMENT: ${{ steps.arm_enrollment.outcome }}
-          MAPPED: ${{ steps.mapped.outcome }}
-          LAUNCH_AGENT: ${{ steps.launch_agent.outcome }}
-          CUTOVER: ${{ steps.cutover.outcome }}
           NAMING: ${{ steps.naming.outcome }}
-          RECOVERY_CONTROLS: ${{ steps.recovery_controls.outcome }}
-          BRIDGE: ${{ steps.bridge.outcome }}
           INSTALLED_PROOF: ${{ steps.installed_proof.outcome }}
-          INSTALLED_CLEANUP: ${{ steps.installed_cleanup.outcome }}
         run: |
           require_steps() {
             local expected=$1 name
@@ -425,22 +326,21 @@ jobs:
             *) echo "::error::Unexpected native platform: $PLATFORM"; exit 1 ;;
           esac
 
-          require_steps success PLATFORM_CHECK ENROLLMENT CUTOVER NAMING
-          require_steps "$amd64_or_darwin" SOCKETS BRIDGE
+          require_steps success PLATFORM_CHECK ENROLLMENT NAMING
+          require_steps "$amd64_or_darwin" SOCKETS
           require_steps "$auth" AUTH
           require_steps "$arm_enrollment" ARM_ENROLLMENT
-          require_steps "$darwin" DARWIN_CLEANUP SUPERVISOR INSTALLER MAPPED LAUNCH_AGENT RECOVERY_CONTROLS
+          require_steps "$darwin" DARWIN_CLEANUP SUPERVISOR INSTALLER
 
           case "$INSTALLED_REQUIRED" in
             true)
               require_steps success INSTALLED_GO INSTALLED_PROOF
               require_steps skipped NATIVE_GO
-              require_steps "$amd64_or_darwin" INSTALLED_CLEANUP
               suite=installed
               ;;
             false)
               require_steps success NATIVE_GO
-              require_steps skipped INSTALLED_GO INSTALLED_PROOF INSTALLED_CLEANUP
+              require_steps skipped INSTALLED_GO INSTALLED_PROOF
               suite=native
               ;;
             *) echo "::error::Invalid installed fixture selection: $INSTALLED_REQUIRED"; exit 1 ;;
@@ -475,26 +375,21 @@ jobs:
         run: |
           python3 -B scripts/test-ci-scheduling.py
           python3 -B scripts/test-ci-changes.py
-          python3 -B scripts/test-helper-recovery-gate.py
           python3 -B scripts/test-native-socket-runner.py
-          python3 -B scripts/test-client-interrupt.py DiagnosticTest.test_registered_vehicle_runs_only_one_diagnostic_job_and_cannot_publish
           python3 -B scripts/test-fixture-tls.py
-          python3 -B scripts/test-published-releases.py
           python3 -B integration/helpers/enrollment_snapshot_test.py
           python3 -B integration/helpers/native_enrollment_test.py
       - name: Verify CI download failure fixtures
         run: python3 scripts/test-ci-downloads.py
-      - name: Verify installed release gate wiring
-        env:
-          PYTHONDONTWRITEBYTECODE: '1'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.4.0
+        with:
+          node-version: 24
+      - name: Verify the pinned bridge and signed release assets
         run: |
-          python3 scripts/test-installed-gate-wiring.py
-          python3 scripts/test-installed-catchup.py
-          python3 scripts/test-installed-prepared.py
-          python3 scripts/test-installed-workflow.py
-          python3 scripts/test-record-update-preparation.py
-          python3 scripts/test-publication-jobs.py
-          python3 scripts/test-publication-workflow.py
+          root=$(mktemp -d "$RUNNER_TEMP/mesh-bridge-check.XXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          go build -o "$root/mesh-update-assets" ./cmd/mesh-update-assets
+          node scripts/fixtures/legacy-bridge/check.mts "$root/mesh-update-assets"
       - name: Install pinned ShellCheck, Ruff, and Lefthook
         timeout-minutes: 8
         run: |
@@ -555,7 +450,7 @@ jobs:
     name: Complete CI gate
     permissions:
       statuses: write
-    if: ${{ always() && !inputs.client_interrupt }}
+    if: ${{ always() }}
     needs: [changes, quality, race, integration, native, app-pill]
     runs-on: ubuntu-24.04
     defaults:

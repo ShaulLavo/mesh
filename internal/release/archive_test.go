@@ -3,7 +3,10 @@ package release
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -279,4 +282,22 @@ func FuzzReadExecutable(f *testing.F) {
 	f.Fuzz(func(t *testing.T, format string, input []byte) {
 		_, _ = ReadExecutable(t.Context(), bytes.NewReader(input), ArchiveFormat(format), io.Discard)
 	})
+}
+
+func testGzipBytes(t testing.TB, contents []byte) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	writer := gzip.NewWriter(&out)
+	if _, err := writer.Write(contents); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func testDigest(contents []byte) string {
+	sum := sha256.Sum256(contents)
+	return hex.EncodeToString(sum[:])
 }

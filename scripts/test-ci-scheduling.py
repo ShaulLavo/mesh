@@ -29,6 +29,7 @@ JOB = CONTRACT["job"]
 STEP = CONTRACT["step"]
 STATUS = CONTRACT["status"]
 CODE = "needs.changes.outputs.code == 'true'"
+RESERVE_GUARD = "github.repository == 'ShaulLavo/mesh' && github.ref == 'refs/heads/main' && github.actor == 'ShaulLavo' && github.triggering_actor == 'ShaulLavo'"
 MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 MAC_ROUTE = "${{ matrix.runner == 'macos-15' && " + MAIN_PUSH + " && fromJSON('[\"self-hosted\",\"macOS\",\"ARM64\",\"mesh-mac\"]') || matrix.runner }}"
 MAC_FIFO_MINUTES = 45
@@ -62,10 +63,10 @@ def check_release_cadence(ci, release):
     assert "\nconcurrency:\n  group: mesh-stable-publication\n  queue: max\n" in release, \
         "release.yml must queue publications so a second manual release cannot cancel a queued one"
     reserve = JOB(release, "reserve")
-    assert re.findall(r"^    if: (.+)$", reserve, re.M) == ["github.ref == 'refs/heads/main'"], \
+    assert re.findall(r"^    if: (.+)$", reserve, re.M) == [RESERVE_GUARD], \
         "release reservation must run only on refs/heads/main"
-    assert "ref: ${{ github.sha }}" in reserve, \
-        "release reservation must execute from the trusted workflow revision, not an unverified input ref"
+    assert "ref: ${{ env.MESH_LEGACY_TOOL_SHA }}" in reserve, \
+        "release reservation must execute from the pinned legacy tooling"
     assert "WORKFLOW_SHA: ${{ github.sha }}" in reserve
     for name in ("publish", "publication-native", "finalize"):
         assert "github.ref == 'refs/heads/main'" in JOB(release, name), \
@@ -110,8 +111,9 @@ def check_mutations(ci, release):
         release.replace("  workflow_dispatch:\n", "  \"schedule\":\n    - cron: '0 2,10,18 * * *'\n  workflow_dispatch:\n", 1),
         release.replace("  workflow_dispatch:\n", "  repository_dispatch:\n  workflow_dispatch:\n", 1),
         release.replace("  queue: max\n", "  cancel-in-progress: false\n", 1),
-        release.replace("    if: github.ref == 'refs/heads/main'\n", "", 1),
-        release.replace("          ref: ${{ github.sha }}\n", "          ref: ${{ inputs.source_sha }}\n", 1),
+        release.replace(f"    if: {RESERVE_GUARD}\n", "", 1),
+        release.replace(" && github.actor == 'ShaulLavo'", "", 1),
+        release.replace("          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}\n", "          ref: ${{ inputs.source_sha }}\n", 1),
     )
     for mutated in release_mutations:
         assert mutated != release, "negative control did not change release workflow"
@@ -136,8 +138,6 @@ def check_apt_workflows(workflows, action):
             "          options: --no-install-recommends\n") in pill
     assert "        run: pnpm --dir web/app-pill exec playwright install chromium webkit\n" in pill
     assert pill.index("install-deps --dry-run") < pill.index(APT_ACTION) < pill.index("playwright install chromium")
-    diagnostic = JOB(workflows["ci.yml"], "client-interrupt-diagnostic")
-    assert APT_ACTION + "        with:\n          packages: strace\n" in diagnostic
     order = [action.index(text) for text in (
         "uses: actions/cache/restore@", "install.sh", "uses: actions/cache/save@")]
     assert order == sorted(order), "the cache must be restored before and saved after the install"

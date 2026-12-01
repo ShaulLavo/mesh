@@ -209,10 +209,10 @@ grep -Fqx 'version=v0.1.41' <<<"$result"
 # pushing its tag leaves the job green with no outputs and every publication
 # job skips. Run the step's own command under the shell GitHub would use.
 workflow=$repo_root/.github/workflows/release.yml
-reserve_step=$(awk '/^      - id: reserve$/ {found=1; next} found && /^      - / {exit} found' "$workflow")
-reserve_run=$(sed -n 's/^        run: //p' <<<"$reserve_step")
+reserve_step=$(awk '/^      - id: reserve$/ {found=1; next} found && (/^      - / || /^  [a-zA-Z][a-zA-Z0-9_-]*:/) {exit} found' "$workflow")
+reserve_run=$(awk '/^        run: \|$/ {body=1; next} body && /^          / {print substr($0, 11)}' <<<"$reserve_step")
 reserve_shell=$(sed -n 's/^        shell: //p' <<<"$reserve_step")
-[[ -n $reserve_run ]] || { echo 'FAIL: release.yml reserve step has no single-line run' >&2; exit 1; }
+[[ -n $reserve_run ]] || { echo 'FAIL: release.yml reserve step has no script body' >&2; exit 1; }
 # GitHub runs `shell: bash` as `bash --noprofile --norc -eo pipefail {0}` and
 # a step with no shell as `bash -e {0}`.
 case $reserve_shell in
@@ -222,6 +222,9 @@ case $reserve_shell in
 esac
 step_root=$test_root/step
 mkdir -p "$step_root/scripts"
+git -C "$step_root" init -q
+git -C "$step_root" commit -q --allow-empty -m "fixture pinned tool source"
+step_tool_sha=$(git -C "$step_root" rev-parse HEAD)
 printf '%s\n' "$reserve_run" >"$step_root/run.sh"
 cat >"$step_root/scripts/reserve-release.sh" <<'RESERVE'
 #!/usr/bin/env bash
@@ -232,11 +235,11 @@ chmod 0755 "$step_root/scripts/reserve-release.sh"
 run_reserve_step() {
   printf 'existing=kept\n' >"$step_root/github-output"
   (cd "$step_root" && env FAKE_RESERVE_STATUS="$1" GITHUB_OUTPUT="$step_root/github-output" \
-    SOURCE_SHA=0123abc EXPLICIT_VERSION= "${step_shell[@]}" run.sh >/dev/null)
+    SOURCE_SHA=0123abc EXPLICIT_VERSION= MESH_LEGACY_TOOL_SHA="$step_tool_sha" WORKFLOW_SHA="$source_sha" "${step_shell[@]}" run.sh >/dev/null)
 }
 
 run_reserve_step 0
-[[ $(cat "$step_root/github-output") == $'existing=kept\naction=publish\nsource=0123abc' ]] ||
+[[ $(cat "$step_root/github-output") == $'existing=kept\naction=publish\nsource=0123abc\nlegacy_tool='"$step_tool_sha" ]] ||
   { echo 'FAIL: reserve step did not append its output to GITHUB_OUTPUT' >&2; exit 1; }
 if run_reserve_step 1; then
   echo 'FAIL: reserve step succeeded although the reservation script failed' >&2

@@ -239,10 +239,10 @@ func (m *model) resizeList() {
 		if _, ok := m.list.SelectedItem().(serviceItem); ok {
 			footerRows = strings.Count(m.serviceFooter(), "\n") + 1
 		}
-		m.list.SetSize(m.width, max(1, m.height-frameRows-len(m.updateNoticeLines())-footerRows+1-m.mainExtraRows()))
+		m.list.SetSize(m.width, max(1, m.height-frameRows-footerRows+1-m.mainExtraRows()))
 		return
 	}
-	listRows, _, _ := m.sessionLayout(max(0, m.height-4-len(m.updateNoticeLines())))
+	listRows, _, _ := m.sessionLayout(max(0, m.height-4))
 	m.list.SetSize(m.width, max(1, listRows))
 }
 
@@ -259,8 +259,7 @@ func (m model) selectedSessionID() string {
 
 func (m model) sessionView() tea.View {
 	header, subtitle, footer := m.chrome()
-	updateLines := m.updateNoticeLines()
-	bodyRows := max(0, m.height-4-len(updateLines))
+	bodyRows := max(0, m.height-4)
 	var details inspectionDetails
 	if m.fullPreview {
 		if _, current, ok := m.currentSession(); ok {
@@ -279,7 +278,6 @@ func (m model) sessionView() tea.View {
 		lines = append(lines, header, subtitle, footer)
 	default:
 		lines = append(lines, header, subtitle)
-		lines = append(lines, updateLines...)
 		lines = append(lines, "")
 		if m.fullPreview {
 			lines = append(lines, m.fullPreviewPanel(details, bodyRows)...)

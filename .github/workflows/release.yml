@@ -1,4 +1,4 @@
-name: Publish tested release
+name: Publish final legacy-hop release
 
 on:
   # Releases happen only when the owner asks for one (2026-11-23): manual
@@ -22,13 +22,19 @@ permissions:
   checks: read
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 env:
-  MESH_PUBLICATION_HARNESS: 156d9c865adf9aaaab09b069c4f4f2e794fbc2e0
+  MESH_LEGACY_TOOL_SHA: e18ba83d8432fff9aa5355cccca7ae624bc441ab
+  MESH_BRIDGE_SOURCE: ${{ github.sha }}
+  PYTHONDONTWRITEBYTECODE: '1'
 
 jobs:
   reserve:
     name: Reserve source and version
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'ShaulLavo/mesh' && github.ref == 'refs/heads/main' && github.actor == 'ShaulLavo' && github.triggering_actor == 'ShaulLavo'
     permissions:
       actions: read
       checks: read
@@ -40,11 +46,12 @@ jobs:
       version: ${{ steps.reserve.outputs.version }}
       previous_tag: ${{ steps.reserve.outputs.previous_tag }}
       baseline_assets: ${{ steps.reserve.outputs.baseline_assets }}
+      legacy-tool: ${{ steps.reserve.outputs.legacy_tool }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ github.sha }}
+          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}
       - id: reserve
         name: Reserve a monotonic release
         env:
@@ -55,7 +62,11 @@ jobs:
         # Explicit bash adds pipefail, so a failed reservation fails the step
         # instead of taking tee's status and skipping publication silently.
         shell: bash
-        run: scripts/reserve-release.sh "$SOURCE_SHA" "$EXPLICIT_VERSION" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          test "$(git rev-parse HEAD)" = "$MESH_LEGACY_TOOL_SHA"
+          test "$MESH_LEGACY_TOOL_SHA" != "$WORKFLOW_SHA"
+          scripts/reserve-release.sh "$SOURCE_SHA" "$EXPLICIT_VERSION" | tee -a "$GITHUB_OUTPUT"
+          printf 'legacy_tool=%s\n' "$MESH_LEGACY_TOOL_SHA" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build final artifacts
@@ -66,18 +77,31 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       candidate-artifact: ${{ steps.candidate-upload.outputs.artifact-id }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: bridge
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ needs.reserve.outputs.source }}
+          path: bridge
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}
+          path: legacy
+          persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: go.mod
+          go-version-file: bridge/go.mod
+          cache-dependency-path: bridge/go.sum
           cache: true
       - name: Build without publishing
         uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
+          workdir: bridge
           version: v2.18.0
           args: release --clean --skip=publish
         env:
@@ -101,7 +125,21 @@ jobs:
           VERSION: ${{ needs.reserve.outputs.version }}
           SOURCE: ${{ needs.reserve.outputs.source }}
           BASELINE_ASSETS: ${{ needs.reserve.outputs.baseline_assets }}
-        run: python3 scripts/prepare-draft-intake.py capture "$RUNNER_TEMP/release-candidate" "$VERSION" "$SOURCE" --baselines "$BASELINE_ASSETS"
+        run: |
+          intake="$RUNNER_TEMP/release-candidate"
+          python3 "$GITHUB_WORKSPACE/legacy/scripts/prepare-draft-intake.py" capture "$intake" "$VERSION" "$SOURCE" --baselines "$BASELINE_ASSETS"
+          for path in dist/mesh_*.tar.gz dist/checksums.txt; do
+            cmp "$path" "$intake/${path##*/}"
+          done
+          go build -trimpath -o "$RUNNER_TEMP/mesh-update-assets" ./cmd/mesh-update-assets
+          "$RUNNER_TEMP/mesh-update-assets" prepare "$VERSION" "$intake" "$RUNNER_TEMP/bridge-signing-input"
+      - name: Store the exact manifest and raw executables for owner signing
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge-signing-input-${{ needs.reserve.outputs.version }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bridge-signing-input
+          if-no-files-found: error
+          retention-days: 7
       - id: candidate-upload
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -112,7 +150,7 @@ jobs:
           retention-days: 7
       - name: Remove candidate intake staging
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/release-candidate"
+        run: rm -rf -- "$RUNNER_TEMP/release-candidate" "$RUNNER_TEMP/bridge-signing-input" "$RUNNER_TEMP/mesh-update-assets"
 
   reconcile-cask:
     name: Reconcile published Cask
@@ -128,7 +166,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ needs.reserve.outputs.source }}
+          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}
       - name: Recover the published Cask and finish an interrupted publication
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,6 +185,7 @@ jobs:
     if: needs.reserve.outputs.action == 'publish'
     uses: ./.github/workflows/update-proofs.yml
     with:
+      legacy_sha: ${{ needs.reserve.outputs.legacy-tool }}
       source_sha: ${{ needs.reserve.outputs.source }}
       version: ${{ needs.reserve.outputs.version }}
       previous_tag: ${{ needs.reserve.outputs.previous_tag }}
@@ -178,14 +217,30 @@ jobs:
       publication-plan-artifact: ${{ steps.publication-plan-upload.outputs.artifact-id }}
       publication-plan-sha256: ${{ steps.publication-plan.outputs.plan_sha }}
     env:
-      MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.source }}
+      MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.legacy-tool }}
       MESH_RELEASE_TOOL_RUN: ${{ github.run_id }}
       MESH_RELEASE_TOOL_ROLE: source
+    defaults:
+      run:
+        shell: bash
+        working-directory: legacy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ needs.reserve.outputs.source }}
+          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}
+          path: legacy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: bridge
+          persist-credentials: false
+          sparse-checkout: scripts/fixtures/legacy-bridge
+      - name: Apply the reviewed terminal-hop adapters to pinned tools
+        run: |
+          test "$(git rev-parse HEAD)" = "$MESH_LEGACY_TOOL_SHA"
+          test -z "$(git status --porcelain)"
+          git apply "$GITHUB_WORKSPACE/bridge/scripts/fixtures/legacy-bridge/legacy-tools.patch"
       - name: Configure explicit trusted tool paths
         run: |
           echo "MESH_RELEASE_TOOL=$RUNNER_TEMP/release-source-tools/linux-amd64/mesh-release-sign" >> "$GITHUB_ENV"
@@ -225,7 +280,7 @@ jobs:
           artifact-ids: ${{ needs.prove-transition.outputs.manifest_artifact || '0' }}
           path: dist
       - name: Collect every native proof asset
-        run: python3 scripts/collect-update-proofs.py "$RUNNER_TEMP/proof-shards" proofs "$RUNNER_TEMP/mesh-policy/selection.json" "$(git rev-parse HEAD)"
+        run: python3 scripts/collect-update-proofs.py "$RUNNER_TEMP/proof-shards" proofs "$RUNNER_TEMP/mesh-policy/selection.json" "$MESH_BRIDGE_SOURCE"
       - name: Restore same-run verified history bytes for the fresh retention check
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         continue-on-error: true
@@ -265,13 +320,13 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: |
-            dist/mesh-release.json
-            dist/mesh-update.json
-            dist/mesh-retention.json
-            dist/mesh-workers.json
-            dist/mesh-worker-groups.json
-            dist/mesh-documents.tar.gz
-            dist/mesh_*.tar.gz
+            legacy/dist/mesh-release.json
+            legacy/dist/mesh-update.json
+            legacy/dist/mesh-retention.json
+            legacy/dist/mesh-workers.json
+            legacy/dist/mesh-worker-groups.json
+            legacy/dist/mesh-documents.tar.gz
+            legacy/dist/mesh_*.tar.gz
       - name: Verify original bundle and candidate verifier
         env:
           GH_TOKEN: ${{ github.token }}
@@ -340,7 +395,7 @@ jobs:
           plan_sha=$(python3 scripts/publication-jobs.py reduced-plan \
             "$RUNNER_TEMP/release-captured-logical" \
             "$RUNNER_TEMP/release-signed-draft" \
-            "$MESH_PUBLICATION_HARNESS" \
+            "$MESH_LEGACY_TOOL_SHA" \
             "$RUNNER_TEMP/reader-packets" \
             "$RUNNER_TEMP/publication-plan/plan.json")
           printf 'plan_sha=%s\n' "$plan_sha" >> "$GITHUB_OUTPUT"
@@ -408,12 +463,20 @@ jobs:
     env:
       GOTOOLCHAIN: local
       PYTHONDONTWRITEBYTECODE: '1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: legacy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.MESH_PUBLICATION_HARNESS }}
+          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}
+          path: legacy
           persist-credentials: false
-      - uses: ./.github/actions/installed-go
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: legacy/go.mod
+          cache-dependency-path: legacy/go.sum
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.publish.outputs.publication-plan-artifact || '0' }}
@@ -443,11 +506,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ matrix.key }}
-          MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.source }}
+          MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.legacy-tool }}
           MESH_RELEASE_TOOL_RUN: ${{ github.run_id }}
           MESH_RELEASE_TOOL_ROLE: source
           ARTIFACT: ${{ needs.publish.outputs[format('tool-{0}', matrix.key)] }}
-        run: PYTHONPATH="$GITHUB_WORKSPACE/scripts" python3 -m fixtures.release_tool download "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$MESH_RELEASE_TOOL_SOURCE" source "$KEY" "$RUNNER_TEMP/release-source-tools" "$ARTIFACT"
+        run: PYTHONPATH=scripts python3 -m fixtures.release_tool download "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$MESH_RELEASE_TOOL_SOURCE" source "$KEY" "$RUNNER_TEMP/release-source-tools" "$ARTIFACT"
+      - name: Build reviewed immutable harness verifier and native helper
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          MESH_HARNESS_SOURCE: ${{ env.MESH_LEGACY_TOOL_SHA }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$MESH_HARNESS_SOURCE"
+          test -z "$(git status --porcelain)"
+          mkdir -p "$RUNNER_TEMP/harness.noindex"
+          go build -trimpath -o "$RUNNER_TEMP/harness.noindex/mesh-release-sign" ./cmd/mesh-release-sign
+          go build -trimpath -o "$RUNNER_TEMP/harness.noindex/native-helper" ./scripts/fixtures/native-helper
+          go test -c -tags mesh_installed_fixture -o "$RUNNER_TEMP/harness.noindex/publication-reader" ./internal/update
+          PYTHONPATH=scripts python3 -m fixtures.release_tool record "$RUNNER_TEMP/harness.noindex" "$MESH_HARNESS_SOURCE" "$GITHUB_RUN_ID" harness "$PLATFORM"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: bridge
+          persist-credentials: false
+          sparse-checkout: scripts/fixtures/legacy-bridge
+      - name: Apply the reviewed terminal-hop adapters to pinned tools
+        run: |
+          test "$(git rev-parse HEAD)" = "$MESH_LEGACY_TOOL_SHA"
+          test -z "$(git status --porcelain)"
+          git apply "$GITHUB_WORKSPACE/bridge/scripts/fixtures/legacy-bridge/legacy-tools.patch"
       - name: Generate native SOURCE reader packets for the signed draft
         env:
           VERSION: ${{ needs.reserve.outputs.version }}
@@ -455,7 +543,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
           KEY: ${{ matrix.key }}
           MESH_RELEASE_TOOL: ${{ runner.temp }}/release-source-tools/mesh-release-sign
-          MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.source }}
+          MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.legacy-tool }}
           MESH_RELEASE_TOOL_RUN: ${{ github.run_id }}
           MESH_RELEASE_TOOL_ROLE: source
           MESH_RELEASE_TRUST_CACHE: ${{ runner.temp }}/mesh-release-trust
@@ -471,20 +559,6 @@ jobs:
             -documents "$root/documents" \
             -platform "$PLATFORM" \
             -output-dir "$RUNNER_TEMP/reader-packets/$KEY"
-      - name: Build reviewed immutable harness verifier and native helper
-        env:
-          PLATFORM: ${{ matrix.platform }}
-          MESH_HARNESS_SOURCE: ${{ env.MESH_PUBLICATION_HARNESS }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$MESH_HARNESS_SOURCE"
-          test -z "$(git status --porcelain)"
-          mkdir -p "$RUNNER_TEMP/harness.noindex"
-          go build -trimpath -o "$RUNNER_TEMP/harness.noindex/mesh-release-sign" ./cmd/mesh-release-sign
-          go build -trimpath -o "$RUNNER_TEMP/harness.noindex/native-helper" ./scripts/fixtures/native-helper
-          go test -c -tags mesh_installed_fixture -o "$RUNNER_TEMP/harness.noindex/publication-reader" ./internal/update
-          PYTHONPATH=scripts python3 -m fixtures.release_tool record "$RUNNER_TEMP/harness.noindex" "$MESH_HARNESS_SOURCE" "$GITHUB_RUN_ID" harness "$PLATFORM"
       - name: Determine actual published updater availability
         id: baseline
         run: |
@@ -504,15 +578,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/native-worker-input.noindex" "$RUNNER_TEMP/publication-control"
-          PYTHONPATH="$GITHUB_WORKSPACE/scripts" python3 scripts/fixtures/installed_artifacts.py set \
+          PYTHONPATH=scripts python3 scripts/fixtures/installed_artifacts.py set \
             "$GITHUB_REPOSITORY" "$PRODUCER_RUN" "$PRODUCER_SOURCE" "$PRODUCER_PREFIX" "$RUNNER_TEMP/publication-control/producer-pin.json"
-          PYTHONPATH="$GITHUB_WORKSPACE/scripts" python3 scripts/fixtures/installed_storage.py \
+          PYTHONPATH=scripts python3 scripts/fixtures/installed_storage.py \
             "$GITHUB_REPOSITORY" "$RUNNER_TEMP/publication-control/producer-pin.json" "$ARTIFACT_KEY" \
             "$RUNNER_TEMP/native-worker-input.noindex" "$RUNNER_TEMP/publication-control/worker-storage.json"
-          PYTHONPATH="$GITHUB_WORKSPACE/scripts" python3 scripts/fixtures/installed_artifacts.py download \
+          PYTHONPATH=scripts python3 scripts/fixtures/installed_artifacts.py download \
             "$GITHUB_REPOSITORY" "$RUNNER_TEMP/publication-control/producer-pin.json" "$ARTIFACT_KEY" \
             "$RUNNER_TEMP/native-worker-input.noindex" "$RUNNER_TEMP/publication-control/worker-download.json"
-          PYTHONPATH="$GITHUB_WORKSPACE/scripts" python3 scripts/fixtures/installed_artifacts.py native \
+          PYTHONPATH=scripts python3 scripts/fixtures/installed_artifacts.py native \
             "$RUNNER_TEMP/native-worker-input.noindex" "$PRODUCER_SOURCE" "$PLATFORM"
           chmod +x "$RUNNER_TEMP/native-worker-input.noindex/tools/worker-probe"
       - name: Exercise signed draft native cases, original permitted readers, and record evidence
@@ -526,11 +600,11 @@ jobs:
           PRODUCER_SOURCE: ${{ needs.prove-transition.outputs.worker_artifact_source }}
           MESH_PREPARATION_SOURCE: ${{ needs.prove-transition.outputs.worker_artifact_source }}
           INSTALLED_CATCHUP_PLATFORM: ${{ matrix.platform }}
-          MESH_HARNESS_SOURCE: ${{ env.MESH_PUBLICATION_HARNESS }}
+          MESH_HARNESS_SOURCE: ${{ env.MESH_LEGACY_TOOL_SHA }}
           PUBLICATION_PLAN: ${{ runner.temp }}/publication-plan/plan.json
           PLAN_SHA: ${{ needs.publish.outputs.publication-plan-sha256 }}
           MESH_RELEASE_TOOL: ${{ runner.temp }}/harness.noindex/mesh-release-sign
-          MESH_RELEASE_TOOL_SOURCE: ${{ env.MESH_PUBLICATION_HARNESS }}
+          MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.legacy-tool }}
           MESH_RELEASE_TOOL_RUN: ${{ github.run_id }}
           MESH_RELEASE_TOOL_ROLE: harness
           MESH_RELEASE_TRUST_CACHE: ${{ runner.temp }}/mesh-release-trust
@@ -596,6 +670,7 @@ jobs:
     name: Publish verified release
     needs: [reserve, publish, publication-native]
     if: needs.reserve.outputs.action == 'publish' && github.ref == 'refs/heads/main' && needs.publication-native.result == 'success'
+    environment: mesh-legacy-bridge-publication
     permissions:
       actions: write
       statuses: write
@@ -603,14 +678,39 @@ jobs:
       pull-requests: write
     runs-on: ubuntu-24.04
     env:
-      MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.source }}
+      MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.legacy-tool }}
       MESH_RELEASE_TOOL_RUN: ${{ github.run_id }}
       MESH_RELEASE_TOOL_ROLE: source
+    defaults:
+      run:
+        shell: bash
+        working-directory: legacy
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          ref: ${{ needs.reserve.outputs.source }}
+          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}
+          path: legacy
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: bridge
+          persist-credentials: false
+      - name: Apply the reviewed terminal-hop adapters to pinned tools
+        run: |
+          test "$(git rev-parse HEAD)" = "$MESH_LEGACY_TOOL_SHA"
+          test -z "$(git status --porcelain)"
+          git apply "$GITHUB_WORKSPACE/bridge/scripts/fixtures/legacy-bridge/legacy-tools.patch"
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: bridge/go.mod
+          cache-dependency-path: bridge/go.sum
+      - name: Require the owner's publication approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" |
+            jq -e 'any(.[]; .state == "approved" and (.user.login | ascii_downcase) == "shaullavo" and any(.environments[]; .name == "mesh-legacy-bridge-publication"))' >/dev/null
       - name: Configure explicit trusted tool paths
         run: |
           echo "MESH_RELEASE_TOOL=$RUNNER_TEMP/release-source-tools/mesh-release-sign" >> "$GITHUB_ENV"
@@ -619,7 +719,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT: ${{ needs.publish.outputs['tool-linux-amd64'] }}
-        run: PYTHONPATH="$GITHUB_WORKSPACE/scripts" python3 -m fixtures.release_tool download "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$MESH_RELEASE_TOOL_SOURCE" source linux-amd64 "$RUNNER_TEMP/release-source-tools" "$ARTIFACT"
+        run: PYTHONPATH=scripts python3 -m fixtures.release_tool download "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$MESH_RELEASE_TOOL_SOURCE" source linux-amd64 "$RUNNER_TEMP/release-source-tools" "$ARTIFACT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.publish.outputs.publication-plan-artifact || '0' }}
@@ -632,13 +732,12 @@ jobs:
         with:
           artifact-ids: ${{ needs.publish.outputs.signed-draft-artifact || '0' }}
           path: ${{ runner.temp }}/release-signed-draft
-      - name: Recover the verified draft Cask
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.reserve.outputs.version }}
+      - name: Build the candidate's signed update asset verifier
+        working-directory: bridge
         run: |
-          mkdir -p "$RUNNER_TEMP/final-cask"
-          gh release download "$VERSION" --pattern mesh.rb --dir "$RUNNER_TEMP/final-cask"
+          test "$(git rev-parse HEAD)" = "$MESH_BRIDGE_SOURCE"
+          test -z "$(git status --porcelain)"
+          go build -trimpath -o "$RUNNER_TEMP/mesh-update-assets" ./cmd/mesh-update-assets
       - id: platform-evidence
         name: Acquire exact same-run three-platform publication evidence
         env:
@@ -652,7 +751,24 @@ jobs:
             "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
             "$EVIDENCE_HANDOFF" "$RUNNER_TEMP/installed-completion")
           printf 'attempts=%s\n' "$attempts" >> "$GITHUB_OUTPUT"
-      - name: Upload and publish after ancestry recheck
+      - name: Verify the five owner-signed assets by immutable release asset ID
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.reserve.outputs.version }}
+          SOURCE: ${{ needs.reserve.outputs.source }}
+          MESH_PUBLICATION_DRAFT: ${{ runner.temp }}/release-signed-draft
+          MESH_UPDATE_PUBLIC_KEY: ${{ vars.MESH_UPDATE_PUBLIC_KEY }}
+        run: |
+          python3 scripts/prepare-draft-intake.py seal-bridge "$MESH_PUBLICATION_DRAFT" "$VERSION" "$SOURCE" \
+            --run "$GITHUB_RUN_ID" --verifier "$RUNNER_TEMP/mesh-update-assets" --destination "$RUNNER_TEMP/bridge-side-assets.json"
+      - name: Retain the verified asset IDs and digests
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge-verified-assets-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bridge-side-assets.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish after rechecking ancestry, proof and exact inventories
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.reserve.outputs.version }}
@@ -663,8 +779,9 @@ jobs:
           MESH_PUBLICATION_PLAN: ${{ runner.temp }}/publication-plan/plan.json
           MESH_PUBLICATION_PLAN_SHA256: ${{ needs.publish.outputs.publication-plan-sha256 }}
           MESH_PUBLICATION_ATTEMPTS: ${{ steps.platform-evidence.outputs.attempts }}
-        run: |
-          scripts/finalize-release.sh "$VERSION" "$SOURCE" "$PREVIOUS_TAG" "$RUNNER_TEMP/final-cask/mesh.rb"
+          MESH_BRIDGE_SIDE_ASSETS: ${{ runner.temp }}/bridge-side-assets.json
+          MESH_PUBLICATION_HARNESS: ${{ needs.reserve.outputs.legacy-tool }}
+        run: scripts/finalize-release.sh "$VERSION" "$SOURCE" "$PREVIOUS_TAG" "$MESH_PUBLICATION_DRAFT/mesh.rb"
       - name: Remove finalization snapshot and tools
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/release-source-tools" "$RUNNER_TEMP/mesh-release-trust" "$RUNNER_TEMP/release-signed-draft" "$RUNNER_TEMP/publication-plan" "$RUNNER_TEMP/installed-completion" "$RUNNER_TEMP/final-cask"
+        run: rm -rf -- "$RUNNER_TEMP/release-source-tools" "$RUNNER_TEMP/mesh-release-trust" "$RUNNER_TEMP/release-signed-draft" "$RUNNER_TEMP/publication-plan" "$RUNNER_TEMP/installed-completion" "$RUNNER_TEMP/mesh-update-assets" "$RUNNER_TEMP/bridge-side-assets.json"

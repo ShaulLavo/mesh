@@ -37,7 +37,7 @@ from process_tree import Kernel, Unsupported  # noqa: E402
 # The MCP gateway proof runs two hosting daemons and waits out listen setup
 # bounds under deliberate stream saturation.
 SLOW_TESTS = frozenset({"packaging_contract.sh", "name_observation.sh", "temporary_app_size.sh", "copy_files.sh",
-                        "release_transition_checkpoint.sh", "ssh_pool.sh", "pipe_execution.sh", "mcp_gateway.sh"})
+                        "ssh_pool.sh", "pipe_execution.sh", "mcp_gateway.sh"})
 GO_PATHS = ("GOROOT", "GOCACHE", "GOMODCACHE")
 # Module downloads need the caller's network policy; loopback fixtures do not.
 GO_POLICY = ("GOPROXY", "GONOSUMDB", "GONOPROXY", "GOPRIVATE", "GOFLAGS", "GOINSECURE", "GOSUMDB")

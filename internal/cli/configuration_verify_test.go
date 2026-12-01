@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/shaul/mesh/internal/testenv"
-	"github.com/shaul/mesh/internal/update"
 	"io"
 	"os"
 	"os/exec"
@@ -399,8 +398,8 @@ func TestCatalogPolicyIncompleteReplacementCannotReviveOnEqualPolicy(t *testing.
 
 func crashDomainPublication(t *testing.T) {
 	t.Helper()
-	err := withDomainConfiguration(t.Context(), func(file update.DomainFile) error {
-		desired := update.DomainValue{Present: true, Policy: domainpolicy.Policy{Primary: "new.test", Aliases: []string{"mesh.test", "old.test"}, LegacyCertificateDomain: "mesh.test"}}
+	err := withDomainConfiguration(t.Context(), func(file *domainConfigFile) error {
+		desired := localDomainValue{Present: true, Policy: domainpolicy.Policy{Primary: "new.test", Aliases: []string{"mesh.test", "old.test"}, LegacyCertificateDomain: "mesh.test"}}
 		if _, err := file.Prepare(desired.Digest()); err != nil {
 			return fmt.Errorf("publish domain crash fixture: %w", err)
 		}

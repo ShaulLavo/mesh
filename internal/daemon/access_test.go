@@ -24,7 +24,6 @@ import (
 	meshserve "github.com/shaul/mesh/internal/serve"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -164,7 +163,7 @@ func newScopedFixture(ctx context.Context, t *testing.T, loose bool) *scopedFixt
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.server.apps, f.server.fleet, f.server.context, f.server.updates = &f.owners, &f.owners, &f.owners, &f.owners
+	f.server.apps, f.server.fleet, f.server.context, f.server.fleetProfile = &f.owners, &f.owners, &f.owners, &f.owners
 	f.auth, err = controlAuthentication(f.state)
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +246,7 @@ func TestScopedRealTLSProjectsOnlyAllowedMetadata(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.state, "s")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("metadata initialized session payload: %v", err)
 	}
-	for _, admission := range []transport.Admission{transport.FullAdmission, transport.SignedUpdateAdmission} {
+	for _, admission := range []transport.Admission{transport.FullAdmission, transport.ProfileAdmission} {
 		if conn, err := f.dial(t, admission); err == nil {
 			_ = conn.Close()
 			t.Fatal("ordinary/updater client accepted a scoped key")
@@ -256,7 +255,7 @@ func TestScopedRealTLSProjectsOnlyAllowedMetadata(t *testing.T) {
 }
 
 var deniedScopedTypes = []string{
-	"update.evidence", "update.evidence.result",
+	"update.check", "update.scheduled", "fleet.profile.put", "fleet.profile.result", "fleet.profile.sync",
 	"execution.create", "execution.request", "execution.receipt", "execution.wait", "execution.logs", "execution.signal", "execution.kill", "execution.remove", "execution.input", "execution.inspect", "execution.resize", "execution.screen", "execution.list", "execution.listed", "execution.run", "execution.run.result",
 	"context.open", "context.get", "context.update", "context.list", "context.close", "context.receipt", "context.result",
 	"host.metrics.result", "session.created", "session.listed", "host.info.result", "host.renamed", "session.recovered", "session.recovery-record", "copy.result", "app.result", "host.context.result", "service.previewed", "service.upserted", "service.listed", "service.deleted", "service.labeled", "certificate.installed", "wake.remembered", "wake.probed", "wake.sent", "wake.configured",
@@ -264,10 +263,9 @@ var deniedScopedTypes = []string{
 	"fs.read", "fs.read.result", "fs.list", "fs.list.result", "fs.search", "fs.search.result", "fs.write", "fs.write.result", "fs.patch", "fs.patch.result",
 }
 var deniedScopedActions = map[string][]string{
-	"copy.request":   {"upload.begin", "upload.chunk", "upload.commit", "download.begin", "download.chunk", "close", "release"},
-	"app.request":    {"upload.begin", "upload.chunk", "create", "update", "download", "list", "renew", "browser.inspect", "browser.list", "browser.approve", "browser.revoke", "inspect", "delete"},
-	"app.registry":   {"allocate", "list", "sync", "inspect", "activate", "suspend", "renew", "delete", "cleanup", "browser.inspect", "browser.list", "browser.approve", "browser.revoke"},
-	"update.control": {"challenge", "info", "runs", "status", "plan", "retry", "cancel", "stage", "grant", "install-status", "install-cancel", "install-retry", "fleet-profile.put", "configuration.preview", "configuration.approve", "configuration.status", "configuration.retry", "configuration.cancel", "configuration.snapshot", "configuration.put", "configuration.observe", "host-policy.show", "host-policy.set", "host-policy.forget", "host-target.plan", "host-target.submit", "host-target.status", "host-target.cancel", "unknown"},
+	"copy.request": {"upload.begin", "upload.chunk", "upload.commit", "download.begin", "download.chunk", "close", "release"},
+	"app.request":  {"upload.begin", "upload.chunk", "create", "update", "download", "list", "renew", "browser.inspect", "browser.list", "browser.approve", "browser.revoke", "inspect", "delete"},
+	"app.registry": {"allocate", "list", "sync", "inspect", "activate", "suspend", "renew", "delete", "cleanup", "browser.inspect", "browser.list", "browser.approve", "browser.revoke"},
 }
 
 func TestScopedFramedDenialMatrixStopsBeforeAllOwners(t *testing.T) {
@@ -304,9 +302,6 @@ func scopedActionFrame(t *testing.T, parent, action string) protocol.Frame {
 	field := "app"
 	if parent == "copy.request" {
 		field = "copy"
-	}
-	if parent == "update.control" {
-		field = "update"
 	}
 	data, err := json.Marshal(map[string]any{"type": parent, "requestId": "denied", field: map[string]any{"action": action, "actor": "forged", "principal": "local-account", "signature": "untrusted", "path": disclosureSentinel}})
 	if err != nil {
@@ -465,68 +460,6 @@ func TestScopedCarrierCannotUseIndependentValidSignatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := update.Trust(t.Context(), f.state, actor.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	var effects atomic.Int32
-	authority := &update.Authority{StateDir: f.state, ID: f.target, Key: f.auth.Key, Handle: func(context.Context, update.VerifiedActor, string, json.RawMessage) (any, error) {
-		effects.Add(1)
-		return map[string]bool{"accepted": true}, nil
-	}}
-	f.server.updates = authority
-	challenge := update.Message{Action: "challenge", Actor: actor.ID, Target: f.target}
-	challenge.Sign(key)
-	challengeData, err := json.Marshal(challenge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, _, err := authority.HandleControl(t.Context(), protocol.Control{Type: update.ControlType, RequestID: "challenge", Update: challengeData})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var offer update.Message
-	if err := json.Unmarshal(response.Update, &offer); err != nil {
-		t.Fatal(err)
-	}
-	if err := offer.Verify(f.target); err != nil {
-		t.Fatal(err)
-	}
-	var nonce string
-	if err := json.Unmarshal(offer.Data, &nonce); err != nil {
-		t.Fatal(err)
-	}
-	message := update.Message{Action: "info", Actor: actor.ID, Target: f.target, Nonce: nonce}
-	message.Sign(key)
-	if err := message.Verify(actor.ID); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(message)
-	if err != nil {
-		t.Fatal(err)
-	}
-	control := protocol.Control{Type: update.ControlType, RequestID: "signed", Update: data}
-	raw, err := control.Encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertScopedDenied(t, f, protocol.Frame{Kind: protocol.KindControl, Payload: raw})
-	if effects.Load() != 0 {
-		t.Fatal("scoped carrier reached independently authorized update owner")
-	}
-	reply, _, err := authority.HandleControl(t.Context(), control)
-	if err != nil {
-		t.Fatal("denied carrier consumed valid nonce", err)
-	}
-	var accepted update.Message
-	if err := json.Unmarshal(reply.Update, &accepted); err != nil {
-		t.Fatal(err)
-	}
-	if accepted.Problem != "" {
-		t.Fatal("valid signed action rejected", accepted.Problem)
-	}
-	if effects.Load() != 1 {
-		t.Fatal("existing independent signed actor path changed")
-	}
 	edge := &testAppEdge{}
 	f.server.apps = &appController{registry: edge}
 	signed, err := apps.Sign("mesh-app/request/v1", f.target, 1, apps.Request{Action: "list"}, key, time.Now())
@@ -540,7 +473,7 @@ func TestScopedCarrierCannotUseIndependentValidSignatures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err = (protocol.Control{Type: protocol.TypeAppRegistry, RequestID: "signed-app", App: appData}).Encode()
+	raw, err := (protocol.Control{Type: protocol.TypeAppRegistry, RequestID: "signed-app", App: appData}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -93,7 +93,7 @@ func TestAdmissionSetsPreserveOrdinarySignedUpdaterAndScoped(t *testing.T) {
 		want  bool
 	}{
 		{FullAdmission, 1, true}, {FullAdmission, 2, false}, {FullAdmission, 3, false},
-		{SignedUpdateAdmission, 1, true}, {SignedUpdateAdmission, 2, true}, {SignedUpdateAdmission, 3, false},
+		{ProfileAdmission, 1, true}, {ProfileAdmission, 2, true}, {ProfileAdmission, 3, false},
 		{ScopedAdmission, 1, false}, {ScopedAdmission, 2, false}, {ScopedAdmission, 3, true},
 		{ScopedAdmission, 0, false}, {FullAdmission, 9, false},
 	} {

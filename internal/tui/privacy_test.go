@@ -177,17 +177,6 @@ func TestPrivacyInputOverridesEnvironment(t *testing.T) {
 	}
 }
 
-func TestPrivacyUpdateReminderFailure(t *testing.T) {
-	current := privacyPickerFixture()
-	current.updateNotice.value = cli.UpdateNotice{Version: "v0.1.52", Pending: "1 unfinished update operation"}
-	current.updateNotice.problem = "Could not save reminder: " + privatePath
-	frame := strings.Join(current.updateNoticeLines(), "\n")
-	assertPrivateFrame(t, frame)
-	if !strings.Contains(frame, "v0.1.52") || !strings.Contains(frame, "unfinished update") {
-		t.Fatalf("masked reminder lost public facts: %s", frame)
-	}
-}
-
 func TestPrivacyForegroundEscapesExecutableControls(t *testing.T) {
 	const executable = "/usr/bin/unsafe\x1b[2J\u202e"
 	for _, ended := range []bool{false, true} {

@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+const tools = "e18ba83d8432fff9aa5355cccca7ae624bc441ab";
+const source = "7".repeat(40);
+const version = "v0.1.459";
+const repository = "repos/ShaulLavo/mesh";
+const releaseURL = `${repository}/releases/101`;
+const release = {
+  id: 101,
+  draft: true,
+  tag_name: version,
+  target_commitish: source,
+  repository: "ShaulLavo/mesh",
+  intake_run: 42,
+  frozen_baselines: [],
+  url: `https://api.github.com/${releaseURL}`,
+  html_url: `https://github.com/ShaulLavo/mesh/releases/tag/${version}`,
+};
+const archives = ["mesh_darwin_arm64.tar.gz", "mesh_linux_amd64.tar.gz", "mesh_linux_arm64.tar.gz"];
+const sideAssets = ["mesh-update-v2.json", "mesh-update-v2.sig", "mesh-darwin-arm64", "mesh-linux-amd64", "mesh-linux-arm64"];
+
+function command(file: string, args: readonly string[], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) {
+  const result = spawnSync(file, args, { encoding: "buffer", timeout: 30_000, ...options });
+  assert.ifError(result.error);
+  return result;
+}
+
+function run(file: string, args: readonly string[], options?: Parameters<typeof command>[2]) {
+  const result = command(file, args, options);
+  assert.equal(result.status, 0, result.stderr.toString());
+  return result.stdout;
+}
+
+function rejects(message: RegExp, file: string, args: readonly string[], options?: Parameters<typeof command>[2]) {
+  const result = command(file, args, options);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr.toString(), message);
+}
+
+function sha(path: string) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function asset(directory: string, name: string, id: number) {
+  const path = join(directory, name);
+  return { id, name, state: "uploaded", digest: `sha256:${sha(path)}`, size: readFileSync(path).length };
+}
+
+function createArchives(directory: string, image: string, content: string) {
+  mkdirSync(directory);
+  for (const name of archives) {
+    writeFileSync(join(image, "mesh"), `${content} ${name}\n`);
+    run("tar", ["-czf", join(directory, name), "-C", image, "mesh"]);
+  }
+}
+
+function prepareSigned(verifier: string, directory: string, output: string, privateKey: KeyObject) {
+  run(verifier, ["prepare", version, directory, output]);
+  const signature = sign(null, readFileSync(join(output, "mesh-update-v2.json")), privateKey);
+  writeFileSync(join(output, "mesh-update-v2.sig"), signature);
+}
+
+function mockGh(root: string, args: readonly string[]) {
+  const [method, url] = args;
+  assert.equal(method, "api");
+  if (url === releaseURL) {
+    process.stdout.write(JSON.stringify(release));
+    return;
+  }
+  if (url === `${releaseURL}/assets?per_page=100&page=1`) {
+    process.stdout.write(readFileSync(join(root, "live.json")));
+    return;
+  }
+  const id = /^repos\/ShaulLavo\/mesh\/releases\/assets\/(\d+)$/.exec(url)?.[1];
+  assert.ok(id);
+  assert.deepEqual(args.slice(2), ["-H", "Accept: application/octet-stream"]);
+  process.stdout.write(readFileSync(join(root, id)));
+}
+
+function shellQuote(value: string) {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+function mockEnvironment(root: string, publicKey: string, receipt: string): NodeJS.ProcessEnv {
+  const bin = join(root, "bin");
+  mkdirSync(bin);
+  const launch = [process.execPath, import.meta.filename, "--mock-gh", root].map(shellQuote).join(" ");
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\nexec ${launch} "$@"\n`, { mode: 0o700 });
+  return {
+    PATH: `${bin}:${process.env.PATH}`,
+    PYTHONPATH: "scripts",
+    PYTHONDONTWRITEBYTECODE: "1",
+    MESH_BRIDGE_SOURCE: source,
+    MESH_LEGACY_TOOL_SHA: tools,
+    GITHUB_RUN_ID: "42",
+    MESH_UPDATE_PUBLIC_KEY: publicKey,
+    MESH_BRIDGE_SIDE_ASSETS: receipt,
+  };
+}
+
+function checkIntake(root: string, legacy: string, verifier: string) {
+  const image = join(root, "image");
+  const draft = join(root, "draft");
+  const alternate = join(root, "alternate");
+  mkdirSync(image);
+  createArchives(draft, image, "tested");
+  createArchives(alternate, image, "different");
+  writeFileSync(join(draft, "checksums.txt"), archives.map((name) => `${sha(join(draft, name))}  ${name}\n`).join(""));
+  const legacyNames = ["mesh-documents.tar.gz", "mesh-update.sig.json", "mesh-release.json", "mesh-update-root.json", "mesh.rb"];
+  for (const name of legacyNames) writeFileSync(join(draft, name), name);
+  const legacyAssets = archives.concat(["checksums.txt"], legacyNames).map((name, index) => asset(draft, name, index + 1));
+  writeFileSync(join(draft, "draft.json"), JSON.stringify({ ...release, assets: legacyAssets }));
+  const keypair = generateKeyPairSync("ed25519");
+  const publicKey = keypair.publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
+  const signed = join(root, "signed");
+  const wrong = join(root, "wrong");
+  prepareSigned(verifier, draft, signed, keypair.privateKey);
+  prepareSigned(verifier, alternate, wrong, keypair.privateKey);
+
+  function makeLive(directory: string) {
+    const pins = sideAssets.map((name, index) => asset(directory, name, index + 20));
+    for (const pin of pins) copyFileSync(join(directory, pin.name), join(root, String(pin.id)));
+    return legacyAssets.concat(pins);
+  }
+
+  const receipt = join(root, "receipt.json");
+  const options = { cwd: legacy, env: mockEnvironment(root, publicKey, receipt) };
+  const seal = ["scripts/prepare-draft-intake.py", "seal-bridge", draft, version, source,
+    "--run", "42", "--verifier", verifier, "--destination", receipt];
+  const compare = ["-c", "from fixtures.draft_intake import compare_live; from pathlib import Path; import sys; compare_live(Path(sys.argv[1]), sys.argv[2], sys.argv[3], 42)", draft, version, source];
+
+  const signedInventory = makeLive(signed);
+  const live = join(root, "live.json");
+  writeFileSync(live, JSON.stringify(signedInventory));
+  run("python3", seal, options);
+  run("python3", compare, options);
+  const observed: unknown = JSON.parse(readFileSync(receipt, "utf8"));
+  const pins = signedInventory.filter((item) => item.id >= 20).toSorted((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(observed, { release: 101, source, tag: version, run: 42, assets: pins });
+
+  const replacedID = signedInventory.map((item) => item.id === 22 ? { ...item, id: 99 } : item);
+  writeFileSync(live, JSON.stringify(replacedID));
+  rejects(/assets changed after verification/, "python3", compare, options);
+
+  const extra = signedInventory.concat([{ ...signedInventory[0], id: 99, name: "unexpected.bin" }]);
+  writeFileSync(live, JSON.stringify(extra));
+  rejects(/add only the five signed update assets/, "python3", compare, options);
+
+  rmSync(receipt);
+  writeFileSync(live, JSON.stringify(makeLive(wrong)));
+  rejects(/differs from its tested archive/, "python3", seal, options);
+  writeFileSync(live, JSON.stringify(makeLive(signed)));
+  writeFileSync(join(root, "21"), Buffer.alloc(64));
+  rejects(/differs from its immutable ID/, "python3", seal, options);
+
+  const badSignature = join(signed, sideAssets[1]);
+  writeFileSync(badSignature, Buffer.alloc(64));
+  writeFileSync(live, JSON.stringify(makeLive(signed)));
+  rejects(/invalid Mesh update signature/, "python3", seal, options);
+}
+
+function checkEvidence(root: string, legacy: string) {
+  const probe = join(root, "probe");
+  const report = join(root, "native.json");
+  writeFileSync(probe, `#!/bin/sh
+test "$*" = "version --json" || exit 88
+digest=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$0")
+printf '{"version":"${version}","commit":"${source}","digest":"%s","modified":false,"platform":{"os":"linux","arch":"amd64"}}\\n' "$digest"
+`, { mode: 0o700 });
+  const options = { cwd: legacy, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", MESH_BRIDGE_SOURCE: source, MESH_LEGACY_TOOL_SHA: tools, GITHUB_RUN_ID: "42" } };
+  const command = ["scripts/probe-update-reader.py", probe, version, "linux/amd64", report];
+  run("python3", command, options);
+  const result: unknown = JSON.parse(readFileSync(report, "utf8"));
+  assert.deepEqual(result, { schema: 1, epoch: 1, terminalLegacyHop: true,
+    build: { version, commit: source, digest: sha(probe), modified: false, platform: { os: "linux", arch: "amd64" } } });
+  rejects(/reserved bridge source/, "python3", command, { ...options, env: { ...options.env, MESH_BRIDGE_SOURCE: tools } });
+
+  run("python3", ["-c", `
+import os
+import sys
+sys.path.insert(0, "scripts")
+from fixtures.installed_publication import bridge_gates_clear
+from fixtures.release_tool import validate_source_run
+from fixtures.release_worker_completion import validate_bridge_settlement
+from pathlib import Path
+source, tool, root = os.environ["MESH_BRIDGE_SOURCE"], os.environ["MESH_LEGACY_TOOL_SHA"], Path(sys.argv[1])
+run = {"head_sha": source, "head_branch": "main", "event": "workflow_dispatch", "path": ".github/workflows/release.yml"}
+validate_source_run(run, tool, 42, 24)
+validate_source_run(run | {"path": ".github/workflows/release.yml@main"}, tool, 42, 24)
+for wrong in (run | {"head_sha": tool}, run | {"path": ".github/workflows/release.yml@other"}, run | {"path": ".github/workflows/ci.yml"}):
+    try:
+        validate_source_run(wrong, tool, 42, 24)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("wrong workflow accepted")
+gates = root / "update" / "helper"
+gates.mkdir(parents=True)
+for gate in (gates.parent / "activation.gate", gates / "activation-pending"):
+    gate.symlink_to(root / "missing")
+    assert not bridge_gates_clear(root)
+    gate.unlink()
+assert bridge_gates_clear(root)
+helper = {"sha256": "old", "pid": 100}
+build = {"digest": "bridge", "stateVersion": 17, "workerProtocol": 1}
+evidence = {"helper": helper, "build": build, "journal": {"verified": {"build": build}},
+            "legacyBridge": {"activationGateCleared": True, "helperActivationCleared": True, "helperRetired": True}}
+validate_bridge_settlement(evidence, helper, {"digest": "old"})
+try:
+    validate_bridge_settlement(evidence | {"helper": helper | {"pid": 101}}, helper, {"digest": "old"})
+except ValueError:
+    pass
+else:
+    raise AssertionError("replaced helper accepted")
+`, root], options);
+}
+
+function check(verifier: string) {
+  const root = mkdtempSync(join(tmpdir(), "mesh-bridge-"));
+  try {
+    const archive = join(root, "pinned.tar");
+    const legacy = join(root, "legacy");
+    mkdirSync(legacy);
+    run("git", ["archive", "--output", archive, tools]);
+    run("tar", ["-xf", archive, "-C", legacy]);
+    run("git", ["apply", join(import.meta.dirname, "legacy-tools.patch")], { cwd: legacy });
+    checkIntake(root, legacy, verifier);
+    checkEvidence(root, legacy);
+    process.stdout.write("Bridge draft intake and native evidence mocks passed\n");
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+}
+
+if (process.argv[2] === "--mock-gh") {
+  mockGh(process.argv[3], process.argv.slice(4));
+} else {
+  assert.equal(process.argv.length, 3, "usage: node check.mts PATH-TO-MESH-UPDATE-ASSETS");
+  check(resolve(process.argv[2]));
+}

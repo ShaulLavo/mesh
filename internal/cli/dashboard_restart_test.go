@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/updateinstall"
 )
 
 func TestDashboardRestartAfterHealthyLocalBuildAndTerminalCleanup(t *testing.T) {
@@ -90,7 +88,7 @@ func TestDashboardFailedExecContinuesOnceWithNotice(t *testing.T) {
 	}
 }
 
-func TestDashboardRestartWaitsForInstalledHealthCommit(t *testing.T) {
+func TestDashboardRestartWaitsForManagedImage(t *testing.T) {
 	checks, attempts := 0, 0
 	restart := dashboardRestart{current: release.Build{Digest: "old"},
 		installed: func(release.Build) (string, error) {
@@ -106,7 +104,7 @@ func TestDashboardRestartWaitsForInstalledHealthCommit(t *testing.T) {
 		view := DashboardHostView{Host: DashboardHost{Local: true}, Build: release.Build{Digest: "new"}, Connection: StateReachable, LastReply: time.Now()}
 		publish(view)
 		if ctx.Err() != nil {
-			t.Fatal("restarted before health committed")
+			t.Fatal("restarted before a managed image was available")
 		}
 		publish(view)
 		<-ctx.Done()
@@ -119,57 +117,36 @@ func TestDashboardRestartWaitsForInstalledHealthCommit(t *testing.T) {
 	}
 }
 
-func TestDashboardInstalledTargetRequiresCommittedMatchingImage(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "mesh")
-	contents := []byte("new mesh executable")
-	sum := sha256.Sum256(contents)
-	build := release.Build{Digest: hex.EncodeToString(sum[:])}
-	if err := os.WriteFile(path, contents, 0600); err != nil {
-		t.Fatal(err)
+func TestDashboardInstalledTargetRequiresMatchingImage(t *testing.T) {
+	path, build := dashboardManagedFixture(t)
+	if target, err := dashboardInstalledTarget(t.Context(), build, path); target != path || err != nil {
+		t.Fatalf("managed target: %q %v", target, err)
 	}
-	if err := os.Mkdir(filepath.Join(root, "update"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	status := updateinstall.Status{Schema: 1, Phase: updateinstall.Validating, Settings: updateinstall.Settings{Executable: path}, Verified: &updateinstall.Health{HostID: "local", Build: build}, Candidate: filepath.Join(root, "staging"), Previous: filepath.Join(root, "previous")}
-	save := func() {
-		t.Helper()
-		data, err := json.Marshal(status)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, "update", "installation.json"), data, 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	save()
-	if target, err := dashboardInstalledTarget(root, "local", build, path); target != "" || err != nil {
-		t.Fatalf("validating daemon triggered restart: %q %v", target, err)
-	}
-	status.Phase = updateinstall.Committed
-	save()
-	if target, err := dashboardInstalledTarget(root, "local", build, path); target != path || err != nil {
-		t.Fatalf("committed target: %q %v", target, err)
-	}
-	if target, err := dashboardInstalledTarget(root, "local", build, ""); target != "" || err != nil {
+	if target, err := dashboardInstalledTarget(t.Context(), build, ""); target != "" || err != nil {
 		t.Fatalf("unknown executable triggered restart: %q %v", target, err)
 	}
-	if target, err := dashboardInstalledTarget(root, "remote", build, path); target != "" || err != nil {
-		t.Fatalf("remote host triggered restart: %q %v", target, err)
-	}
-	status.Settings.Executable = status.Candidate
-	save()
-	if _, err := dashboardInstalledTarget(root, "local", build, path); err == nil {
-		t.Fatal("staging path accepted")
-	}
-	status.Settings.Executable = path
-	save()
 	if err := os.WriteFile(path, []byte("different image"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateinstall.WithCommittedExecutable(t.Context(), root, "local", build, func(string) error { t.Fatal("different installed image handed off"); return nil }); err == nil {
+	if _, err := dashboardInstalledTarget(t.Context(), build, path); err == nil {
 		t.Fatal("different installed image accepted")
 	}
+}
+
+func dashboardManagedFixture(t *testing.T) (string, release.Build) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	path := filepath.Join(root, ".local", "bin", "mesh")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	contents := []byte("healthy daemon image")
+	sum := sha256.Sum256(contents)
+	if err := os.WriteFile(path, contents, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path, release.Build{Digest: hex.EncodeToString(sum[:])}
 }
 
 func TestDashboardWatchPublishesVerifiedBuildWithSnapshot(t *testing.T) {
@@ -246,29 +223,16 @@ func TestDashboardParentCancellationSkipsExec(t *testing.T) {
 }
 
 func TestDashboardReplacementDuringTerminalCleanupSkipsExec(t *testing.T) {
-	root := t.TempDir()
-	path := filepath.Join(root, "mesh")
-	contents := []byte("healthy new mesh")
-	sum := sha256.Sum256(contents)
-	build := release.Build{Digest: hex.EncodeToString(sum[:])}
-	if err := os.WriteFile(path, contents, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(root, "update"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	data, err := json.Marshal(updateinstall.Status{Schema: 1, Phase: updateinstall.Committed, Settings: updateinstall.Settings{Executable: path}, Verified: &updateinstall.Health{HostID: "local", Build: build}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "update", "installation.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
+	path, build := dashboardManagedFixture(t)
 	runs := 0
 	restart := dashboardRestart{current: release.Build{Digest: "old"},
-		installed: func(build release.Build) (string, error) { return dashboardInstalledTarget(root, "local", build, path) },
-		exec: func(ctx context.Context, build release.Build, _ string, _, _ []string) error {
-			return updateinstall.WithCommittedExecutable(ctx, root, "local", build, func(string) error { t.Fatal("executed replacement before its healthy commit"); return nil })
+		installed: func(build release.Build) (string, error) { return dashboardInstalledTarget(t.Context(), build, path) },
+		exec: func(ctx context.Context, build release.Build, path string, _, _ []string) error {
+			if err := verifyDashboardImage(ctx, path, build); err != nil {
+				return err
+			}
+			t.Fatal("executed image that does not match the healthy daemon")
+			return nil
 		},
 	}
 	input := DashboardInput{Watch: func(ctx context.Context, publish func(DashboardHostView)) error {
@@ -278,14 +242,14 @@ func TestDashboardReplacementDuringTerminalCleanupSkipsExec(t *testing.T) {
 		}
 		return nil
 	}}
-	err = restart.run(t.Context(), input, func(ctx context.Context, input DashboardInput) error {
+	err := restart.run(t.Context(), input, func(ctx context.Context, input DashboardInput) error {
 		runs++
 		if runs == 2 && !strings.Contains(input.Notice, "differs from the healthy daemon") {
 			t.Fatalf("missing replacement notice: %q", input.Notice)
 		}
 		err := input.Watch(ctx, func(DashboardHostView) {})
 		if runs == 1 {
-			replacement := filepath.Join(root, "replacement")
+			replacement := filepath.Join(filepath.Dir(path), "replacement")
 			if err := os.WriteFile(replacement, []byte("unvalidated replacement"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -301,7 +265,7 @@ func TestDashboardReplacementDuringTerminalCleanupSkipsExec(t *testing.T) {
 }
 
 func TestDashboardKeepsUnmanagedExecutableAfterHealthyDaemonObservation(t *testing.T) {
-	root, installed, build := dashboardLockedInstallation(t)
+	installed, build := dashboardManagedFixture(t)
 	currentPath, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -312,7 +276,7 @@ func TestDashboardKeepsUnmanagedExecutableAfterHealthyDaemonObservation(t *testi
 	observations, executions := 0, 0
 	restart := dashboardRestart{current: release.Current(),
 		installed: func(build release.Build) (string, error) {
-			return dashboardInstalledTarget(root, "local", build, currentPath)
+			return dashboardInstalledTarget(t.Context(), build, currentPath)
 		},
 		exec: func(context.Context, release.Build, string, []string, []string) error {
 			executions++

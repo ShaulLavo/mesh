@@ -2,21 +2,15 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/updateinstall"
+	"github.com/shaul/mesh/internal/update/local"
 )
 
-const (
-	dashboardHandoffTimeout = 1500 * time.Millisecond
-	// Helper replacement can hold the lock through a ten-second journal probe.
-	dashboardSettlementTimeout = 15 * time.Second
-)
+const dashboardHandoffTimeout = 1500 * time.Millisecond
 
 type dashboardRestart struct {
 	current   release.Build
@@ -52,10 +46,7 @@ func (r dashboardRestart) run(ctx context.Context, input DashboardInput, dashboa
 	}
 	// The terminal runner restores modes and joins its readers before returning.
 	if target.err == nil {
-		target.err = r.handoff(ctx, target, dashboardHandoffTimeout)
-		if errors.Is(target.err, updateinstall.ErrHandoffTimeout) && ctx.Err() == nil {
-			target.err = r.handoff(ctx, target, dashboardSettlementTimeout)
-		}
+		target.err = r.handoff(ctx, target)
 	}
 	if ctx.Err() != nil {
 		return fmt.Errorf("dashboard restart canceled: %w", ctx.Err())
@@ -67,8 +58,8 @@ func (r dashboardRestart) run(ctx context.Context, input DashboardInput, dashboa
 	return dashboard(ctx, input)
 }
 
-func (r dashboardRestart) handoff(ctx context.Context, target *dashboardRestartTarget, timeout time.Duration) error {
-	handoff, cancel := context.WithTimeout(ctx, timeout)
+func (r dashboardRestart) handoff(ctx context.Context, target *dashboardRestartTarget) error {
+	handoff, cancel := context.WithTimeout(ctx, dashboardHandoffTimeout)
 	defer cancel()
 	return r.exec(handoff, target.build, target.path, r.argv, r.env)
 }
@@ -108,20 +99,23 @@ func dashboardChangedBuild(view DashboardHostView, current release.Build) bool {
 	return view.Host.Local && view.Connection == StateReachable && !view.LastReply.IsZero() && current.Digest != "" && view.Build.Digest != "" && view.Build.Digest != current.Digest
 }
 
-func dashboardInstalledTarget(stateDir, localID string, build release.Build, executingPath string) (string, error) {
-	status, err := updateinstall.Read(stateDir)
-	if errors.Is(err, os.ErrNotExist) {
+func dashboardInstalledTarget(ctx context.Context, build release.Build, executingPath string) (string, error) {
+	path, err := local.ManagedExecutable()
+	if err != nil {
+		return "", fmt.Errorf("find dashboard restart command: %w", err)
+	}
+	if executingPath == "" || path != filepath.Clean(executingPath) {
 		return "", nil
 	}
-	if err != nil {
-		return "", fmt.Errorf("read dashboard installation: %w", err)
-	}
-	path, err := updateinstall.CommittedExecutable(status, localID, build)
-	if err != nil {
-		return "", fmt.Errorf("dashboard installed target: %w", err)
-	}
-	if path == "" || executingPath == "" || filepath.Clean(path) != filepath.Clean(executingPath) {
-		return "", nil
+	if err := verifyDashboardImage(ctx, path, build); err != nil {
+		return "", err
 	}
 	return path, nil
+}
+
+func verifyDashboardImage(ctx context.Context, path string, build release.Build) error {
+	if err := release.VerifyExecutable(ctx, path, build.Digest); err != nil {
+		return fmt.Errorf("installed Mesh differs from the healthy daemon: %w", err)
+	}
+	return nil
 }

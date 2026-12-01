@@ -16,7 +16,6 @@ import (
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/updateinstall"
 	"github.com/spf13/cobra"
 )
 
@@ -113,27 +112,22 @@ func (a *application) runConfiguredDashboard(ctx context.Context, wall bool, ove
 	dial := dashboardControlDialer(localID, socket, a.dependencies.DialControl)
 	monitor := dashboardMonitor{records: records, localID: localID, watcher: NewStateWatcher(dial), cache: cache}
 	input := DashboardInput{Privacy: a.privacy, Wall: wall, Theme: theme, Watch: monitor.Run}
-	feed := newDashboardFeedWatcher(localID, socket)
-	input.UsageWatch, input.UsageAcknowledge = feed.Run, feed.acknowledge
-	caller := a.dependencies.UpdateCaller
-	if caller == nil {
-		caller = existingDashboardUpdateCaller(filepath.Dir(socket), localID)
-	}
-	input.UpdateWatch = newDashboardUpdateWatcher(filepath.Dir(socket), localID, caller).Run
+	input.UsageWatch = newDashboardFeedWatcher().Run
 	for _, record := range records {
 		input.Hosts = append(input.Hosts, dashboardHost(record, localID))
 	}
 	restart := dashboardRestart{current: release.Current(), argv: os.Args, env: os.Environ(),
 		exec: func(ctx context.Context, build release.Build, path string, argv, env []string) error {
-			return updateinstall.WithCommittedExecutable(ctx, filepath.Dir(socket), localID, build, func(installed string) error {
-				if installed != path {
-					return fmt.Errorf("installed mesh path changed before restart")
-				}
-				return syscall.Exec(installed, argv, env) //nolint:gosec // exec the verified installed image under the activation lock with unchanged argv and env
-			})
+			if err := verifyDashboardImage(ctx, path, build); err != nil {
+				return err
+			}
+			if err := syscall.Exec(path, argv, env); err != nil { //nolint:gosec // managed command matches the authenticated daemon build
+				return fmt.Errorf("restart dashboard: %w", err)
+			}
+			return nil
 		},
 		installed: func(build release.Build) (string, error) {
-			return dashboardInstalledTarget(filepath.Dir(socket), localID, build, currentExecutable)
+			return dashboardInstalledTarget(ctx, build, currentExecutable)
 		},
 	}
 	return restart.run(ctx, input, func(run context.Context, next DashboardInput) error {

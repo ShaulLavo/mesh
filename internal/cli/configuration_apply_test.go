@@ -7,19 +7,16 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-
-	"github.com/shaul/mesh/internal/domainpolicy"
-	"github.com/shaul/mesh/internal/update"
 )
 
 func TestConfigurationFeedMergePreservesExcludedBytes(t *testing.T) {
 	original := []byte("{\n \"version\" : 1, \"hosts\": [],\n \"dashboard\" : { \"theme\" : \"rose-pine\", \"usageFeedURL\" : \"http://localhost/old\" }\n}\n")
 	path := writeClientConfigFixture(t, original)
-	err := withFeedConfiguration(t.Context(), func(file update.FeedFile) error {
-		if file.Value() != (update.FeedValue{Present: true, URL: "http://localhost/old"}) {
+	err := withFeedConfiguration(t.Context(), func(file *feedConfigFile) error {
+		if file.Value() != (dashboardFeedValue{Present: true, URL: "http://localhost/old"}) {
 			t.Fatal(file.Value())
 		}
-		if err := file.Save(update.FeedValue{Present: true, URL: ""}); err != nil {
+		if err := file.Save(dashboardFeedValue{Present: true, URL: ""}); err != nil {
 			return fmt.Errorf("save fixture feed: %w", err)
 		}
 		if err := file.Settle(); err != nil {
@@ -49,7 +46,7 @@ func TestConfigurationFeedRejectsMalformedDocumentsWithoutWriting(t *testing.T) 
 func testInvalidConfigurationDocument(t *testing.T, document string) {
 	t.Helper()
 	path := writeClientConfigFixture(t, []byte(document))
-	err := withFeedConfiguration(t.Context(), func(file update.FeedFile) error { return file.Save(update.FeedValue{Present: true}) })
+	err := withFeedConfiguration(t.Context(), func(file *feedConfigFile) error { return file.Save(dashboardFeedValue{Present: true}) })
 	if err == nil {
 		t.Fatal("invalid supported document was accepted")
 	}
@@ -58,23 +55,11 @@ func testInvalidConfigurationDocument(t *testing.T, document string) {
 		t.Fatal("invalid document was changed")
 	}
 }
-func TestDeliveredFeedUsesPrivateHTTPSContract(t *testing.T) {
-	for _, url := range []string{"", "https://feed." + domainpolicy.Primary() + "/quota.json"} {
-		if err := update.ValidateDeliveredFeed(url); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, url := range []string{"http://feed." + domainpolicy.Primary() + "/quota", "https://example.com/", "https://feed." + domainpolicy.Primary() + "/?token=no", "https://user:secret@feed." + domainpolicy.Primary() + "/"} {
-		if err := update.ValidateDeliveredFeed(url); err == nil {
-			t.Fatal("accepted", url)
-		}
-	}
-}
 func TestConfigurationCancelledWriterDoesNotPublish(t *testing.T) {
 	path := writeClientConfigFixture(t, []byte(`{"version":1,"hosts":[]}`))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := withFeedConfiguration(ctx, func(file update.FeedFile) error { return file.Save(update.FeedValue{Present: true}) })
+	err := withFeedConfiguration(ctx, func(file *feedConfigFile) error { return file.Save(dashboardFeedValue{Present: true}) })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
@@ -90,7 +75,7 @@ func TestConfigurationExplicitDisableSurvivesSupportedHostEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	value, err := readDashboardFeed()
-	if err != nil || value != (update.FeedValue{Present: true}) {
+	if err != nil || value != (dashboardFeedValue{Present: true}) {
 		t.Fatalf("unrelated host edit changed selected disable projection: %+v %v", value, err)
 	}
 }

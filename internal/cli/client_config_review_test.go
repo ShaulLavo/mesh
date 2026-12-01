@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/shaul/mesh/internal/identity"
-	"github.com/shaul/mesh/internal/updateinstall"
+	"github.com/shaul/mesh/internal/updategate"
 )
 
 func TestClientRetirementRejectsCaseFoldAmbiguity(t *testing.T) {
@@ -128,31 +128,26 @@ func TestClientRetirementCurrentBookIgnoresUnrelatedUpdateError(t *testing.T) {
 	}
 }
 
-func TestClientRetirementWaitsForUpdateCommit(t *testing.T) {
-	for _, phase := range []updateinstall.Phase{updateinstall.Accepted, updateinstall.Staged, updateinstall.Granted, updateinstall.Activating, updateinstall.Validating, updateinstall.RollingBack, updateinstall.RolledBack, updateinstall.RollbackFailed, updateinstall.Cancelled, updateinstall.Failed, updateinstall.Committed} {
-		t.Run(string(phase), func(t *testing.T) {
-			before := obsoleteConfigFixture()
-			path := writeClientConfigFixture(t, before)
-			state := t.TempDir()
-			t.Setenv("MESH_STATE_DIR", state)
-			writeClientActivationJournal(t, state, updateinstall.Status{Schema: 1, Phase: phase, Settings: updateinstall.Settings{StateDir: state, ClientOnly: true}})
-			if _, _, err := executeCommand(t, Dependencies{}, "shell-init", "bash"); err != nil {
-				t.Fatal(err)
-			}
-			after, err := readClientConfigTestFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if phase == updateinstall.Committed {
-				if bytes.Contains(after, []byte(`"alias"`)) {
-					t.Fatal("committed activation retained obsolete state")
-				}
-				return
-			}
-			if !bytes.Equal(before, after) {
-				t.Fatal("configuration changed before committed cutover")
-			}
-		})
+func TestClientRetirementWaitsForBridgeSettlement(t *testing.T) {
+	before := obsoleteConfigFixture()
+	path := writeClientConfigFixture(t, before)
+	state := t.TempDir()
+	t.Setenv("MESH_STATE_DIR", state)
+	writeBridgeGate(t, state)
+	if _, _, err := executeCommand(t, Dependencies{}, "shell-init", "bash"); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := readClientConfigTestFile(path); err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("configuration changed during bridge validation: %v", err)
+	}
+	if err := os.Remove(updategate.Path(state)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := executeCommand(t, Dependencies{}, "shell-init", "bash"); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := readClientConfigTestFile(path); err != nil || bytes.Contains(after, []byte(`"alias"`)) {
+		t.Fatalf("settled bridge retained obsolete configuration: %v", err)
 	}
 }
 
@@ -160,11 +155,7 @@ func TestClientMetadataNeverRetiresDuringValidation(t *testing.T) {
 	path := writeClientConfigFixture(t, obsoleteConfigFixture())
 	state := t.TempDir()
 	t.Setenv("MESH_STATE_DIR", state)
-	executable, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeClientActivationJournal(t, state, updateinstall.Status{Schema: 1, Phase: updateinstall.Validating, Settings: updateinstall.Settings{StateDir: state, Executable: executable, ClientOnly: true}})
+	writeBridgeGate(t, state)
 	if _, _, err := executeCommand(t, Dependencies{}, "version", "--json"); err != nil {
 		t.Fatal(err)
 	}

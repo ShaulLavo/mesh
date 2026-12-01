@@ -17,7 +17,6 @@ import (
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/update"
 )
 
 const (
@@ -190,8 +189,8 @@ func (r agentHostReader) local(ctx context.Context, host HostRecord) agentHostRe
 		result.errors = append(result.errors, r.diagnostic(errors.New("This machine has no Mesh identity yet. Set up Mesh here first with mesh install."), "", agentapi.HostUninitialized))
 		return result
 	}
-	authority := &update.Authority{StateDir: r.state, ID: host.ID}
-	reply := hostprofile.ReadContext(r.config, r.state, host.ID, authority.IsAdministrator, r.full)
+	trusted := func(id string) bool { return identity.ProfileAdministrator(r.state, host.ID, id) }
+	reply := hostprofile.ReadContext(r.config, r.state, host.ID, trusted, r.full)
 	result.host.Declared = contextDeclared(reply, agentapi.FreshnessLive, r.now().UTC())
 	result.errors = r.contextProblems(reply, host.ID)
 	if r.cached {

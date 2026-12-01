@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,6 @@ import (
 	"github.com/shaul/mesh/internal/hostprofile"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 )
 
 const fleetAttemptTimeout = 15 * time.Second
@@ -31,7 +31,7 @@ type fleetProfileController struct {
 	membershipPath string
 	id             string
 	trusted        func(string) bool
-	call           func(context.Context, update.Host, string, any, any) error
+	call           func(context.Context, hostprofile.FleetMember, hostprofile.PutRequest, *hostprofile.PutResult) error
 	now            func() time.Time
 	after          func(time.Duration) <-chan time.Time
 	jitter         func(time.Duration) time.Duration
@@ -40,22 +40,22 @@ type fleetProfileController struct {
 	report         func(error)
 }
 
-func newFleetProfileController(stateDir, membershipPath, id string, client update.Client, trusted func(string) bool, report func(error)) *fleetProfileController {
-	return &fleetProfileController{store: hostprofile.OpenFleetStore(stateDir), membershipPath: membershipPath, id: id, trusted: trusted, call: client.Call, now: time.Now, after: time.After, jitter: fleetJitter, poke: make(chan struct{}, 1), retries: map[string]fleetRetry{}, report: report}
+func newFleetProfileController(stateDir, membershipPath, id string, key ed25519.PrivateKey, trusted func(string) bool, report func(error)) *fleetProfileController {
+	return &fleetProfileController{store: hostprofile.OpenFleetStore(stateDir), membershipPath: membershipPath, id: id, trusted: trusted, call: fleetProfileSender(key), now: time.Now, after: time.After, jitter: fleetJitter, poke: make(chan struct{}, 1), retries: map[string]fleetRetry{}, report: report}
 }
-func (c *fleetProfileController) scope() (hostprofile.FleetScope, []update.Host, error) {
+func (c *fleetProfileController) scope() (hostprofile.FleetScope, []hostprofile.FleetMember, error) {
 	scope := hostprofile.FleetScope{Members: []string{}, Trusted: c.trusted}
 	if c.membershipPath == "" {
 		return scope, nil, nil
 	}
-	fleet, err := update.ReadFleet(c.membershipPath)
+	fleet, err := hostprofile.ReadFleetMembership(c.membershipPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return scope, nil, nil
 	}
 	if err != nil {
 		return scope, nil, fmt.Errorf("read fleet profile membership: %w", err)
 	}
-	members := make([]update.Host, 0, len(fleet.Members))
+	members := make([]hostprofile.FleetMember, 0, len(fleet.Members))
 	for _, member := range fleet.Members {
 		if member.ID == c.id {
 			continue
@@ -94,6 +94,10 @@ func (c *fleetProfileController) signal() {
 	}
 }
 func (c *fleetProfileController) HandleControl(ctx context.Context, request protocol.Control) (protocol.Control, bool, error) {
+	if request.Type == protocol.TypeFleetProfilePut {
+		response, err := c.acceptProfile(ctx, request)
+		return response, true, err
+	}
 	if request.Type != protocol.TypeFleetProfileSync {
 		return protocol.Control{}, false, nil
 	}
@@ -161,12 +165,12 @@ func (c *fleetProfileController) cycle(ctx context.Context) error {
 	c.deliver(ctx, *snapshot.Value, result.Outbox, scope, hosts)
 	return nil
 }
-func (c *fleetProfileController) deliver(ctx context.Context, doc hostprofile.FleetDocument, out hostprofile.Outbox, scope hostprofile.FleetScope, hosts []update.Host) {
+func (c *fleetProfileController) deliver(ctx context.Context, doc hostprofile.FleetDocument, out hostprofile.Outbox, scope hostprofile.FleetScope, hosts []hostprofile.FleetMember) {
 	pending := map[string]bool{}
 	for _, member := range out.Members {
 		pending[member.HostID] = member.State == hostprofile.Pending
 	}
-	attempts := make(chan update.Host, len(hosts))
+	attempts := make(chan hostprofile.FleetMember, len(hosts))
 	for _, host := range hosts {
 		retry := c.retries[host.ID]
 		if !pending[host.ID] || (retry.digest == doc.Digest() && c.now().Before(retry.next)) {
@@ -183,7 +187,7 @@ func (c *fleetProfileController) deliver(ctx context.Context, doc hostprofile.Fl
 	joined.Wait()
 	c.pruneRetries(pending, doc.Digest())
 }
-func (c *fleetProfileController) deliverMembers(ctx context.Context, attempts <-chan update.Host, doc hostprofile.FleetDocument, scope hostprofile.FleetScope, mu *sync.Mutex) {
+func (c *fleetProfileController) deliverMembers(ctx context.Context, attempts <-chan hostprofile.FleetMember, doc hostprofile.FleetDocument, scope hostprofile.FleetScope, mu *sync.Mutex) {
 	for host := range attempts {
 		if ctx.Err() != nil {
 			return
@@ -191,11 +195,11 @@ func (c *fleetProfileController) deliverMembers(ctx context.Context, attempts <-
 		c.attempt(ctx, host, doc, scope, mu)
 	}
 }
-func (c *fleetProfileController) attempt(ctx context.Context, host update.Host, doc hostprofile.FleetDocument, scope hostprofile.FleetScope, mu *sync.Mutex) {
+func (c *fleetProfileController) attempt(ctx context.Context, host hostprofile.FleetMember, doc hostprofile.FleetDocument, scope hostprofile.FleetScope, mu *sync.Mutex) {
 	attempt, cancel := context.WithTimeout(ctx, fleetAttemptTimeout)
 	defer cancel()
 	var result hostprofile.PutResult
-	err := c.call(attempt, host, hostprofile.ActionFleetPut, hostprofile.PutRequest{Document: doc}, &result)
+	err := c.call(attempt, host, hostprofile.PutRequest{Document: doc}, &result)
 	if ctx.Err() != nil {
 		return
 	}
@@ -254,7 +258,7 @@ func fleetDeliveryOutcome(doc hostprofile.FleetDocument, result hostprofile.PutR
 }
 func fleetTransportFailure(err error) hostprofile.Outcome {
 	code := hostprofile.DeliveryUnreachable
-	var remote *update.RemoteError
+	var remote *fleetProfileRemoteError
 	var syntax *json.SyntaxError
 	var shape *json.UnmarshalTypeError
 	var invalid *hostprofile.ValidationError
