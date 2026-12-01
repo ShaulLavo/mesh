@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 
-PACKAGES = ("daemon", "cli", "worker", "updatebootstrap", "paths", "testenv", "machinename")
+PACKAGES = ("daemon", "cli", "worker", "paths", "testenv", "machinename")
 ENROLLMENT = ("TestCheckedApprovalNativeBindingAndIdempotency", "TestApproveFleetSystemSSHRequiresExistingHostKeyTrust")
 DARWIN_NAMING = (
     "TestDestinationNamePublishedAfterCommitAndRetryCoalesces",

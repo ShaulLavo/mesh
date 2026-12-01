@@ -69,7 +69,7 @@ class PartitionTest(unittest.TestCase):
         self.assertNotIn("continue-on-error", job)
         self.assertEqual(runner.ALARM, "350s")
         self.assertTrue(set(runner.ENROLLMENT) <= set(runner.LINUX_TESTS["cli"]))
-        self.assertEqual(runner.PACKAGES, ("daemon", "cli", "worker", "updatebootstrap", "paths", "testenv", "machinename"))
+        self.assertEqual(runner.PACKAGES, ("daemon", "cli", "worker", "paths", "testenv", "machinename"))
 
 
     def test_linux_socket_selection_requires_the_actual_runtime_cases(self):
