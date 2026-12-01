@@ -394,7 +394,10 @@ func TestMCPSDKChildLifecycleAndControls(t *testing.T) {
 	// 11. Stdin EOF with a backpressured (full, unread) stdout response exits cleanly.
 	assertBackpressuredStdoutEOFExits(t, meshBin, localEnv, localCtxA, workDir)
 
-	// 12. SIGTERM with an active mesh_run and both pipes open terminates both child and command.
+	// 12. Malformed frame while stdout is backpressured + stdin EOF exits non-zero promptly.
+	assertMalformedFrameWithBackpressuredStdoutExits(t, meshBin, localEnv, localCtxA, workDir)
+
+	// 13. SIGTERM with an active mesh_run and both pipes open terminates both child and command.
 	assertSIGTERMStopsActiveRun(t, meshBin, localEnv, localCtxA, workDir)
 }
 
@@ -531,6 +534,44 @@ func assertBackpressuredStdoutEOFExits(t *testing.T, meshBin string, env []strin
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatalf("mesh mcp hung after stdin EOF with unread 200 KiB stdout (stderr=%q)", stderr.String())
+	}
+	_ = stdout.Close()
+}
+
+func assertMalformedFrameWithBackpressuredStdoutExits(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {
+	t.Helper()
+	cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
+	scanner := bufio.NewScanner(stdout)
+	handshakeRawMCPChild(t, stdin, scanner)
+
+	marker := filepath.Join(workDir, "bp-malformed-ran")
+	runCmd := fmt.Sprintf("touch %s && head -c 204800 /dev/zero | tr '\\0' 'b'", marker)
+	line := fmt.Sprintf(
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"output_bytes":262144}}}`+"\n",
+		ctxHandle, runCmd,
+	)
+	if _, err := io.WriteString(stdin, line); err != nil {
+		t.Fatal(err)
+	}
+	waitForFileExists(t, marker)
+	time.Sleep(150 * time.Millisecond)
+
+	// Send a malformed frame while stdout is blocked and close stdin without draining stdout.
+	if _, err := io.WriteString(stdin, "{not-valid-json\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("expected non-zero exit after malformed frame with backpressured stdout (stderr=%q)", stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("mesh mcp hung after malformed frame + stdin EOF with unread 200 KiB stdout (stderr=%q)", stderr.String())
 	}
 	_ = stdout.Close()
 }
@@ -747,6 +788,7 @@ func openTestContext(t *testing.T, meshBin string, env []string, hostID, idName,
 		"--request-key", key,
 		"--cwd", cwd,
 		"--shell", "sh",
+		"--timeout", "30s",
 		"--json",
 	)
 	return mustMap(t, out["data"])["handle"].(string)

@@ -2211,7 +2211,7 @@ def strip_control_options(argv):
 
 
 def run_paired_samples(
-    mcp_client, ctx_handle, true_path, cwd, ssh_master, expected_tcp_inodes, args, helpers, run_id, host_name
+    mcp_client, ctx_handle, true_path, cwd, ssh_master, expected_tcp_inodes, args, helpers
 ):
     ssh_cmd = build_ssh_exec_command(cwd, true_path)
     warmups = collect_phase(
@@ -2306,7 +2306,7 @@ def benchmark_local(pc_binary, client_env, client_config, client_id, pc_scratch,
         ctx_handle = open_mcp_context(mcp_client, ready["host_id"], ready["cwd"], run_id, "local")
         warmups, measured = run_paired_samples(
             mcp_client, ctx_handle, ready["true_path"], ready["cwd"],
-            ssh_master, expected_tcp_inodes, args, helpers, run_id, "local",
+            ssh_master, expected_tcp_inodes, args, helpers,
         )
         if ssh_master is not None:
             finalize_mux_proof(ssh_master, mux_proof)
@@ -2568,7 +2568,7 @@ def execute_remote_measurements(
         ctx_handle = open_mcp_context(mcp_client, ready["host_id"], ready["cwd"], run_id, host_name)
         warmups, measured = run_paired_samples(
             mcp_client, ctx_handle, ready["true_path"], ready["cwd"],
-            ssh_master, expected_tcp_inodes, args, helpers, run_id, host_name,
+            ssh_master, expected_tcp_inodes, args, helpers,
         )
         finalize_mux_proof(ssh_master, mux_proof)
         close_mcp_client(mcp_client)

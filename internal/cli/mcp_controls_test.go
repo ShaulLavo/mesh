@@ -305,6 +305,128 @@ func TestMCPRunUnknownOutcomeWithoutRetry(t *testing.T) {
 	}
 }
 
+func TestMCPResolveExactHostIDValidationAndPrecedence(t *testing.T) {
+	root := t.TempDir()
+	cfg := filepath.Join(root, "config")
+	state := filepath.Join(root, "state")
+	for _, dir := range []string{cfg, state} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("MESH_CONFIG_DIR", cfg)
+	t.Setenv("MESH_STATE_DIR", state)
+
+	localID, _, err := identity.LoadOrCreate(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerID, _, err := identity.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedID, _, err := identity.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hostsPath := filepath.Join(cfg, "hosts.json")
+	writeHosts := func(records []HostRecord) {
+		t.Helper()
+		raw, err := json.Marshal(struct {
+			Version int          `json:"version"`
+			Hosts   []HostRecord `json:"hosts"`
+		}{Version: 1, Hosts: records})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hostsPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeHosts([]HostRecord{
+		{ID: inlineTestHost, MeshIdentity: inlineTestHost, Endpoint: "ws://127.0.0.1:1/mesh"},
+		// Stale hosts.json entry sharing the local ID must lose to local precedence.
+		{ID: localID.ID, MeshIdentity: localID.ID, Endpoint: "ws://127.0.0.1:9/stale"},
+	})
+
+	sharePath := filepath.Join(cfg, "connection-sharing.json")
+	shareDoc, err := json.Marshal(map[string]any{
+		"version": 1,
+		"peers": []map[string]any{
+			{
+				"identity":   peerID.ID,
+				"endpoint":   "ws://127.0.0.1:3/mesh",
+				"generation": "0123456789abcdef0123456789abcdef",
+				"hosts": []map[string]any{
+					{"id": sharedID.ID, "meshIdentity": sharedID.ID, "endpoint": "ws://127.0.0.1:2/mesh"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sharePath, shareDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	controls := newMCPControls(&application{dependencies: Dependencies{Now: time.Now}}, nil, "")
+
+	// Configured host resolves (and warms the stat-validated host book).
+	gotConfigured, err := controls.resolveExactHostID(inlineTestHost)
+	if err != nil || gotConfigured.ID != inlineTestHost || gotConfigured.local {
+		t.Fatalf("configured match = (%+v, %v)", gotConfigured, err)
+	}
+	// Shared connection resolves.
+	gotShared, err := controls.resolveExactHostID(sharedID.ID)
+	if err != nil || gotShared.ID != sharedID.ID || gotShared.Endpoint != "ws://127.0.0.1:2/mesh" {
+		t.Fatalf("shared match = (%+v, %v)", gotShared, err)
+	}
+	// Local host takes precedence over the stale hosts.json entry.
+	gotLocal, err := controls.resolveExactHostID(localID.ID)
+	if err != nil || !gotLocal.local || gotLocal.ID != localID.ID {
+		t.Fatalf("local precedence = (%+v, %v)", gotLocal, err)
+	}
+
+	// Malformed connection-sharing.json must invalidate the warm cache and fail.
+	if err := os.WriteFile(sharePath, []byte("{malformed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls.resolveExactHostID(inlineTestHost); err == nil {
+		t.Fatal("expected error for malformed connection-sharing.json")
+	}
+	if err := os.WriteFile(sharePath, shareDoc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls.resolveExactHostID(inlineTestHost); err != nil {
+		t.Fatalf("recovery after fixing connection-sharing.json: %v", err)
+	}
+
+	// Malformed local machine-name.json must invalidate the warm cache and fail.
+	namePath := filepath.Join(state, "machine-name.json")
+	if err := os.WriteFile(namePath, []byte("{bad-name"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls.resolveExactHostID(inlineTestHost); err == nil {
+		t.Fatal("expected error for malformed local machine-name.json")
+	}
+	if err := os.Remove(namePath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls.resolveExactHostID(inlineTestHost); err != nil {
+		t.Fatalf("recovery after removing malformed machine-name.json: %v", err)
+	}
+
+	// Malformed hosts.json must fail even when resolving the local host ID.
+	if err := os.WriteFile(hostsPath, []byte("{bad-hosts"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls.resolveExactHostID(localID.ID); err == nil {
+		t.Fatal("expected error for malformed hosts.json even on local host ID")
+	}
+}
+
 func BenchmarkN9WarmStdio(b *testing.B) {
 	b.Setenv("MCPGODEBUG", "")
 	root := b.TempDir()

@@ -8,11 +8,11 @@ import (
 	"os/user"
 	"path/filepath"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/shaul/mesh/internal/agentapi"
-	"github.com/shaul/mesh/internal/fleetshare"
 	"github.com/shaul/mesh/internal/hostprofile"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/machinename"
@@ -32,10 +32,11 @@ const (
 )
 
 type mcpControls struct {
-	app     *application
-	pool    *mcpHostPool
-	caller  protocol.CallerCredential
-	account string
+	app      *application
+	pool     *mcpHostPool
+	caller   protocol.CallerCredential
+	account  string
+	hostBook mcpHostBook
 }
 
 func newMCPControls(app *application, pool *mcpHostPool, caller protocol.CallerCredential) *mcpControls {
@@ -392,68 +393,225 @@ func (c *mcpControls) resolveJobScopeHost(ctx context.Context, hostArg string, c
 }
 
 func (c *mcpControls) resolveExactHostID(hostID string) (HostRecord, error) {
-	state, err := paths.StateDirPath()
+	hosts, err := c.hostBook.loadWithLocal()
 	if err != nil {
-		return HostRecord{}, fmt.Errorf("locate passive target state: %w", err)
+		return HostRecord{}, err
 	}
-	owner, _, err := identity.LoadPrivate(state)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return HostRecord{}, agentapi.Fail(agentapi.StateUnavailable, "", "", err.Error())
-	}
-	if err == nil && owner.ID != "" && owner.ID == hostID {
-		return agentLocalHost(state)
-	}
-	if host, found, err := findExactConfiguredHost(hostID); err != nil || found {
-		return host, err
-	}
-	if host, found, err := findExactSharedHost(hostID); err != nil || found {
-		return host, err
+	for _, host := range hosts {
+		if host.ID != "" && host.ID == hostID {
+			return host, nil
+		}
 	}
 	return HostRecord{}, agentapi.Fail(agentapi.HostUnknown, "", hostID, "No configured host has this exact host ID.")
 }
 
-func findExactConfiguredHost(hostID string) (HostRecord, bool, error) {
-	config, err := loadHostConfig()
-	if err != nil {
-		return HostRecord{}, false, err
-	}
-	for _, host := range config.Hosts {
-		if host.ID != "" && host.ID == hostID {
-			return host, true, nil
-		}
-	}
-	return HostRecord{}, false, nil
-}
-
-func findExactSharedHost(hostID string) (HostRecord, bool, error) {
-	path, err := ConfigPath()
-	if err != nil {
-		return HostRecord{}, false, err
-	}
-	shared, err := fleetshare.Hosts(filepath.Dir(path))
-	if err != nil {
-		return HostRecord{}, false, fmt.Errorf("load shared connections: %w", err)
-	}
-	for _, host := range shared {
-		if host.ID != "" && host.ID == hostID {
-			return HostRecord{
-				ID:            host.ID,
-				MeshIdentity:  host.MeshIdentity,
-				TailscaleName: host.TailscaleName,
-				Addresses:     host.Addresses,
-				Endpoint:      host.Endpoint,
-			}, true, nil
-		}
-	}
-	return HostRecord{}, false, nil
-}
-
 func (c *mcpControls) resolveSessionHost(ctx context.Context, value string) (HostRecord, error) {
-	hosts, err := LoadHosts()
+	hosts, err := c.hostBook.loadConfigured()
 	if err != nil {
 		return HostRecord{}, err
 	}
 	return resolveAgentHostWith(ctx, value, hosts, false, c.pool.HostInfo)
+}
+
+type fileStatKey struct {
+	exists    bool
+	mode      os.FileMode
+	size      int64
+	mtimeNano int64
+	dev       uint64
+	ino       uint64
+}
+
+type pathStatEntry struct {
+	path string
+	stat fileStatKey
+}
+
+// mcpHostBook caches the canonical LoadHosts() + agentLocalHost() result across
+// warm MCP tool calls, validating every backing config/state path via Lstat on
+// each call so any edit, permission change, or malformed file immediately forces
+// a fresh canonical load and preserves exact validation and error ordering.
+type mcpHostBook struct {
+	mu         sync.Mutex
+	valid      bool
+	configPath string
+	stateDir   string
+	stats      []pathStatEntry
+	configured []HostRecord
+	withLocal  []HostRecord
+}
+
+func (b *mcpHostBook) loadWithLocal() ([]HostRecord, error) {
+	_, withLocal, err := b.load()
+	return withLocal, err
+}
+
+func (b *mcpHostBook) loadConfigured() ([]HostRecord, error) {
+	configured, _, err := b.load()
+	return configured, err
+}
+
+func (b *mcpHostBook) load() ([]HostRecord, []HostRecord, error) {
+	configPath, err := ConfigPath()
+	if err != nil {
+		return nil, nil, err
+	}
+	stateDir, err := paths.StateDirPath()
+	if err != nil {
+		return nil, nil, fmt.Errorf("locate passive target state: %w", err)
+	}
+	if configured, withLocal, ok := b.tryCached(configPath, stateDir); ok {
+		return configured, withLocal, nil
+	}
+	basePaths := hostBookBasePaths(configPath, stateDir)
+	beforeStats, statsOK := statPaths(basePaths)
+	hosts, err := LoadHosts()
+	if err != nil {
+		b.invalidate()
+		return nil, nil, err
+	}
+	local, err := agentLocalHost(stateDir)
+	if err != nil {
+		b.invalidate()
+		return nil, nil, err
+	}
+	configured := append([]HostRecord(nil), hosts...)
+	withLocal := append([]HostRecord(nil), hosts...)
+	if local.ID != "" {
+		withLocal = agentHostsWithLocal(withLocal, local)
+	}
+	if statsOK {
+		b.store(configPath, stateDir, basePaths, beforeStats, configured, withLocal)
+	}
+	return configured, withLocal, nil
+}
+
+func (b *mcpHostBook) tryCached(configPath, stateDir string) ([]HostRecord, []HostRecord, bool) {
+	b.mu.Lock()
+	if !b.valid || b.configPath != configPath || b.stateDir != stateDir {
+		b.mu.Unlock()
+		return nil, nil, false
+	}
+	stats := b.stats
+	configured := b.configured
+	withLocal := b.withLocal
+	b.mu.Unlock()
+	if !statsUnchanged(stats) {
+		return nil, nil, false
+	}
+	return configured, withLocal, true
+}
+
+func (b *mcpHostBook) store(configPath, stateDir string, basePaths []string, beforeStats []pathStatEntry, configured, withLocal []HostRecord) {
+	claimPaths := hostBookClaimPaths(filepath.Dir(configPath), configured)
+	claimStats, ok := statPaths(claimPaths)
+	if !ok {
+		return
+	}
+	afterBase, ok := statPaths(basePaths)
+	if !ok || !pathStatsEqual(beforeStats, afterBase) {
+		return
+	}
+	allStats := make([]pathStatEntry, 0, len(beforeStats)+len(claimStats))
+	allStats = append(allStats, beforeStats...)
+	allStats = append(allStats, claimStats...)
+	b.mu.Lock()
+	b.valid = true
+	b.configPath = configPath
+	b.stateDir = stateDir
+	b.stats = allStats
+	b.configured = configured
+	b.withLocal = withLocal
+	b.mu.Unlock()
+}
+
+func (b *mcpHostBook) invalidate() {
+	b.mu.Lock()
+	b.valid = false
+	b.stats = nil
+	b.configured = nil
+	b.withLocal = nil
+	b.mu.Unlock()
+}
+
+func hostBookBasePaths(configPath, stateDir string) []string {
+	configDir := filepath.Dir(configPath)
+	return []string{
+		configPath,
+		filepath.Join(configDir, "connection-sharing.json"),
+		filepath.Join(configDir, "machine-names"),
+		filepath.Join(stateDir, "identity.key"),
+		filepath.Join(stateDir, "machine-name.json"),
+	}
+}
+
+func hostBookClaimPaths(configDir string, hosts []HostRecord) []string {
+	if len(hosts) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(hosts))
+	for _, host := range hosts {
+		if host.ID == "" {
+			continue
+		}
+		out = append(out, filepath.Join(configDir, "machine-names", host.ID+".json"))
+	}
+	return out
+}
+
+func statPaths(pathsList []string) ([]pathStatEntry, bool) {
+	entries := make([]pathStatEntry, len(pathsList))
+	for i, path := range pathsList {
+		key, ok := lstatFingerprint(path)
+		if !ok {
+			return nil, false
+		}
+		entries[i] = pathStatEntry{path: path, stat: key}
+	}
+	return entries, true
+}
+
+func statsUnchanged(entries []pathStatEntry) bool {
+	for _, entry := range entries {
+		key, ok := lstatFingerprint(entry.path)
+		if !ok || key != entry.stat {
+			return false
+		}
+	}
+	return true
+}
+
+func pathStatsEqual(a, b []pathStatEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func lstatFingerprint(path string) (fileStatKey, bool) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return fileStatKey{exists: false}, true
+	}
+	if err != nil {
+		return fileStatKey{}, false
+	}
+	key := fileStatKey{
+		exists:    true,
+		mode:      info.Mode(),
+		size:      info.Size(),
+		mtimeNano: info.ModTime().UnixNano(),
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		key.dev = uint64(st.Dev) //nolint:gosec // kernel device ID used only for equality comparison
+		key.ino = st.Ino
+	}
+	return key, true
 }
 
 func (c *mcpControls) loadSessions(ctx context.Context, host HostRecord, operation string) (agentSessionSnapshot, error) {

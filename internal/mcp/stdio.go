@@ -15,12 +15,14 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const batchDisallowedVersion = "2025-06-18"
+
 var activeShutdownGates sync.Map // map[*sdkmcp.Server]*shutdownGate
 
 // ServeStdio runs server over stdio using the pinned SDK's IOTransport directly
 // (preserving the concrete SDK connection and negotiated protocol version rules),
 // while canceling in-flight handler contexts and unblocking backpressured stdout
-// writes on context cancellation (SIGINT/SIGTERM) or stdin EOF.
+// writes on context cancellation (SIGINT/SIGTERM), stdin EOF, or fatal framing errors.
 func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser, stdout io.Writer) error {
 	shutdownCtx, cancelShutdown := context.WithCancel(ctx)
 	gate := newShutdownGate()
@@ -35,9 +37,11 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 
 	var eofSeen atomic.Bool
 	reader := &eofCancelReader{
-		inner:    stdin,
-		eofSeen:  &eofSeen,
-		onCancel: triggerShutdown,
+		inner:           stdin,
+		eofSeen:         &eofSeen,
+		batchDisallowed: &gate.batchDisallowed,
+		onCancel:        triggerShutdown,
+		maxLineLength:   sdkmcp.DefaultMaxLineLength,
 	}
 	writer := newCancelableWriter(shutdownCtx, stdout, triggerShutdown)
 	transport := &sdkmcp.IOTransport{Reader: reader, Writer: writer}
@@ -65,9 +69,6 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 		if writeErr := writer.writeError(); writeErr != nil {
 			return fmt.Errorf("mcp: serve stdio: %w", writeErr)
 		}
-		if eofSeen.Load() && waitErr == nil {
-			return nil
-		}
 		if waitErr != nil {
 			if eofSeen.Load() && errors.Is(waitErr, context.Canceled) {
 				return nil
@@ -79,10 +80,11 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 }
 
 type shutdownGate struct {
-	mu      sync.Mutex
-	closed  bool
-	nextID  uint64
-	cancels map[uint64]context.CancelFunc
+	mu              sync.Mutex
+	closed          bool
+	nextID          uint64
+	cancels         map[uint64]context.CancelFunc
+	batchDisallowed atomic.Bool
 }
 
 func newShutdownGate() *shutdownGate {
@@ -134,7 +136,13 @@ func shutdownContextMiddleware(server *sdkmcp.Server) sdkmcp.Middleware {
 			defer cancel()
 			unregister := gate.register(cancel)
 			defer unregister()
-			return next(callCtx, method, req)
+			res, err := next(callCtx, method, req)
+			if err == nil && method == "initialize" {
+				if initRes, ok := res.(*sdkmcp.InitializeResult); ok && initRes.ProtocolVersion >= batchDisallowedVersion {
+					gate.batchDisallowed.Store(true)
+				}
+			}
+			return res, err
 		}
 	}
 }
@@ -178,13 +186,19 @@ func toolOperationName(tool string) string {
 }
 
 type eofCancelReader struct {
-	inner    io.ReadCloser
-	eofSeen  *atomic.Bool
-	onCancel func()
+	inner           io.ReadCloser
+	eofSeen         *atomic.Bool
+	batchDisallowed *atomic.Bool
+	onCancel        func()
+	maxLineLength   int
+	lineBuf         []byte
 }
 
 func (r *eofCancelReader) Read(p []byte) (int, error) {
 	n, err := r.inner.Read(p)
+	if n > 0 {
+		r.inspectInbound(p[:n])
+	}
 	if err == nil {
 		return n, nil
 	}
@@ -198,6 +212,55 @@ func (r *eofCancelReader) Read(p []byte) (int, error) {
 	}
 	r.onCancel()
 	return n, fmt.Errorf("read stdio: %w", err)
+}
+
+func (r *eofCancelReader) inspectInbound(chunk []byte) {
+	for len(chunk) > 0 {
+		idx := bytes.IndexByte(chunk, '\n')
+		if idx < 0 {
+			r.appendLineFragment(chunk)
+			return
+		}
+		line := chunk[:idx]
+		if len(r.lineBuf) > 0 {
+			r.appendLineFragment(line)
+			line = r.lineBuf
+		}
+		r.checkCompleteFrame(line)
+		r.lineBuf = r.lineBuf[:0]
+		chunk = chunk[idx+1:]
+	}
+}
+
+func (r *eofCancelReader) appendLineFragment(fragment []byte) {
+	if r.maxLineLength > 0 && len(r.lineBuf)+len(fragment) > r.maxLineLength {
+		r.lineBuf = r.lineBuf[:0]
+		r.onCancel()
+		return
+	}
+	r.lineBuf = append(r.lineBuf, fragment...)
+}
+
+func (r *eofCancelReader) checkCompleteFrame(line []byte) {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) == 0 {
+		return
+	}
+	if r.maxLineLength > 0 && len(line) > r.maxLineLength {
+		r.onCancel()
+		return
+	}
+	// Trigger shutdown immediately on fatal framing errors (malformed JSON or
+	// post-2025-06-18 batches) so a blocked stdout write unblocks before the SDK
+	// drains pending replies. Allow duplicate keys here so strictToolArgsMiddleware
+	// returns a structured usage.invalid tool error on the wire.
+	if !jsontext.Value(trimmed).IsValid(jsontext.AllowDuplicateNames(true)) {
+		r.onCancel()
+		return
+	}
+	if trimmed[0] == '[' && r.batchDisallowed != nil && r.batchDisallowed.Load() {
+		r.onCancel()
+	}
 }
 
 func (r *eofCancelReader) Close() error {
@@ -214,8 +277,8 @@ type writeResult struct {
 }
 
 // cancelableWriter runs stdout writes on one dedicated goroutine with explicit
-// owned copies so shutdown (stdin EOF or SIGTERM) can immediately unblock a
-// backpressured pipe without hanging the server or mutating borrowed slices.
+// owned copies so shutdown (stdin EOF, SIGTERM, or fatal framing errors) can
+// immediately unblock a backpressured pipe without mutating borrowed slices.
 type cancelableWriter struct {
 	shutdown       context.Context
 	cancelShutdown func()
