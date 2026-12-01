@@ -44,7 +44,7 @@ def configure(root, pid):
     (root / 'ports').write_text('\n'.join(map(str, ports)) + '\n')
     run('openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
         '-sha256', '-nodes', '-days', '30', '-subj', '/CN=*.mesh.test',
-        '-addext', 'subjectAltName=DNS:*.mesh.test,DNS:*.mesh.mesh.test,DNS:fregat.old.test',
+        '-addext', 'subjectAltName=DNS:*.mesh.test,DNS:*.old.test,DNS:*.mesh.mesh.test,DNS:fregat.old.test',
         '-keyout', str(root / 'tls.key'),
         '-out', str(root / 'tls.pem'))
     token_path = root / 'cf.token'
@@ -54,7 +54,7 @@ def configure(root, pid):
         'environment': 'live',
         'email': 'integration@mesh.test',
         'acceptTerms': True,
-        'sans': ['*.mesh.test', '*.mesh.mesh.test', 'fregat.old.test'],
+        'sans': ['*.mesh.test', '*.old.test', '*.mesh.mesh.test', 'fregat.old.test'],
         'privateNames': ['host.mesh.mesh.test'],
         'zones': [
             {'domain': 'mesh.test', 'tokenFile': str(token_path)},

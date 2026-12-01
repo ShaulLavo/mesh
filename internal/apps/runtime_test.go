@@ -1143,3 +1143,76 @@ func TestDifferentPortServerUpdateFailureKeepsLiveRevisionServing(t *testing.T) 
 		t.Fatalf("after failed different-port update: code=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
+
+func TestCleanupRetryDoesNotReleaseAnotherAppsPortReservation(t *testing.T) {
+	f := newUnifiedFixture(t)
+	const sharedPort = 18255
+
+	// 1. Publish server app A on sharedPort.
+	u1, d1 := f.uploadFiles(t, map[string]string{"app.txt": "app-a"})
+	resA, err := f.holder.Handle(context.Background(), Request{
+		Action:   "create",
+		Kind:     kindServer,
+		Command:  "srv-a",
+		Port:     sharedPort,
+		UploadID: u1,
+		Digest:   d1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appA := *resA.App
+
+	// 2. Delete app A, but inject an ambiguous rollback on the second write tx
+	//    (CompleteAppCleanupTx) so app A remains in pending cleanup after reload.
+	var txCount atomic.Int32
+	f.store.SetAppCommitHookForTest(func(_ context.Context, tx *sql.Tx) error {
+		if txCount.Add(1) == 2 {
+			_ = tx.Rollback()
+			return errors.New("simulated ambiguous cleanup completion rollback")
+		}
+		return tx.Commit()
+	})
+	genBefore := f.holder.Generation()
+	if _, err := f.holder.Handle(context.Background(), Request{Action: "delete", ID: appA.ID}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("ambiguous cleanup delete returned %v, want ErrUnavailable", err)
+	}
+	f.store.SetAppCommitHookForTest(nil)
+
+	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := f.holder.WaitReloaded(waitCtx, genBefore); err != nil {
+		t.Fatalf("holder did not reload after ambiguous cleanup: %v", err)
+	}
+
+	// 3. Publish new server app B on the freed sharedPort.
+	u2, d2 := f.uploadFiles(t, map[string]string{"app.txt": "app-b"})
+	if _, err := f.holder.Handle(context.Background(), Request{
+		Action:   "create",
+		Kind:     kindServer,
+		Command:  "srv-b",
+		Port:     sharedPort,
+		UploadID: u2,
+		Digest:   d2,
+	}); err != nil {
+		t.Fatalf("create app B on freed port %d failed: %v", sharedPort, err)
+	}
+
+	// 4. Sweep retries pending cleanup for app A; this MUST NOT release app B's port reservation.
+	if err := f.holder.Sweep(context.Background()); err != nil {
+		t.Fatalf("sweep retry cleanup failed: %v", err)
+	}
+
+	// 5. Attempting to publish app C on sharedPort MUST still be rejected as in use!
+	u3, d3 := f.uploadFiles(t, map[string]string{"app.txt": "app-c"})
+	if _, err := f.holder.Handle(context.Background(), Request{
+		Action:   "create",
+		Kind:     kindServer,
+		Command:  "srv-c",
+		Port:     sharedPort,
+		UploadID: u3,
+		Digest:   d3,
+	}); err == nil || !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("create app C on app B's port returned %v, want already in use", err)
+	}
+}

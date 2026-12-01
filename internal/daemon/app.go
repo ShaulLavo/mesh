@@ -16,6 +16,7 @@ import (
 
 	"github.com/shaul/mesh/internal/access"
 	"github.com/shaul/mesh/internal/apps"
+	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/fleetshare"
 	"github.com/shaul/mesh/internal/hostmetrics"
 	"github.com/shaul/mesh/internal/identity"
@@ -432,7 +433,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 			if cfg.HTTPSPort == 0 || tlsRuntime == nil || tlsRuntime.tlsCfg == nil || !cfg.TailscaleServeProxyProtocol {
 				return errors.New("app: publisher has no configured private HTTPS serving path")
 			}
-			return nil
+			return tlsRuntime.CheckAppServingReady(domainpolicy.Domains())
 		}
 	}
 	server.apps = appCtrl

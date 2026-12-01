@@ -100,6 +100,16 @@ func (r *privateTLSRuntime) ViewHostReady(host string) bool {
 	return r.manager.ViewHostReady(host, r.now())
 }
 
+func (r *privateTLSRuntime) CheckAppServingReady(domains []string) error {
+	if r == nil || r.manager == nil {
+		return fmt.Errorf("app: publisher has no configured private HTTPS serving path")
+	}
+	if err := r.manager.AppDomainsReady(domains, r.now().UTC()); err != nil {
+		return fmt.Errorf("app: private HTTPS serving is not ready: %w", err)
+	}
+	return nil
+}
+
 func (r *privateTLSRuntime) Close() error {
 	if r == nil || r.manager == nil {
 		return nil

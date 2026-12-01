@@ -224,25 +224,69 @@ func (m *Manager) ViewHostReady(host string, now time.Time) bool {
 
 // HostCertificateValid reports whether host currently has a valid cached certificate.
 func (m *Manager) HostCertificateValid(host string, now time.Time) bool {
-	if m == nil {
+	if m == nil || m.cache == nil {
 		return false
 	}
-	cert, err := m.GetCertificate(&tls.ClientHelloInfo{ServerName: host})
-	if err != nil || cert == nil {
+	sni := canonicalSNI(host)
+	if sni == "" || !MatchesAllowedSAN(sni, m.sans) {
 		return false
 	}
-	leaf := cert.Leaf
-	if leaf == nil && len(cert.Certificate) > 0 {
-		parsed, parseErr := x509.ParseCertificate(cert.Certificate[0])
-		if parseErr != nil {
-			return false
+	for _, cert := range m.cache.AllMatchingCertificates(sni) {
+		if validCertMatchesSAN(cert, sni, now) {
+			return true
 		}
-		leaf = parsed
 	}
-	if leaf == nil {
+	return false
+}
+
+// SANCovered reports whether a currently valid cached certificate directly
+// covers san. Wildcard authorities ("*.domain") require an actual wildcard SAN
+// on the leaf certificate rather than an exact subdomain leaf.
+func (m *Manager) SANCovered(san string, now time.Time) bool {
+	if m == nil || m.cache == nil {
 		return false
 	}
-	return !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter) && leaf.VerifyHostname(host) == nil
+	target := canonicalSNI(san)
+	if target == "" {
+		return false
+	}
+	for _, cert := range m.cache.AllMatchingCertificates(target) {
+		if validCertMatchesSAN(cert, target, now) {
+			return true
+		}
+	}
+	return false
+}
+
+func validCertMatchesSAN(cert certmagic.Certificate, san string, now time.Time) bool {
+	leaf := leafCertificate(cert.Certificate)
+	if leaf == nil || now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return false
+	}
+	target := canonicalSNI(san)
+	if strings.HasPrefix(target, "*.") {
+		for _, dnsName := range leaf.DNSNames {
+			if canonicalSNI(dnsName) == target {
+				return true
+			}
+		}
+		return false
+	}
+	return leaf.VerifyHostname(target) == nil
+}
+
+func leafCertificate(cert tls.Certificate) *x509.Certificate {
+	if cert.Leaf != nil {
+		return cert.Leaf
+	}
+	if len(cert.Certificate) == 0 {
+		return nil
+	}
+	parsed, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil {
+		return nil
+	}
+	return parsed
 }
 
 // LiveCertificatesReady verifies that this manager runs in the live environment
@@ -256,17 +300,34 @@ func (m *Manager) LiveCertificatesReady(now time.Time) error {
 		return errors.New("privatetls: staging certificates cannot activate live Tailnet forwarding")
 	}
 	for _, san := range m.sans {
-		probe := san
-		if suffix, wildcard := strings.CutPrefix(san, "*."); wildcard {
-			probe = "mesh-probe." + suffix
-		}
-		if !m.HostCertificateValid(probe, now) {
+		if !m.SANCovered(san, now) {
 			return fmt.Errorf("privatetls: live certificate covering %s is not ready", san)
 		}
 	}
 	for _, name := range m.privateNames {
 		if !m.HostCertificateValid(name, now) {
 			return fmt.Errorf("privatetls: live certificate covering %s is not ready", name)
+		}
+	}
+	return nil
+}
+
+// AppDomainsReady verifies that private HTTPS ingress is verified and valid
+// cached wildcard certificates cover every configured app deployment domain.
+func (m *Manager) AppDomainsReady(domains []string, now time.Time) error {
+	if m == nil {
+		return errors.New("privatetls: private TLS manager is not configured")
+	}
+	if !m.ingressReady.Load() {
+		return errors.New("privatetls: private HTTPS ingress is not verified yet")
+	}
+	if len(domains) == 0 {
+		return errors.New("privatetls: no deployment domains configured")
+	}
+	for _, domain := range domains {
+		wildcard := "*." + canonicalSNI(domain)
+		if !slices.Contains(m.sans, wildcard) || !m.SANCovered(wildcard, now) {
+			return fmt.Errorf("privatetls: wildcard certificate covering %s is not ready", wildcard)
 		}
 	}
 	return nil

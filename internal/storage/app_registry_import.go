@@ -297,12 +297,124 @@ func buildLegacyImportPlan(ctx context.Context, tx *sql.Tx, opts LegacyAppImport
 	if err := planLegacyUploads(plan, origin, opts); err != nil {
 		return nil, err
 	}
+	if err := validateLegacyImportPlan(ctx, tx, plan); err != nil {
+		return nil, err
+	}
 	plan.summary.Labels = len(plan.labels)
 	plan.summary.Apps = len(plan.apps)
 	plan.summary.Hostnames = len(plan.hostnames)
 	plan.summary.OwnerReceipts = len(plan.receipts)
 	plan.summary.Uploads = len(plan.uploads)
 	return plan, nil
+}
+
+func validateLegacyImportPlan(ctx context.Context, tx *sql.Tx, plan *legacyImportPlan) error {
+	if err := validateLegacyPlanLabels(ctx, tx, plan.labels); err != nil {
+		return err
+	}
+	if err := validateLegacyPlanApps(ctx, tx, plan); err != nil {
+		return err
+	}
+	if err := validateLegacyPlanHostnames(ctx, tx, plan); err != nil {
+		return err
+	}
+	for _, receipt := range plan.receipts {
+		if err := validateOwnerReceipt(receipt); err != nil {
+			return fmt.Errorf("storage: validate legacy receipt %s: %w", receipt.OwnerID, err)
+		}
+	}
+	return validateLegacyPlanUploads(ctx, tx, plan)
+}
+
+func validateLegacyPlanLabels(ctx context.Context, tx *sql.Tx, labels map[string]AppLabelRow) error {
+	for _, label := range labels {
+		if err := ValidateAppLabel(label.Label); err != nil {
+			return fmt.Errorf("storage: validate legacy label %q: %w", label.Label, err)
+		}
+		if label.OwnerID != "" {
+			if err := ValidateCanonicalOwnerID(label.OwnerID); err != nil {
+				return fmt.Errorf("storage: validate legacy label owner %s: %w", label.Label, err)
+			}
+		}
+		if label.FinalStatus != "" && label.FinalStatus != "expired" && label.FinalStatus != "deleted" {
+			return fmt.Errorf("storage: invalid legacy label final status %q for %s", label.FinalStatus, label.Label)
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_labels WHERE label = ?)", label.Label).Scan(&exists); err != nil {
+			return fmt.Errorf("storage: check existing label %s: %w", label.Label, err)
+		}
+		if exists {
+			return fmt.Errorf("storage: legacy label %s conflicts with existing app_registry_labels row", label.Label)
+		}
+	}
+	return nil
+}
+
+func validateLegacyPlanApps(ctx context.Context, tx *sql.Tx, plan *legacyImportPlan) error {
+	for _, app := range plan.apps {
+		if err := validateAppRow(app); err != nil {
+			return fmt.Errorf("storage: validate legacy app %s: %w", app.Label, err)
+		}
+		lbl, ok := plan.labels[app.Label]
+		if !ok || lbl.OwnerID != app.OwnerID {
+			return fmt.Errorf("storage: legacy app %s missing owner-qualified label claim", app.Label)
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_apps WHERE label = ?)", app.Label).Scan(&exists); err != nil {
+			return fmt.Errorf("storage: check existing app %s: %w", app.Label, err)
+		}
+		if exists {
+			return fmt.Errorf("storage: legacy app %s conflicts with existing app_registry_apps row", app.Label)
+		}
+	}
+	return nil
+}
+
+func validateLegacyPlanHostnames(ctx context.Context, tx *sql.Tx, plan *legacyImportPlan) error {
+	for _, host := range plan.hostnames {
+		if err := ValidateStoredHostname(host.Hostname); err != nil {
+			return fmt.Errorf("storage: validate legacy hostname %q: %w", host.Hostname, err)
+		}
+		if err := ValidateCanonicalOwnerID(host.OwnerID); err != nil {
+			return fmt.Errorf("storage: validate legacy hostname owner %s: %w", host.Hostname, err)
+		}
+		if host.AppLabel != "" {
+			lbl, ok := plan.labels[host.AppLabel]
+			if !ok || lbl.OwnerID != host.OwnerID {
+				return fmt.Errorf("storage: legacy hostname %s references unowned label %s", host.Hostname, host.AppLabel)
+			}
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_hostnames WHERE hostname = ?)", host.Hostname).Scan(&exists); err != nil {
+			return fmt.Errorf("storage: check existing hostname %s: %w", host.Hostname, err)
+		}
+		if exists {
+			return fmt.Errorf("storage: legacy hostname %s conflicts with existing app_registry_hostnames row", host.Hostname)
+		}
+	}
+	return nil
+}
+
+func validateLegacyPlanUploads(ctx context.Context, tx *sql.Tx, plan *legacyImportPlan) error {
+	for _, upload := range plan.uploads {
+		if err := validateAppUpload(upload); err != nil {
+			return fmt.Errorf("storage: validate legacy upload %q: %w", upload.UploadID, err)
+		}
+		if upload.AppLabel != "" {
+			lbl, ok := plan.labels[upload.AppLabel]
+			if !ok || lbl.OwnerID != upload.OwnerID {
+				return fmt.Errorf("storage: legacy upload %s references unowned label %s", upload.UploadID, upload.AppLabel)
+			}
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_uploads WHERE upload_id = ?)", upload.UploadID).Scan(&exists); err != nil {
+			return fmt.Errorf("storage: check existing upload %s: %w", upload.UploadID, err)
+		}
+		if exists {
+			return fmt.Errorf("storage: legacy upload %s conflicts with existing app_registry_uploads row", upload.UploadID)
+		}
+	}
+	return nil
 }
 
 func loadLegacyJSONStateTx(ctx context.Context, tx *sql.Tx) (legacyEdgeState, legacyOriginState, error) {

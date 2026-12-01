@@ -34,11 +34,13 @@ func TestPrivateHTTPSProxyValidatesPeerUIDSupportAtStartup(t *testing.T) {
 	}
 	handler := func(context.Context, transport.Conn) error { return nil }
 	normalized, err := validateListenerConfig(context.Background(), cfg, handler)
-	if runtime.GOOS == "linux" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
 		if err != nil || !slices.Equal(normalized.proxyForwarderUIDs, []uint32{0, proxyTestUID(t)}) {
 			t.Fatalf("owner access allow-list = %v, %v", normalized.proxyForwarderUIDs, err)
 		}
-	} else if err == nil || !strings.Contains(err.Error(), "configure private HTTPS forwarders") || !strings.Contains(err.Error(), runtime.GOOS) {
+		return
+	}
+	if err == nil || !strings.Contains(err.Error(), "configure private HTTPS forwarders") || !strings.Contains(err.Error(), runtime.GOOS) {
 		t.Fatalf("unsupported owner access startup = %v", err)
 	}
 }

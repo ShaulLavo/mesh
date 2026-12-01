@@ -75,7 +75,8 @@ type Runtime struct {
 	entryMap  atomic.Pointer[map[string]*appEntry]
 
 	portsMu       sync.Mutex
-	reservedPorts map[int]int
+	reservedPorts map[int]string
+	nextPortGuard uint64
 
 	slots           chan struct{}
 	capacityWaiters chan struct{}
@@ -106,7 +107,7 @@ func (h *Holder) loadRuntime(ctx context.Context) (*Runtime, error) {
 		cfg:             h.cfg,
 		ownerID:         h.ownerID,
 		entries:         make(map[string]*appEntry, len(rows)),
-		reservedPorts:   make(map[int]int),
+		reservedPorts:   make(map[int]string),
 		slots:           make(chan struct{}, maxConcurrentRequests),
 		capacityWaiters: make(chan struct{}, maxCapacityWaiters),
 		transports:      newUpstreamPool(),
@@ -124,7 +125,7 @@ func (h *Holder) loadRuntime(ctx context.Context) (*Runtime, error) {
 		rt.entries[row.Label] = entry
 		snap := entry.snapshot.Load()
 		if snap.record.Status == statusActive && snap.record.Kind == kindServer && snap.ws.Port > 0 {
-			rt.reservedPorts[snap.ws.Port]++
+			rt.reservedPorts[snap.ws.Port] = appPortOwner(row.Label, snap.ws)
 		}
 	}
 	rt.publishEntryMapLocked()
@@ -819,7 +820,7 @@ func (r *Runtime) startCreatedServer(ctx context.Context, label, kind, targetRoo
 	if kind != kindServer {
 		return ServerRunning{}, nil, nil
 	}
-	releasePort, err := r.reservePort(ws.Port)
+	releasePort, err := r.reservePort(ws.Port, appPortOwner(label, *ws))
 	if err != nil {
 		_ = r.removeWorkload(filepath.Dir(targetRoot))
 		return ServerRunning{}, nil, err
@@ -1136,7 +1137,7 @@ func (r *Runtime) switchServerRevisionLocked(
 	var releaseNewPort func()
 	if !samePort {
 		var err error
-		releaseNewPort, err = r.reservePort(newWS.Port)
+		releaseNewPort, err = r.reservePort(newWS.Port, appPortOwner(label, newWS))
 		if err != nil {
 			return ServerRunning{}, nil, err
 		}
@@ -1234,15 +1235,24 @@ func (r *Runtime) finalizeUpdateLocked(
 	if oldSnap.upstream.Address.IsValid() {
 		r.transports.drop(oldSnap.upstream)
 	}
-	if oldSnap.record.Kind == kindServer && !samePort {
-		if r.cfg.Workers != nil {
-			_ = r.cfg.Workers.StopServer(ctx, serverRouteKey(newRow.Label, oldSnap.ws))
-		}
-		r.releasePort(oldSnap.ws.Port)
-	}
+	r.reconcilePreviousServerLocked(ctx, oldSnap, newRow, newWS, samePort)
 	if oldSnap.ws.Root != "" && oldSnap.ws.Root != newWS.Root {
 		_ = r.removeWorkload(oldSnap.ws.Root)
 	}
+}
+
+func (r *Runtime) reconcilePreviousServerLocked(ctx context.Context, oldSnap *appSnapshot, newRow storage.AppRow, newWS workspaceState, samePort bool) {
+	if oldSnap.record.Kind != kindServer {
+		return
+	}
+	if samePort && newRow.Kind == kindServer {
+		r.transferPortOwner(newWS.Port, appPortOwner(newRow.Label, oldSnap.ws), appPortOwner(newRow.Label, newWS))
+		return
+	}
+	if r.cfg.Workers != nil {
+		_ = r.cfg.Workers.StopServer(ctx, serverRouteKey(newRow.Label, oldSnap.ws))
+	}
+	r.releasePort(oldSnap.ws.Port, appPortOwner(newRow.Label, oldSnap.ws))
 }
 
 func (r *Runtime) recordSetupFailureLocked(ctx context.Context, entry *appEntry, snap *appSnapshot, uploadID string, setupErr error, out string, now time.Time) {
@@ -1450,7 +1460,7 @@ func (r *Runtime) finishCleanupLocked(ctx context.Context, row storage.AppRow, w
 		}
 	}
 	if ws.Port > 0 && wasServer {
-		r.releasePort(ws.Port)
+		r.releasePort(ws.Port, appPortOwner(row.Label, ws))
 	}
 	r.dropDownloadSnap(row.Label)
 	if r.cfg.DataRoot != "" {
@@ -1648,16 +1658,18 @@ func (r *Runtime) guardService(_ context.Context, ports []int, root string) (fun
 	r.portsMu.Lock()
 	defer r.portsMu.Unlock()
 	for _, p := range ports {
-		if p > 0 && r.reservedPorts[p] > 0 {
+		if p > 0 && r.reservedPorts[p] != "" {
 			return nil, fmt.Errorf("app: port %d is in use by a temporary app", p)
 		}
 	}
+	r.nextPortGuard++
+	owner := fmt.Sprintf("service:%d", r.nextPortGuard)
 	for _, p := range ports {
 		if p > 0 {
-			r.reservedPorts[p]++
+			r.reservedPorts[p] = owner
 		}
 	}
-	return sync.OnceFunc(func() { r.releaseReservedPorts(ports) }), nil
+	return sync.OnceFunc(func() { r.releaseReservedPorts(ports, owner) }), nil
 }
 
 func (r *Runtime) overlapsAppDataRoot(root string) bool {
@@ -1675,15 +1687,14 @@ func (r *Runtime) overlapsAppDataRoot(root string) bool {
 	return pathWithin(appRoot, target) || pathWithin(target, appRoot)
 }
 
-func (r *Runtime) releaseReservedPorts(ports []int) {
+func (r *Runtime) releaseReservedPorts(ports []int, owner string) {
 	r.portsMu.Lock()
 	defer r.portsMu.Unlock()
 	for _, p := range ports {
 		if p <= 0 {
 			continue
 		}
-		r.reservedPorts[p]--
-		if r.reservedPorts[p] <= 0 {
+		if r.reservedPorts[p] == owner {
 			delete(r.reservedPorts, p)
 		}
 	}
@@ -1697,30 +1708,44 @@ func (r *Runtime) checkServerHosting(port int) error {
 	}
 	r.portsMu.Lock()
 	defer r.portsMu.Unlock()
-	if r.reservedPorts[port] > 0 {
+	if r.reservedPorts[port] != "" {
 		return fmt.Errorf("app: port %d is already in use", port)
 	}
 	return nil
 }
 
-func (r *Runtime) reservePort(port int) (func(), error) {
-	r.portsMu.Lock()
-	defer r.portsMu.Unlock()
-	if r.reservedPorts[port] > 0 {
-		return nil, fmt.Errorf("app: port %d is already in use", port)
-	}
-	r.reservedPorts[port]++
-	return sync.OnceFunc(func() { r.releasePort(port) }), nil
+func appPortOwner(label string, ws workspaceState) string {
+	return "app:" + serverRouteKey(label, ws)
 }
 
-func (r *Runtime) releasePort(port int) {
+func (r *Runtime) reservePort(port int, owner string) (func(), error) {
+	r.portsMu.Lock()
+	defer r.portsMu.Unlock()
+	if r.reservedPorts[port] != "" {
+		return nil, fmt.Errorf("app: port %d is already in use", port)
+	}
+	r.reservedPorts[port] = owner
+	return sync.OnceFunc(func() { r.releasePort(port, owner) }), nil
+}
+
+func (r *Runtime) transferPortOwner(port int, oldOwner, newOwner string) {
 	if port <= 0 {
 		return
 	}
 	r.portsMu.Lock()
 	defer r.portsMu.Unlock()
-	r.reservedPorts[port]--
-	if r.reservedPorts[port] <= 0 {
+	if r.reservedPorts[port] == oldOwner || r.reservedPorts[port] == "" {
+		r.reservedPorts[port] = newOwner
+	}
+}
+
+func (r *Runtime) releasePort(port int, owner string) {
+	if port <= 0 {
+		return
+	}
+	r.portsMu.Lock()
+	defer r.portsMu.Unlock()
+	if r.reservedPorts[port] == owner {
 		delete(r.reservedPorts, port)
 	}
 }

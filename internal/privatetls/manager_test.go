@@ -549,3 +549,99 @@ func TestCertMagicIssuanceRotationAndUnknownSNI(t *testing.T) {
 		t.Fatalf("staging advertised live private names")
 	}
 }
+
+func TestColdStartReadinessAndWildcardCoverage(t *testing.T) {
+	stateDir := t.TempDir()
+	tok := filepath.Join(stateDir, "cf.token")
+	if err := os.WriteFile(tok, []byte("tok\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var cachePEM func(context.Context, []byte, []byte) (string, error)
+	mgr, err := NewManager(ManagerOptions{
+		StateDir: stateDir,
+		Config: Config{
+			Environment: EnvironmentLive,
+			Email:       "ops@shaulavo.dev",
+			AcceptTerms: true,
+			SANs:        []string{"*.shaulavo.dev"},
+			Zones:       []ZoneConfig{{Domain: "shaulavo.dev", TokenFile: tok}},
+		},
+		OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(mgr.Close)
+
+	now := time.Now().UTC()
+	// Cold start with an empty cache must never panic and must report not ready.
+	if mgr.HostCertificateValid("7k3d.shaulavo.dev", now) {
+		t.Fatal("empty cache reported HostCertificateValid=true")
+	}
+	if mgr.SANCovered("*.shaulavo.dev", now) {
+		t.Fatal("empty cache reported SANCovered=true")
+	}
+	if err := mgr.LiveCertificatesReady(now); err == nil {
+		t.Fatal("empty cache reported LiveCertificatesReady=nil")
+	}
+	if err := mgr.AppDomainsReady([]string{"shaulavo.dev"}, now); err == nil {
+		t.Fatal("empty cache reported AppDomainsReady=nil")
+	}
+
+	// An exact leaf for mesh-probe.shaulavo.dev must NOT satisfy *.shaulavo.dev.
+	exactCert, exactKey := selfSignedTestCertPEM(t, now, "mesh-probe.shaulavo.dev")
+	if _, err := cachePEM(context.Background(), exactCert, exactKey); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.SANCovered("*.shaulavo.dev", now) {
+		t.Fatal("exact mesh-probe cert satisfied wildcard SAN *.shaulavo.dev")
+	}
+	if err := mgr.LiveCertificatesReady(now); err == nil {
+		t.Fatal("exact mesh-probe cert satisfied LiveCertificatesReady for *.shaulavo.dev")
+	}
+	mgr.MarkIngressReady()
+	if err := mgr.AppDomainsReady([]string{"shaulavo.dev"}, now); err == nil {
+		t.Fatal("exact mesh-probe cert satisfied AppDomainsReady for *.shaulavo.dev")
+	}
+
+	// Caching a real *.shaulavo.dev wildcard cert satisfies both checks.
+	wildCert, wildKey := selfSignedTestCertPEM(t, now, "*.shaulavo.dev")
+	if _, err := cachePEM(context.Background(), wildCert, wildKey); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.SANCovered("*.shaulavo.dev", now) {
+		t.Fatal("wildcard cert did not satisfy SANCovered")
+	}
+	if err := mgr.LiveCertificatesReady(now); err != nil {
+		t.Fatalf("LiveCertificatesReady with wildcard cert failed: %v", err)
+	}
+	if err := mgr.AppDomainsReady([]string{"shaulavo.dev"}, now); err != nil {
+		t.Fatalf("AppDomainsReady with wildcard cert failed: %v", err)
+	}
+}
+
+func selfSignedTestCertPEM(t *testing.T, now time.Time, dnsNames ...string) ([]byte, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := &x509.Certificate{
+		SerialNumber: big.NewInt(42),
+		DNSNames:     dnsNames,
+		NotBefore:    now.Add(-time.Minute),
+		NotAfter:     now.Add(24 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tpl, tpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+}

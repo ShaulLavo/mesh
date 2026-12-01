@@ -508,6 +508,66 @@ func TestLegacyCutoverVerifiesExactTokenPreconditionsAndSetupClaims(t *testing.T
 		}
 	})
 
+	t.Run("invalid legacy upload ID fails preflight before stopping worker", func(t *testing.T) {
+		stateDir := compactSocketTempDir(t)
+		sessionsDir := filepath.Join(stateDir, sessionsDirectoryName)
+		if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		store, err := storage.Open(context.Background(), filepath.Join(stateDir, databaseName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		_, meshKey, err := identity.LoadOrCreate(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerID := base64.RawURLEncoding.EncodeToString(meshKey.Public().(ed25519.PublicKey))
+
+		sessionDir := filepath.Join(sessionsDir, "LAPP4")
+		if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := worker.WriteMeta(sessionDir, worker.Meta{
+			ID: "LAPP4", Label: "app 7k3d", PID: 999999, State: worker.StateExited, Command: []string{"true"}, Cwd: stateDir,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		markerPath := filepath.Join(sessionsDir, paths.Owner("LAPP4"))
+		if err := os.WriteFile(markerPath, []byte("app 7k3d\n0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		originJSON, _ := json.Marshal(map[string]any{
+			"launched": map[string]any{
+				"7k3d": []map[string]any{
+					{"id": "LAPP4", "label": "app 7k3d", "token": "0123456789abcdef0123456789abcdef", "gen": 1},
+				},
+			},
+			// Invalid upload ID (>128 bytes) MUST fail typed preflight BEFORE stopping/unlinking LAPP4.
+			"receipts": map[string]any{
+				strings.Repeat("x", 129): map[string]any{
+					"digest": "sha256:abc",
+					"record": map[string]any{
+						"id":         "7k3d",
+						"owner":      ownerID,
+						"expires_at": now.Add(time.Hour).Format(time.RFC3339),
+					},
+				},
+			},
+		})
+		_ = store.SaveAppState(context.Background(), "apps.origin", originJSON)
+
+		lc := &lifecycle{sessionsDir: sessionsDir}
+		if err := runLegacyAppCutover(context.Background(), store, lc, ownerID, now); err == nil {
+			t.Fatal("cutover with invalid legacy upload ID unexpectedly succeeded")
+		}
+		if _, err := os.Stat(markerPath); err != nil {
+			t.Fatalf("verified worker marker was removed despite invalid legacy upload ID: %v", err)
+		}
+	})
+
 	t.Run("setup worker without ownership claim evidence is untouched", func(t *testing.T) {
 		stateDir := compactSocketTempDir(t)
 		sessionsDir := filepath.Join(stateDir, sessionsDirectoryName)
@@ -742,6 +802,65 @@ func TestPublisherRejectsIncompleteServingConfigAndUploadBeforeStaging(t *testin
 	}
 	if handleCalled.Load() {
 		t.Fatal("upload.begin invoked holder despite missing serving path")
+	}
+
+	// 3. Publisher rejects upload.begin until ingress is verified AND wildcard cert covers configured app domains.
+	domains := domainpolicy.Domains()
+	tokenFile := filepath.Join(t.TempDir(), "cf.token")
+	if err := os.WriteFile(tokenFile, []byte("test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var cachePEM func(context.Context, []byte, []byte) (string, error)
+	wildcards := make([]string, 0, len(domains))
+	zones := make([]privatetls.ZoneConfig, 0, len(domains))
+	for _, domain := range domains {
+		wildcards = append(wildcards, "*."+domain)
+		zones = append(zones, privatetls.ZoneConfig{Domain: domain, TokenFile: tokenFile})
+	}
+	liveMgr, err := privatetls.NewManager(privatetls.ManagerOptions{
+		StateDir: t.TempDir(),
+		Config: privatetls.Config{
+			Environment: privatetls.EnvironmentLive,
+			Email:       "test@mesh.test",
+			AcceptTerms: true,
+			SANs:        wildcards,
+			Zones:       zones,
+		},
+		OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(liveMgr.Close)
+	tlsRT := wrapPrivateTLSManager(liveMgr, time.Now)
+	gatedCtrl := &appController{
+		holder: fakeAppControlTarget(func(context.Context, apps.Request) (apps.Result, error) {
+			return apps.Result{UploadID: strings.Repeat("b", 43)}, nil
+		}),
+		checkServing: func() error {
+			return tlsRT.CheckAppServingReady(domains)
+		},
+	}
+	// Before ingress verification and before wildcard cert is cached -> rejected.
+	if _, _, err := gatedCtrl.HandleControl(localCtx, protocol.Control{Type: protocol.TypeAppRequest, RequestID: "r2", App: payload}); err == nil {
+		t.Fatal("upload.begin succeeded before ingress and wildcard cert readiness")
+	}
+	// Exact leaf without wildcard SAN still rejected even after ingress ready.
+	exactPEM, exactKey := daemonTestMultiSANKeyPair(t, 401, time.Now().UTC(), "mesh-probe."+domains[0])
+	if _, err := cachePEM(t.Context(), exactPEM, exactKey); err != nil {
+		t.Fatal(err)
+	}
+	liveMgr.MarkIngressReady()
+	if _, _, err := gatedCtrl.HandleControl(localCtx, protocol.Control{Type: protocol.TypeAppRequest, RequestID: "r3", App: payload}); err == nil {
+		t.Fatal("upload.begin succeeded with exact cert instead of wildcard cert")
+	}
+	// Caching the wildcard cert covering all configured app domains unlocks upload admission.
+	wildPEM, wildKey := daemonTestMultiSANKeyPair(t, 402, time.Now().UTC(), wildcards...)
+	if _, err := cachePEM(t.Context(), wildPEM, wildKey); err != nil {
+		t.Fatal(err)
+	}
+	if _, handled, err := gatedCtrl.HandleControl(localCtx, protocol.Control{Type: protocol.TypeAppRequest, RequestID: "r4", App: payload}); !handled || err != nil {
+		t.Fatalf("upload.begin after ingress + wildcard cert = handled=%v err=%v", handled, err)
 	}
 }
 
