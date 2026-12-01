@@ -36,9 +36,12 @@ trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; [ ! -f "$TEST_ROOT/daemon.log" ] || tail -20 "$TEST_ROOT/daemon.log" >&2; exit 1; }
 
 wait_for_socket() {
-  for _ in $(seq 100); do
+  for _ in $(seq 200); do
     kill -0 "$DAEMON_PID" 2>/dev/null || return 1
-    [ -S "$MESH_STATE_DIR/daemon.sock" ] && return 0
+    if host_private_name >/dev/null 2>&1 \
+      && python3 -c 'import socket,sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 0.2).close()' "$HTTPS_PORT" 2>/dev/null; then
+      return 0
+    fi
     sleep 0.05
   done
   return 1
@@ -150,7 +153,12 @@ MESH_INTEGRATION_TLS_CERT="$TEST_ROOT/live-one.crt" MESH_INTEGRATION_TLS_KEY="$T
 DAEMON_PID=$!
 wait_for_socket || fail "live daemon did not start: $(<"$TEST_ROOT/daemon.log")"
 upsert_service || fail "service upsert"
-LIVE_PRIVATE_NAME=$(host_private_name) || fail "query host.info in live"
+LIVE_PRIVATE_NAME=""
+for _ in $(seq 100); do
+  LIVE_PRIVATE_NAME=$(host_private_name) || fail "query host.info in live"
+  [ -n "$LIVE_PRIVATE_NAME" ] && break
+  sleep 0.05
+done
 [ "$LIVE_PRIVATE_NAME" = "$PRIVATE_NAME" ] || fail "verified private name was $LIVE_PRIVATE_NAME"
 BODY=$(curl --haproxy-clientip 100.64.0.9 --noproxy '*' --fail --silent --max-time 2 --cacert "$TEST_ROOT/live-one.crt" \
   --resolve "$PRIVATE_NAME:$HTTPS_PORT:127.0.0.1" "https://$PRIVATE_NAME:$HTTPS_PORT/site/") || fail "HTTPS service request"

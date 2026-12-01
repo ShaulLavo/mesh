@@ -54,16 +54,6 @@ mapfile -t PORTS <"$TEST_ROOT/ports"
 CONTROL_PORT=${PORTS[0]}
 PROXY_PORT=${PORTS[1]}
 
-wait_for_socket() {
-  local pid=$1 path=$2
-  for _ in $(seq 100); do
-    kill -0 "$pid" 2>/dev/null || return 1
-    [ -S "$path" ] && return 0
-    sleep 0.05
-  done
-  return 1
-}
-
 start_daemon() {
   env MESH_STATE_DIR="$ORIGIN_STATE" \
     MESH_FAKE_TAILSCALE_BIN="$REPO_ROOT/integration/helpers/fake_tailscale" \
@@ -75,7 +65,7 @@ start_daemon() {
     "$MESH_APP" daemon --tailnet-port "$CONTROL_PORT" --https-port "$PROXY_PORT" --tailscale-serve-proxy-protocol \
       --tls-config "$TEST_ROOT/tls-config.json" --apps --app-data-root "$WORKLOAD" >>"$TEST_ROOT/daemon.log" 2>&1 &
   DAEMON_PID=$!
-  wait_for_socket "$DAEMON_PID" "$ORIGIN_STATE/daemon.sock" || fail 'daemon startup'
+  wait_for_app_daemon "$DAEMON_PID" "$ORIGIN_STATE" "$PROXY_PORT" || fail 'daemon startup'
 }
 
 start_daemon
