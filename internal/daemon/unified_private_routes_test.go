@@ -11,6 +11,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
@@ -568,6 +569,11 @@ func TestLegacyCutoverVerifiesExactTokenPreconditionsAndSetupClaims(t *testing.T
 		}
 	})
 
+	t.Run("nonempty destination owner receipt fails preflight before stopping worker", func(t *testing.T) {
+		checkCutoverNonemptyReceiptBlocked(t, false)
+		checkCutoverNonemptyReceiptBlocked(t, true)
+	})
+
 	t.Run("setup worker without ownership claim evidence is untouched", func(t *testing.T) {
 		stateDir := compactSocketTempDir(t)
 		sessionsDir := filepath.Join(stateDir, sessionsDirectoryName)
@@ -1013,4 +1019,77 @@ func TestTailscaleServeRequiresLiveCertificatesBeforeSwitchingForward(t *testing
 			t.Fatalf("daemon run error: %v", err)
 		}
 	})
+}
+
+func checkCutoverNonemptyReceiptBlocked(t *testing.T, sameOwner bool) {
+	t.Helper()
+	stateDir := compactSocketTempDir(t)
+	sessionsDir := filepath.Join(stateDir, sessionsDirectoryName)
+	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store, err := storage.Open(context.Background(), filepath.Join(stateDir, databaseName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	_, meshKey, err := identity.LoadOrCreate(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := base64.RawURLEncoding.EncodeToString(meshKey.Public().(ed25519.PublicKey))
+	receiptOwner := ownerID
+	if !sameOwner {
+		_, otherKey, keyErr := identity.LoadOrCreate(t.TempDir())
+		if keyErr != nil {
+			t.Fatal(keyErr)
+		}
+		receiptOwner = base64.RawURLEncoding.EncodeToString(otherKey.Public().(ed25519.PublicKey))
+	}
+	// Seed a pre-existing typed owner receipt while app_registry_import is absent.
+	if err := store.WithAppWriteTx(context.Background(), storage.AppWriteOptions{}, func(tx *sql.Tx) error {
+		return storage.UpsertOwnerReceiptTx(context.Background(), tx, storage.AppOwnerReceipt{
+			OwnerID:    receiptOwner,
+			Sequence:   99,
+			RequestID:  strings.Repeat("r", 43),
+			BodyDigest: "sha256:existing",
+			ResultJSON: []byte(`{"preserved":true}`),
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sessionDir := filepath.Join(sessionsDir, "LAPP5")
+	if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.WriteMeta(sessionDir, worker.Meta{
+		ID: "LAPP5", Label: "app 7k3d", PID: 999999, State: worker.StateExited, Command: []string{"true"}, Cwd: stateDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	markerPath := filepath.Join(sessionsDir, paths.Owner("LAPP5"))
+	if err := os.WriteFile(markerPath, []byte("app 7k3d\n0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	originJSON, _ := json.Marshal(map[string]any{
+		"launched": map[string]any{
+			"7k3d": []map[string]any{
+				{"id": "LAPP5", "label": "app 7k3d", "token": "0123456789abcdef0123456789abcdef", "gen": 1},
+			},
+		},
+	})
+	_ = store.SaveAppState(context.Background(), "apps.origin", originJSON)
+
+	lc := &lifecycle{sessionsDir: sessionsDir}
+	if err := runLegacyAppCutover(context.Background(), store, lc, ownerID, time.Now().UTC()); err == nil {
+		t.Fatalf("sameOwner=%v: cutover with nonempty app_registry_owner_receipts unexpectedly succeeded", sameOwner)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Fatalf("sameOwner=%v: verified worker marker was removed despite nonempty destination table: %v", sameOwner, err)
+	}
+	got, ok, err := store.GetOwnerReceipt(context.Background(), receiptOwner)
+	if err != nil || !ok || got.Sequence != 99 {
+		t.Fatalf("sameOwner=%v: existing receipt modified: got=%+v ok=%v err=%v", sameOwner, got, ok, err)
+	}
 }

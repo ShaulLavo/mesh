@@ -222,7 +222,8 @@ func (m *Manager) ViewHostReady(host string, now time.Time) bool {
 	return m.HostCertificateValid(host, now)
 }
 
-// HostCertificateValid reports whether host currently has a valid cached certificate.
+// HostCertificateValid reports whether host currently has a valid cached certificate
+// that CertMagic's handshake selection would serve.
 func (m *Manager) HostCertificateValid(host string, now time.Time) bool {
 	if m == nil || m.cache == nil {
 		return false
@@ -231,17 +232,13 @@ func (m *Manager) HostCertificateValid(host string, now time.Time) bool {
 	if sni == "" || !MatchesAllowedSAN(sni, m.sans) {
 		return false
 	}
-	for _, cert := range m.cache.AllMatchingCertificates(sni) {
-		if validCertMatchesSAN(cert, sni, now) {
-			return true
-		}
-	}
-	return false
+	return m.certReadyForTarget(sni, now)
 }
 
-// SANCovered reports whether a currently valid cached certificate directly
-// covers san. Wildcard authorities ("*.domain") require an actual wildcard SAN
-// on the leaf certificate rather than an exact subdomain leaf.
+// SANCovered reports whether CertMagic's handshake selection would serve a
+// currently valid cached certificate for san. Wildcard authorities ("*.domain")
+// require an actual wildcard SAN on the leaf certificate rather than an exact
+// subdomain leaf.
 func (m *Manager) SANCovered(san string, now time.Time) bool {
 	if m == nil || m.cache == nil {
 		return false
@@ -250,7 +247,55 @@ func (m *Manager) SANCovered(san string, now time.Time) bool {
 	if target == "" {
 		return false
 	}
-	for _, cert := range m.cache.AllMatchingCertificates(target) {
+	return m.certReadyForTarget(target, now)
+}
+
+func (m *Manager) certReadyForTarget(target string, now time.Time) bool {
+	all := m.cache.AllMatchingCertificates(target)
+	if len(all) == 0 {
+		return false
+	}
+	// CertMagic selects exact matches ahead of wildcard matches and never falls
+	// through to a wildcard when an exact-matching certificate is cached (even
+	// if expired). Mirror that tier precedence so readiness matches handshakes.
+	var exact []certmagic.Certificate
+	for _, cert := range all {
+		if certHasExactName(cert, target) {
+			exact = append(exact, cert)
+		}
+	}
+	if len(exact) > 0 {
+		return anyValidCertForSAN(exact, target, now)
+	}
+	if strings.HasPrefix(target, "*.") {
+		return false
+	}
+	return anyValidCertForSAN(all, target, now)
+}
+
+func certHasExactName(cert certmagic.Certificate, target string) bool {
+	if len(cert.Names) > 0 {
+		for _, name := range cert.Names {
+			if canonicalSNI(name) == target {
+				return true
+			}
+		}
+		return false
+	}
+	leaf := leafCertificate(cert.Certificate)
+	if leaf == nil {
+		return false
+	}
+	for _, dnsName := range leaf.DNSNames {
+		if canonicalSNI(dnsName) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func anyValidCertForSAN(certs []certmagic.Certificate, target string, now time.Time) bool {
+	for _, cert := range certs {
 		if validCertMatchesSAN(cert, target, now) {
 			return true
 		}
@@ -325,9 +370,13 @@ func (m *Manager) AppDomainsReady(domains []string, now time.Time) error {
 		return errors.New("privatetls: no deployment domains configured")
 	}
 	for _, domain := range domains {
-		wildcard := "*." + canonicalSNI(domain)
+		canonical := canonicalSNI(domain)
+		wildcard := "*." + canonical
 		if !slices.Contains(m.sans, wildcard) || !m.SANCovered(wildcard, now) {
 			return fmt.Errorf("privatetls: wildcard certificate covering %s is not ready", wildcard)
+		}
+		if !m.HostCertificateValid("apps."+canonical, now) {
+			return fmt.Errorf("privatetls: management host certificate for apps.%s is not ready", canonical)
 		}
 	}
 	return nil

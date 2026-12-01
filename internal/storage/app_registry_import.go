@@ -309,13 +309,16 @@ func buildLegacyImportPlan(ctx context.Context, tx *sql.Tx, opts LegacyAppImport
 }
 
 func validateLegacyImportPlan(ctx context.Context, tx *sql.Tx, plan *legacyImportPlan) error {
-	if err := validateLegacyPlanLabels(ctx, tx, plan.labels); err != nil {
+	if err := requireEmptyDestinationTablesTx(ctx, tx); err != nil {
 		return err
 	}
-	if err := validateLegacyPlanApps(ctx, tx, plan); err != nil {
+	if err := validateLegacyPlanLabels(plan.labels); err != nil {
 		return err
 	}
-	if err := validateLegacyPlanHostnames(ctx, tx, plan); err != nil {
+	if err := validateLegacyPlanApps(plan); err != nil {
+		return err
+	}
+	if err := validateLegacyPlanHostnames(plan); err != nil {
 		return err
 	}
 	for _, receipt := range plan.receipts {
@@ -323,10 +326,29 @@ func validateLegacyImportPlan(ctx context.Context, tx *sql.Tx, plan *legacyImpor
 			return fmt.Errorf("storage: validate legacy receipt %s: %w", receipt.OwnerID, err)
 		}
 	}
-	return validateLegacyPlanUploads(ctx, tx, plan)
+	return validateLegacyPlanUploads(plan)
 }
 
-func validateLegacyPlanLabels(ctx context.Context, tx *sql.Tx, labels map[string]AppLabelRow) error {
+func requireEmptyDestinationTablesTx(ctx context.Context, tx *sql.Tx) error {
+	for _, table := range []string{
+		"app_registry_labels",
+		"app_registry_apps",
+		"app_registry_hostnames",
+		"app_registry_owner_receipts",
+		"app_registry_uploads",
+	} {
+		var count int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count); err != nil {
+			return fmt.Errorf("storage: check destination table %s: %w", table, err)
+		}
+		if count != 0 {
+			return fmt.Errorf("storage: destination table %s has %d existing rows before legacy import", table, count)
+		}
+	}
+	return nil
+}
+
+func validateLegacyPlanLabels(labels map[string]AppLabelRow) error {
 	for _, label := range labels {
 		if err := ValidateAppLabel(label.Label); err != nil {
 			return fmt.Errorf("storage: validate legacy label %q: %w", label.Label, err)
@@ -339,18 +361,11 @@ func validateLegacyPlanLabels(ctx context.Context, tx *sql.Tx, labels map[string
 		if label.FinalStatus != "" && label.FinalStatus != "expired" && label.FinalStatus != "deleted" {
 			return fmt.Errorf("storage: invalid legacy label final status %q for %s", label.FinalStatus, label.Label)
 		}
-		var exists bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_labels WHERE label = ?)", label.Label).Scan(&exists); err != nil {
-			return fmt.Errorf("storage: check existing label %s: %w", label.Label, err)
-		}
-		if exists {
-			return fmt.Errorf("storage: legacy label %s conflicts with existing app_registry_labels row", label.Label)
-		}
 	}
 	return nil
 }
 
-func validateLegacyPlanApps(ctx context.Context, tx *sql.Tx, plan *legacyImportPlan) error {
+func validateLegacyPlanApps(plan *legacyImportPlan) error {
 	for _, app := range plan.apps {
 		if err := validateAppRow(app); err != nil {
 			return fmt.Errorf("storage: validate legacy app %s: %w", app.Label, err)
@@ -359,18 +374,11 @@ func validateLegacyPlanApps(ctx context.Context, tx *sql.Tx, plan *legacyImportP
 		if !ok || lbl.OwnerID != app.OwnerID {
 			return fmt.Errorf("storage: legacy app %s missing owner-qualified label claim", app.Label)
 		}
-		var exists bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_apps WHERE label = ?)", app.Label).Scan(&exists); err != nil {
-			return fmt.Errorf("storage: check existing app %s: %w", app.Label, err)
-		}
-		if exists {
-			return fmt.Errorf("storage: legacy app %s conflicts with existing app_registry_apps row", app.Label)
-		}
 	}
 	return nil
 }
 
-func validateLegacyPlanHostnames(ctx context.Context, tx *sql.Tx, plan *legacyImportPlan) error {
+func validateLegacyPlanHostnames(plan *legacyImportPlan) error {
 	for _, host := range plan.hostnames {
 		if err := ValidateStoredHostname(host.Hostname); err != nil {
 			return fmt.Errorf("storage: validate legacy hostname %q: %w", host.Hostname, err)
@@ -384,18 +392,11 @@ func validateLegacyPlanHostnames(ctx context.Context, tx *sql.Tx, plan *legacyIm
 				return fmt.Errorf("storage: legacy hostname %s references unowned label %s", host.Hostname, host.AppLabel)
 			}
 		}
-		var exists bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_hostnames WHERE hostname = ?)", host.Hostname).Scan(&exists); err != nil {
-			return fmt.Errorf("storage: check existing hostname %s: %w", host.Hostname, err)
-		}
-		if exists {
-			return fmt.Errorf("storage: legacy hostname %s conflicts with existing app_registry_hostnames row", host.Hostname)
-		}
 	}
 	return nil
 }
 
-func validateLegacyPlanUploads(ctx context.Context, tx *sql.Tx, plan *legacyImportPlan) error {
+func validateLegacyPlanUploads(plan *legacyImportPlan) error {
 	for _, upload := range plan.uploads {
 		if err := validateAppUpload(upload); err != nil {
 			return fmt.Errorf("storage: validate legacy upload %q: %w", upload.UploadID, err)
@@ -405,13 +406,6 @@ func validateLegacyPlanUploads(ctx context.Context, tx *sql.Tx, plan *legacyImpo
 			if !ok || lbl.OwnerID != upload.OwnerID {
 				return fmt.Errorf("storage: legacy upload %s references unowned label %s", upload.UploadID, upload.AppLabel)
 			}
-		}
-		var exists bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_uploads WHERE upload_id = ?)", upload.UploadID).Scan(&exists); err != nil {
-			return fmt.Errorf("storage: check existing upload %s: %w", upload.UploadID, err)
-		}
-		if exists {
-			return fmt.Errorf("storage: legacy upload %s conflicts with existing app_registry_uploads row", upload.UploadID)
 		}
 	}
 	return nil

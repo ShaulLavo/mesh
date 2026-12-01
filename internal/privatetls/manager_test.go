@@ -618,9 +618,47 @@ func TestColdStartReadinessAndWildcardCoverage(t *testing.T) {
 	if err := mgr.AppDomainsReady([]string{"shaulavo.dev"}, now); err != nil {
 		t.Fatalf("AppDomainsReady with wildcard cert failed: %v", err)
 	}
+
+	// An expired exact leaf shadowing the wildcard must fail readiness just as
+	// CertMagic's handshake selection serves the expired exact leaf.
+	expMgr, err := NewManager(ManagerOptions{
+		StateDir: t.TempDir(),
+		Config: Config{
+			Environment: EnvironmentLive,
+			Email:       "ops@shaulavo.dev",
+			AcceptTerms: true,
+			SANs:        []string{"*.shaulavo.dev", "pc.shaulavo.dev"},
+			Zones:       []ZoneConfig{{Domain: "shaulavo.dev", TokenFile: tok}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(expMgr.Close)
+	if _, err := expMgr.magic.CacheUnmanagedCertificatePEMBytes(context.Background(), wildCert, wildKey, nil); err != nil {
+		t.Fatal(err)
+	}
+	expiredCert, expiredKey := selfSignedTestCertPEMWindow(t, now.Add(-48*time.Hour), now.Add(-time.Hour), "pc.shaulavo.dev")
+	if _, err := expMgr.magic.CacheUnmanagedCertificatePEMBytes(context.Background(), expiredCert, expiredKey, nil); err != nil {
+		t.Fatal(err)
+	}
+	if expMgr.HostCertificateValid("pc.shaulavo.dev", now) {
+		t.Fatal("HostCertificateValid returned true despite expired exact leaf shadowing wildcard")
+	}
+	if expMgr.SANCovered("pc.shaulavo.dev", now) {
+		t.Fatal("SANCovered returned true despite expired exact leaf shadowing wildcard")
+	}
+	if err := expMgr.LiveCertificatesReady(now); err == nil {
+		t.Fatal("LiveCertificatesReady returned nil despite expired exact leaf shadowing wildcard")
+	}
 }
 
 func selfSignedTestCertPEM(t *testing.T, now time.Time, dnsNames ...string) ([]byte, []byte) {
+	t.Helper()
+	return selfSignedTestCertPEMWindow(t, now.Add(-time.Minute), now.Add(24*time.Hour), dnsNames...)
+}
+
+func selfSignedTestCertPEMWindow(t *testing.T, notBefore, notAfter time.Time, dnsNames ...string) ([]byte, []byte) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -629,8 +667,8 @@ func selfSignedTestCertPEM(t *testing.T, now time.Time, dnsNames ...string) ([]b
 	tpl := &x509.Certificate{
 		SerialNumber: big.NewInt(42),
 		DNSNames:     dnsNames,
-		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     now.Add(24 * time.Hour),
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
