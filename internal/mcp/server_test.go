@@ -1,12 +1,15 @@
 package mcp
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -308,4 +311,225 @@ func TestServerFailureEnvelopePropagation(t *testing.T) {
 	if env.Status != agentapi.StatusError || len(env.Errors) != 1 || env.Errors[0].Code != agentapi.AccessDenied {
 		t.Fatalf("unexpected error envelope: %+v", env)
 	}
+}
+
+func TestServerRejectsDuplicateJSONArgumentKeys(t *testing.T) {
+	var runCalls atomic.Int32
+	controls := &stubControls{
+		runFn: func(_ context.Context, _ RunRequest) (CallOutcome, error) {
+			runCalls.Add(1)
+			return CallOutcome{}, nil
+		},
+	}
+	server, err := NewServer(ServerOptions{Version: "0.1.0-test", Controls: controls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverIn, clientOut := io.Pipe()
+	clientIn, serverOut := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeStdio(t.Context(), server, serverIn, serverOut)
+	}()
+	t.Cleanup(func() {
+		_ = clientOut.Close()
+		_ = clientIn.Close()
+		<-done
+	})
+
+	scanner := bufio.NewScanner(clientIn)
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	roundTrip := func(line string) string {
+		t.Helper()
+		if _, err := io.WriteString(clientOut, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		if !scanner.Scan() {
+			t.Fatalf("scanner stopped: %v", scanner.Err())
+		}
+		return scanner.Text()
+	}
+
+	_ = roundTrip(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"dup","version":"1"}}}`)
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		line string
+	}{
+		{
+			name: "duplicate_command",
+			line: `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":"` + testContext + `","command":"echo first","command":"echo second"}}}`,
+		},
+		{
+			name: "duplicate_nested_env",
+			line: `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":"` + testContext + `","command":"true","env":{"A":"1","A":"2"}}}}`,
+		},
+	}
+	for _, tc := range cases {
+		reply := roundTrip(tc.line)
+		if !strings.Contains(reply, `"isError":true`) || !strings.Contains(reply, `"usage.invalid"`) {
+			t.Fatalf("%s: expected usage.invalid tool error, got %s", tc.name, reply)
+		}
+	}
+	if got := runCalls.Load(); got != 0 {
+		t.Fatalf("controls.Run called %d times on duplicate JSON keys, want 0", got)
+	}
+}
+
+func TestServeStdioCancelsInFlightHandlerOnContextCancel(t *testing.T) {
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	controls := &stubControls{
+		runFn: func(ctx context.Context, _ RunRequest) (CallOutcome, error) {
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			return CallOutcome{}, ctx.Err()
+		},
+	}
+	server, err := NewServer(ServerOptions{Version: "0.1.0-test", Controls: controls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverIn, clientOut := io.Pipe()
+	clientIn, serverOut := io.Pipe()
+	serveCtx, cancelServe := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeStdio(serveCtx, server, serverIn, serverOut)
+	}()
+	t.Cleanup(func() {
+		cancelServe()
+		_ = clientOut.Close()
+		_ = clientIn.Close()
+	})
+
+	scanner := bufio.NewScanner(clientIn)
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"sig","version":"1"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if !scanner.Scan() {
+		t.Fatalf("init scan failed: %v", scanner.Err())
+	}
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":"`+testContext+`","command":"sleep 30"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not start")
+	}
+
+	cancelServe()
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight handler context was not cancelled when ServeStdio context cancelled")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("ServeStdio err = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeStdio did not return promptly after context cancel")
+	}
+}
+
+func TestServeStdioExitsOnEOFWithBackpressuredStdout(t *testing.T) {
+	writeStarted := make(chan struct{})
+	controls := &stubControls{
+		runFn: func(_ context.Context, req RunRequest) (CallOutcome, error) {
+			code := 0
+			big := strings.Repeat("x", 64<<10)
+			return CallOutcome{
+				Envelope: agentapi.Envelope{
+					Operation: RunOperation,
+					Status:    agentapi.StatusOK,
+					Data: RunResultData{
+						Target:      TargetMeta{HostID: req.Context.HostID, ContextID: req.Context.String()},
+						State:       RunStateExited,
+						Termination: agentapi.ExecutionTermination{Kind: "exit", Code: &code},
+						Stdout:      RunStreamData{Encoding: encodingUTF8, Data: big, TotalBytes: int64(len(big)), CloseReason: "eof"},
+						Stderr:      RunStreamData{Encoding: encodingUTF8, CloseReason: "eof"},
+					},
+				},
+			}, nil
+		},
+	}
+	server, err := NewServer(ServerOptions{Version: "0.1.0-test", Controls: controls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverIn, clientOut := io.Pipe()
+	clientIn, serverOut := io.Pipe()
+	var writes atomic.Int32
+	watchedOut := &notifySecondWriteCloser{
+		WriteCloser: serverOut,
+		writes:      &writes,
+		onSecond:    func() { close(writeStarted) },
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeStdio(t.Context(), server, serverIn, watchedOut)
+	}()
+	t.Cleanup(func() {
+		_ = clientOut.Close()
+		_ = clientIn.Close()
+	})
+
+	scanner := bufio.NewScanner(clientIn)
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"bp","version":"1"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if !scanner.Scan() {
+		t.Fatalf("init scan failed: %v", scanner.Err())
+	}
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":"`+testContext+`","command":"big"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-writeStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not reach blocked stdout write")
+	}
+
+	// Leave clientIn open and unread; close stdin.
+	if err := clientOut.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ServeStdio err on EOF with backpressured stdout = %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeStdio hung on stdin EOF while stdout write was blocked")
+	}
+}
+
+type notifySecondWriteCloser struct {
+	io.WriteCloser
+	writes   *atomic.Int32
+	onSecond func()
+}
+
+func (n *notifySecondWriteCloser) Write(p []byte) (int, error) {
+	if n.writes.Add(1) == 2 && n.onSecond != nil {
+		n.onSecond()
+	}
+	written, err := n.WriteCloser.Write(p)
+	if err != nil {
+		return written, fmt.Errorf("write test stdout: %w", err)
+	}
+	return written, nil
 }

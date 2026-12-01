@@ -100,8 +100,25 @@ func validateAgentHostInfo(host HostRecord, response protocol.Control) error {
 	return nil
 }
 
+type hostInfoLookup func(context.Context, HostRecord) (protocol.HostInfo, error)
+
 // resolveAgentHost never interprets session IDs, creates identity or synchronizes a connection book.
 func resolveAgentHost(ctx context.Context, value string, hosts []HostRecord, cached bool, dial HostDialer) (HostRecord, error) {
+	var lookup hostInfoLookup
+	if dial != nil {
+		lookup = func(callCtx context.Context, host HostRecord) (protocol.HostInfo, error) {
+			conn, info, err := openAgentHostInfo(callCtx, host, dial)
+			if err != nil {
+				return protocol.HostInfo{}, err
+			}
+			_ = conn.Close()
+			return info, nil
+		}
+	}
+	return resolveAgentHostWith(ctx, value, hosts, cached, lookup)
+}
+
+func resolveAgentHostWith(ctx context.Context, value string, hosts []HostRecord, cached bool, lookup hostInfoLookup) (HostRecord, error) {
 	state, err := paths.StateDirPath()
 	if err != nil {
 		return HostRecord{}, fmt.Errorf("locate passive target state: %w", err)
@@ -122,10 +139,10 @@ func resolveAgentHost(ctx context.Context, value string, hosts []HostRecord, cac
 	if _, finite := ctx.Deadline(); !finite {
 		return HostRecord{}, errors.New("passive name refresh requires a finite deadline")
 	}
-	if dial == nil {
+	if lookup == nil {
 		return HostRecord{}, errors.New("passive name refresh requires a dialer")
 	}
-	refreshed := refreshAgentNames(ctx, known, dial)
+	refreshed := refreshAgentNamesWith(ctx, known, lookup)
 	return matchAgentHost(value, refreshed)
 }
 
@@ -185,10 +202,10 @@ func matchAgentHost(value string, hosts []HostRecord) (HostRecord, error) {
 	return HostRecord{}, agentapi.Fail(agentapi.HostAmbiguous, "", value, "Machines share this name: "+strings.Join(ids, ", ")+". Pass an exact host ID.")
 }
 
-func refreshAgentNames(ctx context.Context, hosts []HostRecord, dial HostDialer) []HostRecord {
+func refreshAgentNamesWith(ctx context.Context, hosts []HostRecord, lookup hostInfoLookup) []HostRecord {
 	results := make(chan HostRecord, len(hosts))
 	for _, host := range hosts {
-		go refreshAgentName(ctx, host, dial, results)
+		go refreshAgentNameWith(ctx, host, lookup, results)
 	}
 	refreshed := make([]HostRecord, 0, len(hosts))
 	for range hosts {
@@ -202,15 +219,13 @@ func refreshAgentNames(ctx context.Context, hosts []HostRecord, dial HostDialer)
 	return refreshed
 }
 
-func refreshAgentName(ctx context.Context, host HostRecord, dial HostDialer, results chan<- HostRecord) {
+func refreshAgentNameWith(ctx context.Context, host HostRecord, lookup hostInfoLookup, results chan<- HostRecord) {
 	if host.local {
 		results <- host
 		return
 	}
 	host.targetName = ""
-	conn, info, err := openAgentHostInfo(ctx, host, dial)
-	if err == nil {
-		_ = conn.Close()
+	if info, err := lookup(ctx, host); err == nil {
 		host.MachineName, host.NameRevision, host.NameVerified = info.MachineName, info.NameRevision, true
 	}
 	results <- host

@@ -3,10 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"log/slog"
-	"os"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shaul/mesh/internal/agentapi"
@@ -39,30 +36,13 @@ func NewServer(opts ServerOptions) (*sdkmcp.Server, error) {
 			Capabilities: &sdkmcp.ServerCapabilities{Tools: &sdkmcp.ToolCapabilities{}},
 		},
 	)
+	server.AddReceivingMiddleware(
+		shutdownContextMiddleware(server),
+		strictToolArgsMiddleware(),
+	)
 	registerTools(server, opts.Controls)
 	return server, nil
 }
-
-// ServeStdio runs server over stdio, using the SDK's StdioTransport for os.Stdin/os.Stdout
-// and IOTransport when custom streams are injected in tests.
-func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser, stdout io.Writer) error {
-	var transport sdkmcp.Transport
-	if stdin == os.Stdin && stdout == os.Stdout {
-		transport = &sdkmcp.StdioTransport{}
-	} else {
-		transport = &sdkmcp.IOTransport{Reader: stdin, Writer: nopWriteCloser{Writer: stdout}}
-	}
-	if err := server.Run(ctx, transport); err != nil {
-		return fmt.Errorf("mcp: serve stdio: %w", err)
-	}
-	return nil
-}
-
-type nopWriteCloser struct {
-	io.Writer
-}
-
-func (nopWriteCloser) Close() error { return nil }
 
 func boolPtr(v bool) *bool { return &v }
 

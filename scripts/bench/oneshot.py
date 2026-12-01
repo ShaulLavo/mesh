@@ -313,21 +313,6 @@ def drop_warmups(samples, warmups):
     return samples[:warmups], samples[warmups:]
 
 
-def validate_mcp_exec_reply(reply):
-    if "error" in reply:
-        raise RuntimeError(f"MCP mesh_exec protocol error: {reply}")
-    result = reply.get("result")
-    if not isinstance(result, dict) or result.get("isError"):
-        raise RuntimeError(f"MCP mesh_exec returned tool error: {reply}")
-    data = result.get("structuredContent", {}).get("data", {})
-    if data.get("state") != "exited" or data.get("wait") != "completed":
-        raise RuntimeError(f"MCP mesh_exec did not complete cleanly: {data}")
-    termination = (data.get("result") or {}).get("termination") or {}
-    if termination.get("kind") != "exit" or termination.get("code") != 0:
-        raise RuntimeError(f"MCP mesh_exec exited non-zero: {data}")
-    return data
-
-
 def validate_server_wait_reply(reply):
     if reply.get("type") != "execution.receipt":
         raise RuntimeError(f"execution.wait unexpected reply type: {reply}")
@@ -2083,8 +2068,8 @@ def open_mcp_context(mcp_client, host_id, cwd, run_id, host_name):
             cwd,
             "--shell",
             "none",
-            "--timeout-ms",
-            "30000",
+            "--timeout",
+            "30s",
             "--json",
         ],
         env=mcp_client.env,
@@ -2112,27 +2097,15 @@ def validate_mcp_run_reply(reply):
     return data
 
 
-# MESH_TOOL picks the measured tool: "run" (bounded, no receipt).
+# MESH_TOOL is always "run" (bounded, no receipt).
 # RUN_PACE_SECONDS spaces runs outside the timed region so the
 # daemon's 10-per-second run rate never refuses a sample.
 MESH_TOOL = "run"
 RUN_PACE_SECONDS = 0.15
 
 
-def time_mcp_exec(mcp_client, ctx_handle, true_path, request_key):
-    if MESH_TOOL == "run":
-        return time_mcp_run(mcp_client, ctx_handle, true_path)
-    args = {
-        "context": ctx_handle,
-        "request_key": request_key,
-        "argv": [true_path],
-        "wait_ms": DEFAULT_WAIT_MS,
-    }
-    started = time.perf_counter_ns()
-    reply = mcp_client.call_tool("mesh_exec", args, timeout=HANG_CAP)
-    elapsed = (time.perf_counter_ns() - started) / 1_000_000_000
-    data = validate_mcp_exec_reply(reply)
-    return {"seconds": elapsed, "exit": 0, "state": data["state"], "wait": data["wait"]}
+def time_mcp_exec(mcp_client, ctx_handle, true_path, _request_key):
+    return time_mcp_run(mcp_client, ctx_handle, true_path)
 
 
 def time_mcp_run(mcp_client, ctx_handle, true_path):
@@ -2886,7 +2859,6 @@ def parse_args(argv=None):
     parser.add_argument("--mac-thread", default=os.environ.get("T3_THREAD_ID", "oneshot-bench"), help="thread ID for mac-queue.ts")
 
     # Internal flags used on remote hosts (agent and cleanup).
-    parser.add_argument("--tool", choices=("exec", "run"), default="run", help="MCP tool to measure: run (bounded, no receipt)")
     parser.add_argument("--remote-agent", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cleanup-scratch", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--self-clean", action="store_true", help=argparse.SUPPRESS)
@@ -2919,9 +2891,7 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
-    global MESH_TOOL
     args = parse_args(argv)
-    MESH_TOOL = args.tool
     if args.cleanup_scratch:
         return run_cleanup_scratch(args)
     if args.remote_agent:

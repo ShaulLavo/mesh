@@ -140,7 +140,7 @@ class OneshotPureLogicTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             oneshot.drop_warmups([1], -1)
 
-    def test_validate_mcp_exec_reply_accepts_completed_zero(self):
+    def test_validate_mcp_run_reply_accepts_exited_zero(self):
         good = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -149,26 +149,42 @@ class OneshotPureLogicTests(unittest.TestCase):
                 "structuredContent": {
                     "data": {
                         "state": "exited",
-                        "wait": "completed",
-                        "result": {"termination": {"kind": "exit", "code": 0}},
+                        "termination": {"kind": "exit", "code": 0},
                     }
                 },
             },
         }
-        self.assertEqual(oneshot.validate_mcp_exec_reply(good)["state"], "exited")
+        self.assertEqual(oneshot.validate_mcp_run_reply(good)["state"], "exited")
 
-    def test_validate_mcp_exec_reply_rejects_failures(self):
+    def test_validate_mcp_run_reply_rejects_failures(self):
         bad_cases = [
             {"error": {"code": -32603, "message": "boom"}},
             {"result": {"isError": True, "structuredContent": {}}},
-            {"result": {"isError": False, "structuredContent": {"data": {"state": "running", "wait": "timed_out"}}}},
+            {"result": {"isError": False, "structuredContent": {"data": {"state": "timed_out"}}}},
             {"result": {"isError": False, "structuredContent": {
-                "data": {"state": "exited", "wait": "completed", "result": {"termination": {"kind": "exit", "code": 1}}}
+                "data": {"state": "exited", "termination": {"kind": "exit", "code": 1}}
             }}},
         ]
         for case in bad_cases:
             with self.assertRaises(RuntimeError):
-                oneshot.validate_mcp_exec_reply(case)
+                oneshot.validate_mcp_run_reply(case)
+
+    def test_open_mcp_context_passes_duration_timeout_and_rejects_retired_tool_flag(self):
+        captured = {}
+
+        def fake_run(argv, **_kwargs):
+            captured["argv"] = argv
+            return subprocess.CompletedProcess(argv, 0, '{"data":{"handle":"mc1.h.c"}}', "")
+
+        fake_client = SimpleNamespace(binary=Path("/tmp/mesh"), env={"HOME": "/tmp"})
+        with patch.object(oneshot.subprocess, "run", side_effect=fake_run):
+            handle = oneshot.open_mcp_context(fake_client, "host-1", "/tmp", "run-1", "local")
+        self.assertEqual(handle, "mc1.h.c")
+        self.assertIn("--timeout", captured["argv"])
+        self.assertIn("30s", captured["argv"])
+        self.assertNotIn("--timeout-ms", captured["argv"])
+        with self.assertRaises(SystemExit):
+            oneshot.parse_args(["--tool", "exec"])
 
     def test_validate_server_wait_reply(self):
         good = {

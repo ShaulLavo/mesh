@@ -16,7 +16,7 @@ Each tool returns the standard Mesh agent envelope (`schemaVersion`, `operation`
 | --- | --- | --- | --- |
 | `mesh_hosts` | `hosts.list` | read-only, idempotent | List Mesh hosts, reachability, and capabilities |
 | `mesh_sessions` | `sessions.list` | read-only, idempotent | List terminal sessions on a host |
-| `mesh_run` | `execution.run` | destructive, open-world | Run one bounded command in an execution context |
+| `mesh_run` | `commands.run` | destructive, open-world | Run one bounded command in an execution context |
 | `mesh_jobs` | `jobs.list` | read-only, idempotent | List execution jobs in a context with cursor pagination |
 
 ## `mesh_hosts`
@@ -43,7 +43,7 @@ Arguments:
 
 Run one bounded command in an execution context and return its exit status and bounded output in one round trip. Requires `mesh mcp --identity NAME`. Pass a context handle (`mc1.<hostId>.<contextId>`) created with `mesh context open`.
 
-Pass exactly one of `command` (shell string, refused when context shell is `none`) or `argv` (direct executable array). Stdin is `/dev/null`. Cancelling the call (`notifications/cancelled`), closing stdin, or hitting `timeout_ms` terminates the command's process group. If the reply is lost after sending, `mesh_run` does not retry and returns an unknown outcome (`transport.outcome_unknown` / `execution.outcome_unknown`).
+Pass exactly one of `command` (shell string, refused when context shell is `none`) or `argv` (direct executable array). Stdin is `/dev/null`. Cancelling the call (`notifications/cancelled`), closing stdin, or hitting `timeout_ms` terminates the command's process group. If the reply is lost after sending, `mesh_run` does not retry and returns an unknown outcome (`request.outcome_unknown`).
 
 Arguments:
 - `context` (`string`, required): Opaque context handle (`mc1.<hostId>.<contextId>`).

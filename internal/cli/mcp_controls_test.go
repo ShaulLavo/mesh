@@ -36,6 +36,16 @@ func (c *closeCountingConn) Close() error {
 	return nil
 }
 
+func recordMaxActive(active, maxActive *atomic.Int32) {
+	cur := active.Add(1)
+	for {
+		prev := maxActive.Load()
+		if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+			return
+		}
+	}
+}
+
 func TestMCPHostPoolReuseConcurrencyAndIdleExpiry(t *testing.T) {
 	host := HostRecord{
 		ID:           inlineTestHost,
@@ -64,13 +74,7 @@ func TestMCPHostPoolReuseConcurrencyAndIdleExpiry(t *testing.T) {
 					Host: &protocol.HostInfo{ID: h.ID, MeshIdentity: h.MeshIdentity, MachineName: "pc", NameRevision: 1, ExecutionPipeSupported: true},
 				}, nil
 			}
-			cur := active.Add(1)
-			for {
-				prev := maxActive.Load()
-				if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
-					break
-				}
-			}
+			recordMaxActive(&active, &maxActive)
 			time.Sleep(15 * time.Millisecond)
 			active.Add(-1)
 			return protocol.Control{Type: protocol.TypeHostContextResult, Context: ctxReplyBytes}, nil
@@ -107,6 +111,115 @@ func TestMCPHostPoolReuseConcurrencyAndIdleExpiry(t *testing.T) {
 	}
 }
 
+func TestMCPHostPoolConcurrentHostInfoRace(t *testing.T) {
+	host := HostRecord{
+		ID:           inlineTestHost,
+		MeshIdentity: inlineTestHost,
+		MachineName:  "workstation",
+		NameRevision: 1,
+		Endpoint:     "ws://127.0.0.1:1/control/ws",
+	}
+
+	var revision atomic.Uint64
+	dial := func(_ context.Context, h HostRecord) (transport.Conn, error) {
+		return newPoolFixtureConn(func(req protocol.Control) (protocol.Control, error) {
+			if req.Type != protocol.TypeHostInfo {
+				return protocol.Control{Type: protocol.TypeError, ErrorCode: protocol.ErrorCodeUnknownControl, Message: "unexpected"}, nil
+			}
+			rev := revision.Add(1)
+			return protocol.Control{
+				Type: protocol.TypeHostInfoResult,
+				Host: &protocol.HostInfo{
+					ID:           h.ID,
+					MeshIdentity: h.MeshIdentity,
+					MachineName:  "workstation",
+					NameRevision: rev,
+				},
+			}, nil
+		}), nil
+	}
+
+	pool := newMCPHostPool(dial, time.Now)
+	defer pool.Close()
+
+	// Seed one idle connection so concurrent callers immediately reuse and refresh it.
+	if _, err := pool.HostInfo(t.Context(), host); err != nil {
+		t.Fatalf("seed HostInfo: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 25 {
+				info, err := pool.HostInfo(t.Context(), host)
+				if err != nil {
+					t.Errorf("HostInfo: %v", err)
+					return
+				}
+				if info.ID != host.ID || info.MachineName != "workstation" {
+					t.Errorf("unexpected HostInfo: %+v", info)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+type lostReplyConn struct {
+	mu          sync.Mutex
+	host        HostRecord
+	runWrites   *atomic.Int32
+	pendingResp *protocol.Control
+	failNext    bool
+}
+
+func (c *lostReplyConn) WriteFrame(frame protocol.Frame) error {
+	req, err := protocol.DecodeControl(frame.Payload)
+	if err != nil {
+		return fmt.Errorf("decode request: %w", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if req.Type == protocol.TypeHostInfo {
+		c.pendingResp = &protocol.Control{
+			Type:      protocol.TypeHostInfoResult,
+			RequestID: req.RequestID,
+			Host: &protocol.HostInfo{
+				ID:                        c.host.ID,
+				MeshIdentity:              c.host.MeshIdentity,
+				MachineName:               "remote",
+				NameRevision:              1,
+				ExecutionContextSupported: true,
+			},
+		}
+		return nil
+	}
+	c.runWrites.Add(1)
+	c.pendingResp = nil
+	c.failNext = true
+	return nil
+}
+
+func (c *lostReplyConn) ReadFrame() (protocol.Frame, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.failNext {
+		return protocol.Frame{}, io.EOF
+	}
+	if c.pendingResp == nil {
+		return protocol.Frame{}, io.EOF
+	}
+	payload, err := c.pendingResp.Encode()
+	c.pendingResp = nil
+	if err != nil {
+		return protocol.Frame{}, fmt.Errorf("encode response: %w", err)
+	}
+	return protocol.Frame{Kind: protocol.KindControl, Payload: payload}, nil
+}
+
+func (c *lostReplyConn) Close() error { return nil }
+
 func TestMCPRunUnknownOutcomeWithoutRetry(t *testing.T) {
 	root := t.TempDir()
 	cfg := filepath.Join(root, "config")
@@ -135,39 +248,60 @@ func TestMCPRunUnknownOutcomeWithoutRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var runAttempts atomic.Int32
-	dial := func(_ context.Context, h HostRecord) (transport.Conn, error) {
-		return newPoolFixtureConn(func(req protocol.Control) (protocol.Control, error) {
-			if req.Type == protocol.TypeHostInfo {
-				return protocol.Control{
-					Type: protocol.TypeHostInfoResult,
-					Host: &protocol.HostInfo{ID: h.ID, MeshIdentity: h.MeshIdentity, MachineName: "remote", NameRevision: 1, ExecutionContextSupported: true},
-				}, nil
+	for _, tc := range []struct {
+		name string
+		dial func(*atomic.Int32) HostDialer
+	}{
+		{
+			name: "write_error",
+			dial: func(attempts *atomic.Int32) HostDialer {
+				return func(_ context.Context, h HostRecord) (transport.Conn, error) {
+					return newPoolFixtureConn(func(req protocol.Control) (protocol.Control, error) {
+						if req.Type == protocol.TypeHostInfo {
+							return protocol.Control{
+								Type: protocol.TypeHostInfoResult,
+								Host: &protocol.HostInfo{ID: h.ID, MeshIdentity: h.MeshIdentity, MachineName: "remote", NameRevision: 1, ExecutionContextSupported: true},
+							}, nil
+						}
+						attempts.Add(1)
+						return protocol.Control{}, errors.New("lost reply after dispatch")
+					}), nil
+				}
+			},
+		},
+		{
+			name: "read_eof_after_write",
+			dial: func(attempts *atomic.Int32) HostDialer {
+				return func(_ context.Context, h HostRecord) (transport.Conn, error) {
+					return &lostReplyConn{host: h, runWrites: attempts}, nil
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var runAttempts atomic.Int32
+			dial := tc.dial(&runAttempts)
+			app := &application{dependencies: Dependencies{DialPassive: dial, Now: time.Now}}
+			pool := newMCPHostPool(dial, time.Now)
+			defer pool.Close()
+			controls := newMCPControls(app, pool, protocol.CallerCredential("mac1_0000000000000000000000000000000000000000000000000000000000000000"))
+
+			out, err := controls.Run(t.Context(), meshmcp.RunRequest{
+				Context:     meshmcp.ContextRef{HostID: inlineTestHost, ContextID: "0123456789abcdef0123456789abcdef"},
+				Argv:        []string{"/bin/true"},
+				TimeoutMS:   5000,
+				OutputBytes: 1024,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
 			}
-			runAttempts.Add(1)
-			return protocol.Control{}, errors.New("lost reply after dispatch")
-		}), nil
-	}
-
-	app := &application{dependencies: Dependencies{DialPassive: dial, Now: time.Now}}
-	pool := newMCPHostPool(dial, time.Now)
-	defer pool.Close()
-	controls := newMCPControls(app, pool, protocol.CallerCredential("mac1_0000000000000000000000000000000000000000000000000000000000000000"))
-
-	out, err := controls.Run(t.Context(), meshmcp.RunRequest{
-		Context:     meshmcp.ContextRef{HostID: inlineTestHost, ContextID: "0123456789abcdef0123456789abcdef"},
-		Argv:        []string{"/bin/true"},
-		TimeoutMS:   5000,
-		OutputBytes: 1024,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !out.IsError || len(out.Envelope.Errors) != 1 || out.Envelope.Errors[0].Code != agentapi.RequestOutcomeUnknown {
-		t.Fatalf("expected request.outcome_unknown, got %+v", out)
-	}
-	if runAttempts.Load() != 1 {
-		t.Fatalf("run attempts = %d, want 1 (must never retry)", runAttempts.Load())
+			if !out.IsError || len(out.Envelope.Errors) != 1 || out.Envelope.Errors[0].Code != agentapi.RequestOutcomeUnknown {
+				t.Fatalf("expected request.outcome_unknown, got %+v", out)
+			}
+			if runAttempts.Load() != 1 {
+				t.Fatalf("run attempts = %d, want 1 (must never retry)", runAttempts.Load())
+			}
+		})
 	}
 }
 
@@ -218,7 +352,7 @@ func BenchmarkN9WarmStdio(b *testing.B) {
 		machineName := "remote"
 		if host.local {
 			targetID = localID.ID
-			machineName = "local"
+			machineName = "workstation"
 		}
 		return newPoolFixtureConn(func(req protocol.Control) (protocol.Control, error) {
 			exchanges.Add(1)
@@ -296,52 +430,71 @@ func BenchmarkN9WarmStdio(b *testing.B) {
 
 	ctxHandle := protocol.ContextHandle(remoteHost.ID, "0123456789abcdef0123456789abcdef")
 
-	cases := []struct {
-		name string
-		tool string
-		args map[string]any
-	}{
-		{"hosts_live", "mesh_hosts", map[string]any{}},
-		{"sessions_remote", "mesh_sessions", map[string]any{"host": remoteHost.ID}},
-		{"jobs_remote", "mesh_jobs", map[string]any{"context": ctxHandle}},
-		{"run_remote", "mesh_run", map[string]any{"context": ctxHandle, "argv": []string{"/bin/true"}}},
+	cases := []warmStdioBenchCase{
+		{name: "hosts_live", tool: "mesh_hosts", args: map[string]any{}, wantExchanges: 2},
+		{name: "sessions_remote", tool: "mesh_sessions", args: map[string]any{"host": remoteHost.ID}, wantExchanges: 1},
+		{name: "jobs_remote", tool: "mesh_jobs", args: map[string]any{"context": ctxHandle}, wantExchanges: 1},
+		{name: "run_remote", tool: "mesh_run", args: map[string]any{"context": ctxHandle, "argv": []string{"/bin/true"}}, wantExchanges: 1},
 	}
 
 	nextID := 2
 	for _, tc := range cases {
-		makeLine := func() []byte {
-			id := nextID
-			nextID++
-			req := map[string]any{
-				"jsonrpc": "2.0",
-				"id":      id,
-				"method":  "tools/call",
-				"params":  map[string]any{"name": tc.tool, "arguments": tc.args},
-			}
-			raw, err := json.Marshal(req)
-			if err != nil {
-				b.Fatal(err)
-			}
-			return append(raw, '\n')
-		}
-		warmReply := roundTrip(makeLine())
-		if strings.Contains(string(warmReply), `"isError":true`) || strings.Contains(string(warmReply), `"error"`) {
-			b.Fatalf("warmup %s: %s", tc.name, warmReply)
-		}
-		b.Run(tc.name, func(b *testing.B) {
-			startDials := dials.Load()
-			startEx := exchanges.Load()
-			b.ReportAllocs()
-			b.ResetTimer()
-			for range b.N {
-				reply := roundTrip(makeLine())
-				if strings.Contains(string(reply), `"isError":true`) || strings.Contains(string(reply), `"error"`) {
-					b.Fatalf("%s: %s", tc.name, reply)
-				}
-			}
-			b.StopTimer()
-			b.ReportMetric(float64(dials.Load()-startDials)/float64(b.N), "dials/op")
-			b.ReportMetric(float64(exchanges.Load()-startEx)/float64(b.N), "exchanges/op")
-		})
+		runWarmStdioBenchCase(b, tc, &nextID, roundTrip, &dials, &exchanges)
 	}
+}
+
+type warmStdioBenchCase struct {
+	name          string
+	tool          string
+	args          map[string]any
+	wantExchanges int64
+}
+
+func assertHealthyWarmReply(b *testing.B, name string, reply []byte) {
+	b.Helper()
+	text := string(reply)
+	if strings.Contains(text, `"isError":true`) || strings.Contains(text, `"error"`) || !strings.Contains(text, `"status":"ok"`) {
+		b.Fatalf("%s unhealthy reply: %s", name, reply)
+	}
+}
+
+func makeWarmToolCallLine(b *testing.B, nextID *int, tool string, args map[string]any) []byte {
+	b.Helper()
+	id := *nextID
+	*nextID++
+	raw, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "tools/call",
+		"params":  map[string]any{"name": tool, "arguments": args},
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+	return append(raw, '\n')
+}
+
+func runWarmStdioBenchCase(b *testing.B, tc warmStdioBenchCase, nextID *int, roundTrip func([]byte) []byte, dials, exchanges *atomic.Int64) {
+	b.Helper()
+	assertHealthyWarmReply(b, "warmup "+tc.name, roundTrip(makeWarmToolCallLine(b, nextID, tc.tool, tc.args)))
+	b.Run(tc.name, func(b *testing.B) {
+		startDials := dials.Load()
+		startEx := exchanges.Load()
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			assertHealthyWarmReply(b, tc.name, roundTrip(makeWarmToolCallLine(b, nextID, tc.tool, tc.args)))
+		}
+		b.StopTimer()
+		gotDials := dials.Load() - startDials
+		gotEx := exchanges.Load() - startEx
+		if gotDials != 0 {
+			b.Fatalf("%s dialed %d times on warm pool, want 0", tc.name, gotDials)
+		}
+		if gotEx != tc.wantExchanges*int64(b.N) {
+			b.Fatalf("%s exchanges = %d, want %d", tc.name, gotEx, tc.wantExchanges*int64(b.N))
+		}
+		b.ReportMetric(float64(gotDials)/float64(b.N), "dials/op")
+		b.ReportMetric(float64(gotEx)/float64(b.N), "exchanges/op")
+	})
 }

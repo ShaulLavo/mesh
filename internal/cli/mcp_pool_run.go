@@ -51,18 +51,19 @@ func (p *mcpHostPool) ExchangeRun(ctx context.Context, host HostRecord, req prot
 	if err != nil {
 		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
 	}
+	info := entry.info
 	resp, reusable, err := exchangeOneFrame(ctx, entry.conn, req)
 	if err == nil {
 		err = validRunReply(resp, req.OutputBytes)
 	}
 	if err != nil {
 		p.abandon(entry.conn)
-		return protocol.Control{}, entry.info, err
+		return protocol.Control{}, info, err
 	}
 	// A valid reply is the run's result even when the call's cancellation
 	// fired as it arrived; only the connection it may be closing is dropped.
 	p.settleRunConnection(bucket, entry, reusable)
-	return resp, entry.info, nil
+	return resp, info, nil
 }
 
 func (p *mcpHostPool) settleRunConnection(bucket *mcpHostBucket, entry *mcpPooledConn, reusable bool) {

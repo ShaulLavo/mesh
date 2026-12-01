@@ -150,9 +150,9 @@ func (p *mcpHostPool) drainAllConnectionsLocked() []transport.Conn {
 	return conns
 }
 
-// ExchangeShort sends one short control request using the host's short-control budget.
-// When retryRead is true, a stale idle connection is redialed once before returning an error.
-func (p *mcpHostPool) ExchangeShort(ctx context.Context, host HostRecord, req protocol.Control, retryRead bool) (protocol.Control, protocol.HostInfo, error) {
+// ExchangeShort sends one short read control request using the host's short-control budget,
+// redialing once if a pooled idle connection turns out to be stale.
+func (p *mcpHostPool) ExchangeShort(ctx context.Context, host HostRecord, req protocol.Control) (protocol.Control, protocol.HostInfo, error) {
 	bucket, err := p.bucket(host)
 	if err != nil {
 		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
@@ -161,7 +161,7 @@ func (p *mcpHostPool) ExchangeShort(ctx context.Context, host HostRecord, req pr
 		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
 	}
 	defer func() { <-bucket.shortSlots }()
-	return p.exchangeIn(ctx, bucket, host, req, retryRead)
+	return p.exchangeIn(ctx, bucket, host, req)
 }
 
 // HostInfo probes or reuses a pinned connection to read host.info capabilities.
@@ -180,8 +180,9 @@ func (p *mcpHostPool) HostInfo(ctx context.Context, host HostRecord) (protocol.H
 		return protocol.HostInfo{}, &preDispatchError{err: err}
 	}
 	if !reused {
+		info := entry.info
 		p.checkin(bucket, entry)
-		return entry.info, nil
+		return info, nil
 	}
 	return p.refreshPooledHostInfo(ctx, bucket, host, entry)
 }
@@ -199,16 +200,18 @@ func (p *mcpHostPool) refreshPooledHostInfo(ctx context.Context, bucket *mcpHost
 		if dialErr != nil {
 			return protocol.HostInfo{}, &preDispatchError{err: dialErr}
 		}
+		info := fresh.info
 		p.checkin(bucket, fresh)
-		return fresh.info, nil
+		return info, nil
 	}
 	if err := validateAgentHostInfo(host, resp); err != nil {
 		p.discard(entry.conn)
 		return protocol.HostInfo{}, &preDispatchError{err: err}
 	}
-	entry.info = *resp.Host
+	info := *resp.Host
+	entry.info = info
 	p.checkin(bucket, entry)
-	return entry.info, nil
+	return info, nil
 }
 
 // HostContext reads host.context through the host's pooled short-control budget,
@@ -218,7 +221,7 @@ func (p *mcpHostPool) HostContext(ctx context.Context, host HostRecord, full boo
 	if err != nil {
 		return hostprofile.ContextReply{}, nil, fmt.Errorf("encode host context request: %w", err)
 	}
-	response, info, err := p.ExchangeShort(ctx, host, protocol.Control{Type: protocol.TypeHostContext, Context: data}, true)
+	response, info, err := p.ExchangeShort(ctx, host, protocol.Control{Type: protocol.TypeHostContext, Context: data})
 	if err != nil {
 		if info.ID != "" {
 			return hostprofile.ContextReply{}, &info, err
@@ -244,7 +247,7 @@ func (p *mcpHostPool) HostContext(ctx context.Context, host HostRecord, full boo
 	return reply, &info, nil
 }
 
-func (p *mcpHostPool) exchangeIn(ctx context.Context, bucket *mcpHostBucket, host HostRecord, req protocol.Control, retryRead bool) (protocol.Control, protocol.HostInfo, error) {
+func (p *mcpHostPool) exchangeIn(ctx context.Context, bucket *mcpHostBucket, host HostRecord, req protocol.Control) (protocol.Control, protocol.HostInfo, error) {
 	var err error
 	if req.RequestID == "" {
 		req.RequestID, err = newDaemonRequestID()
@@ -256,26 +259,28 @@ func (p *mcpHostPool) exchangeIn(ctx context.Context, bucket *mcpHostBucket, hos
 	if err != nil {
 		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
 	}
+	info := entry.info
 	resp, err := controlRequest(ctx, entry.conn, req)
 	if err == nil {
 		p.checkin(bucket, entry)
-		return resp, entry.info, nil
+		return resp, info, nil
 	}
 	p.discard(entry.conn)
-	if !reused || !retryRead || ctx.Err() != nil {
-		return protocol.Control{}, entry.info, err
+	if !reused || ctx.Err() != nil {
+		return protocol.Control{}, info, err
 	}
 	fresh, _, dialErr := p.checkoutFresh(ctx, host)
 	if dialErr != nil {
 		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: dialErr}
 	}
+	freshInfo := fresh.info
 	resp, err = controlRequest(ctx, fresh.conn, req)
 	if err != nil {
 		p.discard(fresh.conn)
-		return protocol.Control{}, fresh.info, err
+		return protocol.Control{}, freshInfo, err
 	}
 	p.checkin(bucket, fresh)
-	return resp, fresh.info, nil
+	return resp, freshInfo, nil
 }
 
 func (p *mcpHostPool) bucket(host HostRecord) (*mcpHostBucket, error) {

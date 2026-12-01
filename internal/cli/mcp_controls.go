@@ -264,9 +264,6 @@ func (c *mcpControls) Run(ctx context.Context, req meshmcp.RunRequest) (meshmcp.
 	control := meshmcp.RunControl(req)
 	control.Caller = c.caller
 	target := &meshmcp.TargetMeta{HostID: host.ID, HostName: HostLabel(host), ContextID: req.Context.String()}
-	if err := validateControlBeforeSend(&control); err != nil {
-		return failOutcome(meshmcp.RunOperation, target, agentapi.Usage(meshmcp.RunOperation, err.Error()).Err), nil
-	}
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+runReplyGrace)
 	defer cancel()
 	resp, info, err := c.pool.ExchangeRun(runCtx, host, control)
@@ -315,7 +312,7 @@ func (c *mcpControls) ListJobs(ctx context.Context, req meshmcp.ListJobsRequest)
 		Cursor:             req.Page,
 	}
 	c.attachCaller(&control, req.Context)
-	response, info, err := c.pool.ExchangeShort(callCtx, host, control, true)
+	response, info, err := c.pool.ExchangeShort(callCtx, host, control)
 	target := c.targetMeta(host, info)
 	if req.Context != nil {
 		target.ContextID = req.Context.String()
@@ -340,21 +337,6 @@ func (c *mcpControls) attachCaller(control *protocol.Control, ctxRef *meshmcp.Co
 	if ctxRef != nil {
 		control.ExecutionContext = &protocol.ExecutionContextRequest{ContextID: ctxRef.ContextID}
 	}
-}
-
-func validateControlBeforeSend(control *protocol.Control) error {
-	if control.RequestID == "" {
-		control.RequestID = "00000000000000000000000000000000"
-		defer func() { control.RequestID = "" }()
-	}
-	encoded, err := control.Encode()
-	if err != nil {
-		return fmt.Errorf("encode control: %w", err)
-	}
-	if _, err := protocol.DecodeControl(encoded); err != nil {
-		return fmt.Errorf("validate control: %w", err)
-	}
-	return nil
 }
 
 func buildExecutionJobListPage(hostID string, receipts []protocol.ExecutionReceipt, nextPage *string) meshmcp.JobListData {
@@ -437,61 +419,7 @@ func (c *mcpControls) resolveSessionHost(ctx context.Context, value string) (Hos
 	if err != nil {
 		return HostRecord{}, err
 	}
-	return c.resolveMCPHost(ctx, value, hosts, false)
-}
-
-func (c *mcpControls) resolveMCPHost(ctx context.Context, value string, hosts []HostRecord, cached bool) (HostRecord, error) {
-	state, err := paths.StateDirPath()
-	if err != nil {
-		return HostRecord{}, fmt.Errorf("locate passive target state: %w", err)
-	}
-	local, err := agentLocalHost(state)
-	if err != nil {
-		return HostRecord{}, err
-	}
-	known := append([]HostRecord(nil), hosts...)
-	if local.ID != "" {
-		known = agentHostsWithLocal(known, local)
-	}
-	host, err := matchAgentHost(value, known)
-	var failure *agentapi.Failure
-	if err == nil || cached || local.ID == "" || !errors.As(err, &failure) || failure.Err.Code != agentapi.HostUnknown {
-		return host, err
-	}
-	if _, finite := ctx.Deadline(); !finite {
-		return HostRecord{}, errors.New("passive name refresh requires a finite deadline")
-	}
-	refreshed := c.refreshMCPHostNames(ctx, known)
-	return matchAgentHost(value, refreshed)
-}
-
-func (c *mcpControls) refreshMCPHostNames(ctx context.Context, hosts []HostRecord) []HostRecord {
-	results := make(chan HostRecord, len(hosts))
-	for _, host := range hosts {
-		go c.refreshOneMCPHostName(ctx, host, results)
-	}
-	refreshed := make([]HostRecord, 0, len(hosts))
-	for range hosts {
-		select {
-		case host := <-results:
-			refreshed = append(refreshed, host)
-		case <-ctx.Done():
-			return refreshed
-		}
-	}
-	return refreshed
-}
-
-func (c *mcpControls) refreshOneMCPHostName(ctx context.Context, host HostRecord, results chan<- HostRecord) {
-	if host.local {
-		results <- host
-		return
-	}
-	host.targetName = ""
-	if info, err := c.pool.HostInfo(ctx, host); err == nil {
-		host.MachineName, host.NameRevision, host.NameVerified = info.MachineName, info.NameRevision, true
-	}
-	results <- host
+	return resolveAgentHostWith(ctx, value, hosts, false, c.pool.HostInfo)
 }
 
 func (c *mcpControls) loadSessions(ctx context.Context, host HostRecord, operation string) (agentSessionSnapshot, error) {
@@ -506,7 +434,7 @@ func (c *mcpControls) loadSessions(ctx context.Context, host HostRecord, operati
 }
 
 func (c *mcpControls) listRemoteSessions(ctx context.Context, host HostRecord) ([]protocol.SessionInfo, error) {
-	response, _, err := c.pool.ExchangeShort(ctx, host, protocol.Control{Type: protocol.TypeList, Lean: true, HumanSessionOnly: true}, true)
+	response, _, err := c.pool.ExchangeShort(ctx, host, protocol.Control{Type: protocol.TypeList, Lean: true, HumanSessionOnly: true})
 	if err != nil {
 		return nil, err
 	}

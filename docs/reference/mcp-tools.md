@@ -17,7 +17,7 @@ Each tool returns the standard Mesh agent envelope (`schemaVersion`, `operation`
 | --- | --- | --- | --- |
 | `mesh_hosts` | `hosts.list` | read-only, idempotent | List Mesh hosts, reachability, and capabilities |
 | `mesh_sessions` | `sessions.list` | read-only, idempotent | List terminal sessions on a host |
-| `mesh_run` | `execution.run` | destructive, open-world | Run one bounded command in an execution context |
+| `mesh_run` | `commands.run` | destructive, open-world | Run one bounded command in an execution context |
 | `mesh_jobs` | `jobs.list` | read-only, idempotent | List execution jobs in a context with cursor pagination |
 
 ## `mesh_hosts`
@@ -42,7 +42,7 @@ List terminal sessions on one Mesh host without attaching.
 
 Run one bounded command in an execution context (`mc1.<hostId>.<contextId>`, opened via `mesh context open`) and return exit details plus bounded stdout/stderr in one round trip. Requires `mesh mcp --identity NAME`.
 
-Pass exactly one of `command` (shell string, refused for `shell=none`) or `argv` (direct executable array). Stdin is `/dev/null`. At `timeout_ms` (default `10000`, max `60000`), on client cancellation (`notifications/cancelled`), or on stdio EOF, the command's process group is terminated. Lost replies are never retried; the server preserves unknown outcome semantics (`transport.outcome_unknown` / `execution.outcome_unknown`).
+Pass exactly one of `command` (shell string, refused for `shell=none`) or `argv` (direct executable array). Stdin is `/dev/null`. At `timeout_ms` (default `10000`, max `60000`), on client cancellation (`notifications/cancelled`), or on stdio EOF, the command's process group is terminated. Lost replies are never retried; the server preserves unknown outcome semantics (`request.outcome_unknown`).
 
 - `context` (`string`, required): Opaque context handle (`mc1.<hostId>.<contextId>`).
 - `command` (`string`, optional): Shell command string (mutually exclusive with `argv`).

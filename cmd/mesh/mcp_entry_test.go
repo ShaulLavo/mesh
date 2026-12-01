@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -382,6 +384,175 @@ func TestMCPSDKChildLifecycleAndControls(t *testing.T) {
 		t.Fatalf("EOF close with in-flight run: %v", err)
 	}
 	waitForPIDGone(t, eofPID)
+
+	// 9. Raw-wire duplicate JSON keys are rejected before execution.
+	assertRawDuplicateKeyRejected(t, meshBin, localEnv, localCtxA, workDir)
+
+	// 10. Stdin EOF with a backpressured (full, unread) stdout response exits cleanly.
+	assertBackpressuredStdoutEOFExits(t, meshBin, localEnv, localCtxA, workDir)
+
+	// 11. SIGTERM with an active mesh_run and both pipes open terminates both child and command.
+	assertSIGTERMStopsActiveRun(t, meshBin, localEnv, localCtxA, workDir)
+}
+
+func startRawMCPChild(t *testing.T, meshBin string, env []string, extraArgs ...string) (*exec.Cmd, io.WriteCloser, io.ReadCloser, *bytes.Buffer) {
+	t.Helper()
+	args := append([]string{"mcp"}, extraArgs...)
+	cmd := exec.Command(meshBin, args...) //nolint:gosec // test-built binary
+	cmd.Env = env
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = stdout.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+	return cmd, stdin, stdout, &stderr
+}
+
+func handshakeRawMCPChild(t *testing.T, stdin io.Writer, scanner *bufio.Scanner) {
+	t.Helper()
+	initLine := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"raw","version":"1"}}}` + "\n"
+	if _, err := io.WriteString(stdin, initLine); err != nil {
+		t.Fatal(err)
+	}
+	if !scanner.Scan() {
+		t.Fatalf("initialize scan failed: %v", scanner.Err())
+	}
+	if strings.Contains(scanner.Text(), `"error"`) {
+		t.Fatalf("initialize failed: %s", scanner.Text())
+	}
+	if _, err := io.WriteString(stdin, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertRawDuplicateKeyRejected(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {
+	t.Helper()
+	cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
+	scanner := bufio.NewScanner(stdout)
+	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	handshakeRawMCPChild(t, stdin, scanner)
+
+	marker1 := filepath.Join(workDir, "dup-cmd-1")
+	marker2 := filepath.Join(workDir, "dup-cmd-2")
+	line := fmt.Sprintf(
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"command":%q}}}`+"\n",
+		ctxHandle, "touch "+marker1, "touch "+marker2,
+	)
+	if _, err := io.WriteString(stdin, line); err != nil {
+		t.Fatal(err)
+	}
+	if !scanner.Scan() {
+		t.Fatalf("duplicate key reply scan failed: %v (stderr=%q)", scanner.Err(), stderr.String())
+	}
+	reply := scanner.Text()
+	if !strings.Contains(reply, `"isError":true`) || !strings.Contains(reply, `"usage.invalid"`) {
+		t.Fatalf("expected usage.invalid error for duplicate command key, got %s", reply)
+	}
+	for _, marker := range []string{marker1, marker2} {
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("duplicate key command executed: %s exists", marker)
+		}
+	}
+	_ = stdin.Close()
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("raw child exit after duplicate key test: %v (stderr=%q)", err, stderr.String())
+	}
+}
+
+func assertBackpressuredStdoutEOFExits(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {
+	t.Helper()
+	cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
+	scanner := bufio.NewScanner(stdout)
+	handshakeRawMCPChild(t, stdin, scanner)
+
+	marker := filepath.Join(workDir, "bp-ran")
+	// Emit 200 KiB (> OS pipe buffer) so the response write blocks on unread stdout.
+	runCmd := fmt.Sprintf("touch %s && head -c 204800 /dev/zero | tr '\\0' 'a'", marker)
+	line := fmt.Sprintf(
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"output_bytes":262144}}}`+"\n",
+		ctxHandle, runCmd,
+	)
+	if _, err := io.WriteString(stdin, line); err != nil {
+		t.Fatal(err)
+	}
+	waitForFileExists(t, marker)
+	// Give the daemon/child a brief beat to fill the stdout pipe buffer without draining stdout.
+	time.Sleep(150 * time.Millisecond)
+
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected exit 0 on EOF with backpressured stdout, got %v (stderr=%q)", err, stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("mesh mcp hung after stdin EOF with unread 200 KiB stdout (stderr=%q)", stderr.String())
+	}
+	_ = stdout.Close()
+}
+
+func assertSIGTERMStopsActiveRun(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {
+	t.Helper()
+	cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
+	scanner := bufio.NewScanner(stdout)
+	handshakeRawMCPChild(t, stdin, scanner)
+
+	pidFile := filepath.Join(workDir, "sigterm.pid")
+	line := fmt.Sprintf(
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"timeout_ms":30000}}}`+"\n",
+		ctxHandle, fmt.Sprintf("echo $$ > %s; exec sleep 30", pidFile),
+	)
+	if _, err := io.WriteString(stdin, line); err != nil {
+		t.Fatal(err)
+	}
+	pid := waitForPIDFile(t, pidFile)
+
+	// Send SIGTERM while leaving both stdin and stdout pipes open.
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("mesh mcp stayed alive after SIGTERM with active run (stderr=%q)", stderr.String())
+	}
+	waitForPIDGone(t, pid)
+	_ = stdin.Close()
+	_ = stdout.Close()
+}
+
+func waitForFileExists(t *testing.T, path string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
 }
 
 func buildMeshTestBinary(t *testing.T) string {
