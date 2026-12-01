@@ -60,10 +60,10 @@ func TestConfiguredLimitsApplyToExpandedSource(t *testing.T) {
 	if closeErr := file.Close(); err != nil || closeErr != nil {
 		t.Fatal(errors.Join(err, closeErr))
 	}
-	if err := unpack(archive, t.TempDir(), digest, 1024); !errors.Is(err, errSourceTooLarge) {
+	if err := unpack(context.Background(), archive, t.TempDir(), digest, 1024); !errors.Is(err, errSourceTooLarge) {
 		t.Fatalf("unpack accepted expanded source: %v", err)
 	}
-	if err := unpack(archive, t.TempDir(), digest, -1); err != nil {
+	if err := unpack(context.Background(), archive, t.TempDir(), digest, -1); err != nil {
 		t.Fatalf("unlimited unpack: %v", err)
 	}
 }

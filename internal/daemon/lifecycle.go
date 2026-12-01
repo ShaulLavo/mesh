@@ -30,6 +30,7 @@ import (
 	"github.com/shaul/mesh/internal/terminfo"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/updategate"
+	"github.com/shaul/mesh/internal/wake"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -51,6 +52,7 @@ type lifecycleConfig struct {
 	Connector           WorkerConnector
 	Host                storage.Host
 	PrivateName         func() string
+	WakeInfo            func() *wake.Grant
 	SessionsDir         string
 	Executable          string
 	Env                 []string
@@ -76,6 +78,7 @@ type lifecycle struct {
 	connector        WorkerConnector
 	host             storage.Host
 	privateName      func() string
+	wakeInfo         func() *wake.Grant
 	sessionsDir      string
 	executable       string
 	env              []string
@@ -230,6 +233,7 @@ func newLifecycle(cfg lifecycleConfig) (*lifecycle, error) {
 		connector:           cfg.Connector,
 		host:                cfg.Host,
 		privateName:         cfg.PrivateName,
+		wakeInfo:            cfg.WakeInfo,
 		sessionsDir:         cfg.SessionsDir,
 		executable:          cfg.Executable,
 		env:                 append([]string(nil), cfg.Env...),
@@ -681,6 +685,9 @@ func (l *lifecycle) declaredHostInfo() protocol.HostInfo {
 		claim := l.names.Current()
 		host.MachineName = claim.MachineName
 		host.NameRevision = claim.Revision
+	}
+	if l.wakeInfo != nil {
+		host.Wake = l.wakeInfo()
 	}
 	return host
 }

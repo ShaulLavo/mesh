@@ -48,9 +48,6 @@ func (s *clientServer) stateRequest(ctx context.Context, frame protocol.Frame) p
 	if err != nil {
 		return stateRequestError(request, err)
 	}
-	if response.Host != nil && s.wake != nil {
-		response.Host.Wake = s.wake.info()
-	}
 	return response
 }
 func stateRequestError(request protocol.Control, err error) protocol.Control {
@@ -67,15 +64,7 @@ func (s *clientServer) stateReadControl(ctx context.Context, request protocol.Co
 		if s.metrics == nil {
 			return protocol.Control{}, errWatchMode
 		}
-		frame, err := s.readMetrics(ctx, request)
-		if err != nil {
-			return protocol.Control{}, err
-		}
-		response, err := protocol.DecodeControl(frame.Payload)
-		if err != nil {
-			return protocol.Control{}, fmt.Errorf("daemon: decode metrics reply: %w", err)
-		}
-		return response, nil
+		return s.readMetricsControl(ctx, request)
 	default:
 		return protocol.Control{}, errWatchMode
 	}

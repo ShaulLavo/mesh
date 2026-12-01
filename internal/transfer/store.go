@@ -115,23 +115,11 @@ func (s *Store) uploadChunkLocked(request Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if request.Offset != op.offset {
-		return Result{}, fmt.Errorf("transfer: upload offset %d, expected %d", request.Offset, op.offset)
-	}
-	if len(request.Data) == 0 || len(request.Data) > ChunkSize {
-		return Result{}, fmt.Errorf("transfer: upload chunk must contain 1 to %d bytes", ChunkSize)
-	}
-	if int64(len(request.Data)) > math.MaxInt64-op.offset {
-		return Result{}, errors.New("transfer: upload size overflows")
-	}
-	n, err := op.file.Write(request.Data)
+	nextOffset, err := StageChunkAt(op.file, request.Offset, op.offset, request.Data, ChunkPolicy{AllowEmpty: false})
 	if err != nil {
-		return Result{}, fmt.Errorf("transfer: stage upload chunk: %w", err)
+		return Result{}, err
 	}
-	if n != len(request.Data) {
-		return Result{}, io.ErrShortWrite
-	}
-	op.offset += int64(n)
+	op.offset = nextOffset
 	return Result{Size: op.offset, Done: false}, nil
 }
 

@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -226,26 +225,8 @@ func Receive(ctx context.Context, archive *os.File, info Info, destination strin
 	if !validPeerName(info.Name) {
 		return fmt.Errorf("transfer archive name %q is unsafe", info.Name)
 	}
-	if !validDigest(info.Digest) {
-		return errors.New("transfer archive digest is invalid")
-	}
-	if err := checkContext(ctx); err != nil {
+	if err := VerifyFileDigest(ctx, archive, info.Digest, 0); err != nil {
 		return err
-	}
-	if _, err := archive.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("transfer seek archive: %w", err)
-	}
-	hash := sha256.New()
-	if err := copyWithContext(ctx, hash, archive, archiveSize(archive)); err != nil {
-		return fmt.Errorf("transfer hash archive: %w", err)
-	}
-	actual := hash.Sum(nil)
-	expected, _ := hex.DecodeString(info.Digest)
-	if subtle.ConstantTimeCompare(actual, expected) != 1 {
-		return errors.New("transfer archive digest mismatch")
-	}
-	if _, err := archive.Seek(0, io.SeekStart); err != nil {
-		return fmt.Errorf("transfer seek archive for extraction: %w", err)
 	}
 
 	parent, target, destinationExists, err := resolveDestination(destination, info.Name)
@@ -273,14 +254,6 @@ func Receive(ctx context.Context, archive *os.File, info Info, destination strin
 		return publishDirectory(ctx, stage, target, destinationExists, info.Name, modes, &keepStage)
 	}
 	return publishFile(ctx, stage, target, destinationExists, modes["."])
-}
-
-func archiveSize(file *os.File) int64 {
-	info, err := file.Stat()
-	if err != nil || info.Size() < 0 {
-		return 0
-	}
-	return info.Size()
 }
 
 func resolveDestination(destination, name string) (string, string, bool, error) {

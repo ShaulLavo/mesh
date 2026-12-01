@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/shaul/mesh/internal/transfer"
 )
 
 const (
@@ -324,16 +326,14 @@ func (r *Runtime) downloadChunk(ctx context.Context, q Request) (Result, error) 
 	if err != nil {
 		return Result{}, err
 	}
-	if q.Offset < 0 {
-		return Result{}, errors.New("app: invalid download offset")
+	chunk, err := transfer.ReadFileChunk(file, q.Offset)
+	if err != nil {
+		if errors.Is(err, transfer.ErrOffsetMismatch) {
+			return Result{}, errors.New("app: invalid download offset")
+		}
+		return Result{}, fmt.Errorf("app: read download chunk: %w", err)
 	}
-	buf := make([]byte, ChunkSize)
-	n, readErr := file.ReadAt(buf, q.Offset)
-	if readErr != nil && !errors.Is(readErr, os.ErrClosed) && readErr.Error() != "EOF" {
-		return Result{}, fmt.Errorf("app: read download chunk: %w", readErr)
-	}
-	done := readErr != nil || n < ChunkSize
-	return Result{MaxBytes: snap.ws.MaxBytes, Data: buf[:n], Done: done}, nil
+	return Result{MaxBytes: snap.ws.MaxBytes, Data: chunk.Data, Done: chunk.Done}, nil
 }
 
 type downloadSnap struct {

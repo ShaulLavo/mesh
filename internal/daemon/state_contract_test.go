@@ -271,11 +271,10 @@ func TestHostMetricsOneShotWarmsAcrossDemandStopStart(t *testing.T) {
 	server := &clientServer{metrics: sampler}
 	read := func() hostmetrics.Snapshot {
 		t.Helper()
-		frame, err := server.readMetrics(t.Context(), protocol.Control{Type: protocol.TypeHostMetrics, RequestID: "one-shot"})
+		response, err := server.readMetricsControl(t.Context(), protocol.Control{Type: protocol.TypeHostMetrics, RequestID: "one-shot"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		response := decodeServerControl(t, frame)
 		if response.Type != protocol.TypeHostMetricsResult || response.RequestID != "one-shot" || response.Metrics == nil {
 			t.Fatal(response)
 		}
