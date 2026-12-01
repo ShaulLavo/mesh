@@ -128,8 +128,7 @@ func TestExecutionListFramedOwnershipGrantsAndFieldRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var owners contextControlCounter
-	srv, err := newClientServer(lc, &workers, serviceController, &owners)
+	srv, err := newClientServer(lc, &workers, serviceController)
 	if err != nil {
 		t.Fatal(err)
 	}

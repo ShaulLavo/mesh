@@ -2,8 +2,6 @@ package apps
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,143 +17,185 @@ import (
 
 	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/sockdiag"
+	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/webauth"
 )
 
-const admissionLifetime = 30 * time.Second
-const staticKind = "static"
-const returnQueryKey = "return"
+const (
+	returnQueryKey  = "return"
+	maxAppBodyBytes = MaxArchive
+)
 
-type admission struct {
-	Download   bool      `json:"download,omitempty"`
-	ID         string    `json:"id"`
-	Generation uint64    `json:"generation"`
-	Method     string    `json:"method"`
-	URI        string    `json:"uri"`
-	Host       string    `json:"host"`
-	Until      time.Time `json:"until"`
+type networkOwnersKey struct{}
+
+var netDialer = net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+
+type upstreamKey struct {
+	addr     netip.AddrPort
+	identity uint64
 }
 
-func downloadAllowed(r *http.Request) bool {
-	site := r.Header.Get("Sec-Fetch-Site")
-	if site != "" && site != "same-origin" && site != "none" {
-		return false
-	}
-	origin := r.Header.Get("Origin")
-	return origin == "" || origin == managementOrigin(r)
+type upstreamPool struct {
+	mu    sync.Mutex
+	items map[upstreamKey]*http.Transport
 }
 
-func (e *Registry) refuseView(w http.ResponseWriter, r *http.Request, id string) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
-	if r.URL.Query().Get("mesh_view") != "" {
-		http.Error(w, "View link expired. Open it again from Mesh.", http.StatusForbidden)
-		return
+func newUpstreamPool() *upstreamPool {
+	return &upstreamPool{items: make(map[upstreamKey]*http.Transport)}
+}
+
+func (p *upstreamPool) forListener(listener sockdiag.AttributedListener) *http.Transport {
+	key := upstreamKey{addr: listener.Address, identity: listener.Identity}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if tr := p.items[key]; tr != nil {
+		return tr
 	}
-	origin := r.Header.Get("Origin")
-	legacy := (r.Method == http.MethodGet || r.Method == http.MethodHead) && origin == "" &&
-		r.Header.Get("Sec-Fetch-Site") == "" && r.Header.Get("Sec-Fetch-Mode") == "" && r.Header.Get("Sec-Fetch-Dest") == "" &&
-		!strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
-	if (origin == "" || origin == appOrigin(r, id)) && (serve.TopLevelNavigation(r) || legacy) {
-		http.Redirect(w, r, managementOrigin(r)+"/view?id="+id, http.StatusSeeOther) //nolint:gosec // managementOrigin selects only configured domains; id is validated.
-	} else {
-		http.Error(w, "App is private. Open it from Mesh.", http.StatusForbidden)
+	// Drop any stale pooled connections for the same address with a different socket identity.
+	for existingKey, existing := range p.items {
+		if existingKey.addr == listener.Address && existingKey.identity != listener.Identity {
+			existing.CloseIdleConnections()
+			delete(p.items, existingKey)
+		}
+	}
+	tr := &http.Transport{
+		Proxy:                 nil,
+		DialContext:           netDialer.DialContext,
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	p.items[key] = tr
+	return tr
+}
+
+func (p *upstreamPool) drop(listener sockdiag.AttributedListener) {
+	key := upstreamKey{addr: listener.Address, identity: listener.Identity}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if tr := p.items[key]; tr != nil {
+		tr.CloseIdleConnections()
+		delete(p.items, key)
 	}
 }
 
-func (e *Registry) ServeHost(w http.ResponseWriter, r *http.Request, name string) bool {
-	r = e.authenticateNetwork(r)
-	if label, _, accepted := domainpolicy.Label(name, false); accepted && label == managementLabel {
-		e.management(w, r)
-		return true
+func (p *upstreamPool) closeAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for key, tr := range p.items {
+		tr.CloseIdleConnections()
+		delete(p.items, key)
 	}
-	id, _, accepted := domainpolicy.Label(name, false)
+}
+
+func (r *Runtime) authenticateNetwork(req *http.Request) *http.Request {
+	if r.cfg.ClientIP == nil || r.cfg.NetworkOwners == nil {
+		return req
+	}
+	ip := r.cfg.ClientIP(req)
+	if !ip.IsValid() {
+		return req
+	}
+	owners, err := r.cfg.NetworkOwners(req.Context(), ip)
+	if err != nil || len(owners) == 0 {
+		return req
+	}
+	return req.WithContext(context.WithValue(req.Context(), networkOwnersKey{}, owners))
+}
+
+func networkOwns(req *http.Request, owner string) bool {
+	owners, _ := req.Context().Value(networkOwnersKey{}).([]string)
+	for _, item := range owners {
+		if item == owner {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runtime) browser(req *http.Request) (webauth.Session, error) {
+	session, err := r.auth.Browser(req.Context(), req)
+	if err == nil {
+		return session, nil
+	}
+	owners, _ := req.Context().Value(networkOwnersKey{}).([]string)
+	if len(owners) == 0 {
+		return webauth.Session{}, fmt.Errorf("app: authenticate browser: %w", err)
+	}
+	return webauth.Session{Owners: owners}, nil
+}
+
+func (r *Runtime) serveHost(w http.ResponseWriter, req *http.Request, name string) bool {
+	req = r.authenticateNetwork(req)
+	label, _, accepted := domainpolicy.Label(name, false)
 	if !accepted {
 		return false
 	}
-	if !ValidID(id) {
+	if label == managementLabel {
+		r.management(w, req)
+		return true
+	}
+	if !ValidID(label) {
 		return false
 	}
-	if ticket := r.URL.Query().Get("mesh_view"); ticket != "" && e.auth.CheckView(r.Context(), r, ticket, id) != nil {
-		e.refuseView(w, r, id)
-		return true
-	}
-	app, exists, err := e.lookup(r.Context(), id, false)
-	if err != nil {
-		http.Error(w, "app unavailable", http.StatusServiceUnavailable)
-		return true
-	}
-	if r.URL.Path == "/.mesh-app/view-start" && r.Method == http.MethodGet {
-		destination := appReturn(r, id, r.URL.Query().Get(returnQueryKey))
-		target, _ := url.Parse(destination)
-		if target.Host != name {
-			http.Error(w, "Open the view link on its app host", http.StatusBadRequest)
-			return true
-		}
-		manager, _ := url.Parse(viewManagerOrigin(r))
-		if !e.viewHostReady(target.Host) || !e.viewHostReady(manager.Host) {
-			http.Error(w, "Install the deployment certificate to open a private view", http.StatusServiceUnavailable)
-			return true
-		}
-		nonceHash, err := e.auth.BeginView(w)
-		if err != nil {
-			http.Error(w, "Cannot start private view", http.StatusServiceUnavailable)
-			return true
-		}
-		query := url.Values{"id": {id}, "view_nonce": {nonceHash}, returnQueryKey: {destination}}
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		http.Redirect(w, r, viewManagerOrigin(r)+"/view?"+query.Encode(), http.StatusSeeOther) //nolint:gosec // managementOrigin selects only configured domains; query values are escaped.
-		return true
-	}
-	if !exists || app.Status != "active" {
-		e.refuseView(w, r, id)
-		return true
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+	return r.serveAppHost(w, req, name, label)
+}
 
-	if ticket := r.URL.Query().Get("mesh_view"); ticket != "" {
-		if err := e.auth.ConsumeView(r.Context(), w, r, ticket, id); err != nil {
-			http.Error(w, "View link expired. Open it again from Mesh.", http.StatusForbidden)
-			return true
-		}
-		clean := r.URL.Query()
-		clean.Del("mesh_view")
-		r.URL.RawQuery = clean.Encode()
-		http.Redirect(w, r, appReturn(r, id, appOrigin(r, id)+r.URL.RequestURI()), http.StatusSeeOther) //nolint:gosec // appReturn fixes this consumed ticket redirect to the app host.
+func (r *Runtime) serveAppHost(w http.ResponseWriter, req *http.Request, name, id string) bool {
+	if ticket := req.URL.Query().Get("mesh_view"); ticket != "" && r.auth.CheckView(req.Context(), req, ticket, id) != nil {
+		r.refuseView(w, req, id)
 		return true
 	}
-	viewer, _ := e.auth.ViewSession(r.Context(), r, id)
-	owner := networkOwns(r, app.Owner)
-	if !owner {
-		owner = viewer.Owner == app.Owner
-	}
-	if !owner || !serve.AmbientOwnerAllowed(r, appOrigin(r, id), serve.RequireWebSocketOrigin) {
-		e.refuseView(w, r, id)
+	if req.URL.Path == "/.mesh-app/view-start" && req.Method == http.MethodGet {
+		r.handleViewStart(w, req, name, id)
 		return true
 	}
+	snap, ok := r.activeAppSnapshot(id)
+	if !ok {
+		r.refuseView(w, req, id)
+		return true
+	}
+	setPrivateAppHeaders(w)
+	if ticket := req.URL.Query().Get("mesh_view"); ticket != "" {
+		r.consumeViewTicket(w, req, id, ticket)
+		return true
+	}
+	if !r.appViewerAuthorized(req, id, snap.record.Owner) {
+		r.refuseView(w, req, id)
+		return true
+	}
+	return r.serveAuthorizedApp(w, req, name, id, snap)
+}
 
-	if strings.HasPrefix(r.URL.Path, "/.mesh-app/") {
-		http.NotFound(w, r)
+func (r *Runtime) activeAppSnapshot(id string) (*appSnapshot, bool) {
+	entry := r.entryFor(id)
+	if entry == nil {
+		return nil, false
+	}
+	snap := entry.snapshot.Load()
+	if snap == nil || snap.record.Status != statusActive {
+		return nil, false
+	}
+	return snap, true
+}
+
+func (r *Runtime) serveAuthorizedApp(w http.ResponseWriter, req *http.Request, name, id string, snap *appSnapshot) bool {
+	if strings.HasPrefix(req.URL.Path, "/.mesh-app/") {
+		http.NotFound(w, req)
 		return true
 	}
-	if !app.Ready {
+	if !snap.record.Ready {
 		http.Error(w, "App is starting.", http.StatusServiceUnavailable)
 		return true
 	}
-	if r.ContentLength > MaxArchive {
+	if req.ContentLength > maxAppBodyBytes {
 		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
 		return true
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, MaxArchive)
-	releaseCapacity, err := e.acquire(r, app)
+	req.Body = http.MaxBytesReader(w, req.Body, maxAppBodyBytes)
+	releaseCap, err := r.acquireCapacity(req, snap.record)
 	if err != nil {
 		if errors.Is(err, ErrCapacity) {
 			w.Header().Set("Retry-After", "1")
@@ -163,118 +203,615 @@ func (e *Registry) ServeHost(w http.ResponseWriter, r *http.Request, name string
 		http.Error(w, "app busy", http.StatusServiceUnavailable)
 		return true
 	}
-	defer releaseCapacity()
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	endpoint, err := e.config.Resolve(ctx, app.Owner)
-	cancel()
+	defer releaseCap()
+
+	entry, snap, admitted, release, err := r.admit(req, id)
 	if err != nil {
-		http.Error(w, "App origin is offline.", http.StatusServiceUnavailable)
+		writeAdmitError(w, err)
 		return true
 	}
-	app, admitted, release, err := e.admit(r, id)
-	if err != nil {
-		http.Error(w, "App access changed. Open it again from Mesh.", http.StatusForbidden)
-		return true
-	}
-	r = admitted
-	activityStarted := time.Now()
 	defer release()
-	now := e.config.Now()
-	proof, err := Sign("mesh-app/admission/v1", app.Owner, app.Generation, admission{ID: id, Generation: app.Generation, Method: r.Method, URI: r.URL.RequestURI(), Host: name, Until: now.Add(admissionLifetime)}, e.config.Key, now)
-	if err != nil {
-		http.Error(w, "app unavailable", http.StatusServiceUnavailable)
+
+	if snap.record.Kind == kindStatic {
+		r.serveStaticApp(w, admitted, snap)
 		return true
 	}
-	encoded, err := json.Marshal(proof)
-	if err != nil {
-		http.Error(w, "app unavailable", http.StatusServiceUnavailable)
-		return true
-	}
-	target := &url.URL{Scheme: "http", Host: endpoint.String()}
-	proxy := &httputil.ReverseProxy{}
-	proxy.Rewrite = func(out *httputil.ProxyRequest) {
-		out.SetURL(target)
-		request := out.Out
-		// Proxy query cleanup re-encodes malformed queries; restore the exact
-		// bytes so the origin sees the signed admission URI and apps get what the client sent.
-		request.URL.RawQuery = r.URL.RawQuery
-		request.URL.Path = "/.mesh-app/origin/" + id + request.URL.Path
-		if request.URL.RawPath != "" {
-			request.URL.RawPath = "/.mesh-app/origin/" + id + request.URL.RawPath
-		}
-		request.Host = endpoint.String()
-		stripRequestCookies(request)
-		request.Header.Set("X-Mesh-App-Admission", base64.RawURLEncoding.EncodeToString(encoded))
-		request.Header.Set("X-Forwarded-Proto", "https")
-		request.Header.Set("X-Forwarded-Host", name)
-		request.Header.Del("Forwarded")
-		request.Header.Del("X-Forwarded-For")
-		request.Header.Del("X-Real-IP")
-		if e.config.ClientIP != nil {
-			ip := e.config.ClientIP(r)
-			if ip.IsValid() {
-				request.Header.Set("X-Forwarded-For", ip.String())
-				request.Header.Set("X-Real-IP", ip.String())
-			}
-		}
-		// A nil entry suppresses ReverseProxy's addition of the front-door address.
-		if e.config.ClientIP == nil {
-			request.Header["X-Forwarded-For"] = nil
-		}
-	}
-	proxy.Transport = e.transports.forEndpoint(endpoint)
-	proxy.ModifyResponse = func(response *http.Response) error {
-		stripCookies(response.Header)
-		response.Header.Set("Cross-Origin-Resource-Policy", "same-origin")
-		response.Header.Add("Content-Security-Policy", "frame-ancestors 'self'")
-		if !strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Frame-Options")), "DENY") {
-			response.Header.Set("X-Frame-Options", "SAMEORIGIN")
-		}
-
-		if response.StatusCode == http.StatusSwitchingProtocols {
-			if rw, ok := response.Body.(io.ReadWriteCloser); ok {
-				stream := e.watchStream(app, rw)
-				response.Body = stream
-				context.AfterFunc(r.Context(), func() { _ = stream.Close() })
-			}
-		} else {
-			response.Body = &activityBody{ReadCloser: response.Body, last: activityStarted, touch: func() {
-				if r.Context().Err() == nil {
-					_, _, _ = e.activity(r.Context(), app)
-				}
-			}}
-		}
-		return nil
-	}
-	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
-		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
-
-		http.Error(w, "App origin is unavailable.", http.StatusServiceUnavailable)
-	}
-	// Duplicate CORP values invalidate the browser's resource policy.
-	w.Header().Del("Cross-Origin-Resource-Policy")
-	w.Header().Del("X-Frame-Options")
-	w.Header().Del("Content-Security-Policy")
-
-	proxy.ServeHTTP(w, r)
+	r.serveProxyApp(w, admitted, entry, snap, name)
 	return true
 }
 
-var netDialer = net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+func writeAdmitError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrUnavailable) {
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "app service temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	http.Error(w, "App access changed. Open it again from Mesh.", http.StatusForbidden)
+}
+
+func setPrivateAppHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
+}
+
+func (r *Runtime) handleViewStart(w http.ResponseWriter, req *http.Request, name, id string) {
+	destination := appReturn(req, id, req.URL.Query().Get(returnQueryKey))
+	target, _ := url.Parse(destination)
+	if target.Host != name {
+		http.Error(w, "Open the view link on its app host", http.StatusBadRequest)
+		return
+	}
+	manager, _ := url.Parse(viewManagerOrigin(req))
+	if !r.viewHostReady(target.Host) || !r.viewHostReady(manager.Host) {
+		http.Error(w, "Install the deployment certificate to open a private view", http.StatusServiceUnavailable)
+		return
+	}
+	nonceHash, err := r.auth.BeginView(w)
+	if err != nil {
+		http.Error(w, "Cannot start private view", http.StatusServiceUnavailable)
+		return
+	}
+	query := url.Values{"id": {id}, "view_nonce": {nonceHash}, returnQueryKey: {destination}}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	http.Redirect(w, req, viewManagerOrigin(req)+"/view?"+query.Encode(), http.StatusSeeOther) //nolint:gosec // managementOrigin selects only configured domains; query values are escaped.
+}
+
+func (r *Runtime) consumeViewTicket(w http.ResponseWriter, req *http.Request, id, ticket string) {
+	if err := r.auth.ConsumeView(req.Context(), w, req, ticket, id); err != nil {
+		http.Error(w, "View link expired. Open it again from Mesh.", http.StatusForbidden)
+		return
+	}
+	clean := req.URL.Query()
+	clean.Del("mesh_view")
+	req.URL.RawQuery = clean.Encode()
+	http.Redirect(w, req, appReturn(req, id, appOrigin(req, id)+req.URL.RequestURI()), http.StatusSeeOther) //nolint:gosec // appReturn fixes this consumed ticket redirect to the app host.
+}
+
+func (r *Runtime) appViewerAuthorized(req *http.Request, id, owner string) bool {
+	if !serve.AmbientOwnerAllowed(req, appOrigin(req, id), serve.RequireWebSocketOrigin) {
+		return false
+	}
+	if networkOwns(req, owner) {
+		return true
+	}
+	viewer, err := r.auth.ViewSession(req.Context(), req, id)
+	return err == nil && viewer.Owner == owner
+}
+
+func (r *Runtime) serveStaticApp(w http.ResponseWriter, req *http.Request, snap *appSnapshot) {
+	handler := snap.staticHandler
+	if handler == nil && snap.ws.Root != "" {
+		handler = staticAppHandler(snap.record.ID, snap.ws.Root)
+	}
+	if handler == nil {
+		http.Error(w, "App files unavailable.", http.StatusServiceUnavailable)
+		return
+	}
+	cloned := req.Clone(req.Context())
+	stripRequestCookies(cloned)
+	handler.ServeHTTP(w, cloned)
+}
+
+func (r *Runtime) serveProxyApp(w http.ResponseWriter, req *http.Request, entry *appEntry, snap *appSnapshot, host string) {
+	reqCtx := req.Context()
+	upstream, err := r.resolveVerifiedUpstream(reqCtx, entry, snap)
+	if err != nil {
+		http.Error(w, "App server is unavailable.", http.StatusServiceUnavailable)
+		return
+	}
+	target := &url.URL{Scheme: "http", Host: upstream.Address.String()}
+	proxy := &httputil.ReverseProxy{
+		Transport:      r.transports.forListener(upstream),
+		Rewrite:        r.buildProxyRewrite(req, target, host),
+		ModifyResponse: r.buildProxyModifyResponse(reqCtx, entry, snap.record, r.cfg.Now()), //nolint:bodyclose // ReverseProxy owns closing response.Body
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			setPrivateAppHeaders(w)
+			http.Error(w, "App server is unavailable.", http.StatusServiceUnavailable)
+		},
+	}
+	w.Header().Del("Cross-Origin-Resource-Policy")
+	w.Header().Del("X-Frame-Options")
+	w.Header().Del("Content-Security-Policy")
+	proxy.ServeHTTP(w, req)
+}
+
+func (r *Runtime) buildProxyRewrite(req *http.Request, target *url.URL, host string) func(*httputil.ProxyRequest) {
+	return func(out *httputil.ProxyRequest) {
+		out.SetURL(target)
+		out.Out.URL.RawQuery = req.URL.RawQuery
+		out.Out.Host = host
+		stripRequestCookies(out.Out)
+		out.Out.Header.Set("X-Forwarded-Proto", "https")
+		out.Out.Header.Set("X-Forwarded-Host", host)
+		out.Out.Header.Del("Forwarded")
+		out.Out.Header.Del("X-Forwarded-For")
+		out.Out.Header.Del("X-Real-IP")
+		if r.cfg.ClientIP == nil {
+			out.Out.Header["X-Forwarded-For"] = nil
+			return
+		}
+		if ip := r.cfg.ClientIP(req); ip.IsValid() {
+			out.Out.Header.Set("X-Forwarded-For", ip.String())
+			out.Out.Header.Set("X-Real-IP", ip.String())
+		}
+	}
+}
+
+func (r *Runtime) buildProxyModifyResponse(ctx context.Context, entry *appEntry, rec Record, started time.Time) func(*http.Response) error {
+	return func(response *http.Response) error {
+		return r.modifyProxyResponse(ctx, entry, rec, started, response)
+	}
+}
+
+func (r *Runtime) modifyProxyResponse(ctx context.Context, entry *appEntry, rec Record, started time.Time, response *http.Response) error {
+	stripCookies(response.Header)
+	response.Header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	response.Header.Add("Content-Security-Policy", "frame-ancestors 'self'")
+	if !strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Frame-Options")), "DENY") {
+		response.Header.Set("X-Frame-Options", "SAMEORIGIN")
+	}
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		r.attachUpgradeStream(ctx, entry, rec, response)
+		return nil
+	}
+	response.Body = &activityBody{
+		ReadCloser: response.Body,
+		now:        r.cfg.Now,
+		last:       started,
+		touch:      func() { r.touchActivityIfActive(ctx, entry, rec) },
+	}
+	return nil
+}
+
+func (r *Runtime) attachUpgradeStream(ctx context.Context, entry *appEntry, rec Record, response *http.Response) {
+	rw, ok := response.Body.(io.ReadWriteCloser)
+	if !ok {
+		return
+	}
+	stream := r.watchStream(entry, rec, rw)
+	response.Body = stream
+	context.AfterFunc(ctx, func() { _ = stream.Close() })
+}
+
+func (r *Runtime) touchActivityIfActive(ctx context.Context, entry *appEntry, rec Record) {
+	if ctx.Err() == nil {
+		r.recordActivity(ctx, entry, rec, r.cfg.Now())
+	}
+}
+
+func (r *Runtime) resolveVerifiedUpstream(ctx context.Context, entry *appEntry, snap *appSnapshot) (sockdiag.AttributedListener, error) {
+	routeKey := serverRouteKey(snap.record.ID, snap.ws)
+	if snap.upstream.Address.IsValid() && loopbackUpstream(snap.upstream.Address) {
+		if r.cfg.Workers == nil {
+			return snap.upstream, nil
+		}
+		verified, err := r.cfg.Workers.VerifyServer(ctx, routeKey, snap.ws.Port)
+		if err != nil {
+			r.transports.drop(snap.upstream)
+			return sockdiag.AttributedListener{}, fmt.Errorf("app: verify server listener: %w", err)
+		}
+		if verified.Address != snap.upstream.Address || verified.Identity != snap.upstream.Identity {
+			r.transports.drop(snap.upstream)
+			r.updateSnapshotUpstream(entry, snap.record.Generation, verified)
+		}
+		return verified, nil
+	}
+	if r.cfg.Workers == nil {
+		return sockdiag.AttributedListener{}, errors.New("app: managed workers not configured")
+	}
+	verified, err := r.cfg.Workers.VerifyServer(ctx, routeKey, snap.ws.Port)
+	if err != nil || !loopbackUpstream(verified.Address) {
+		return sockdiag.AttributedListener{}, errors.New("app: server listener not verified")
+	}
+	r.updateSnapshotUpstream(entry, snap.record.Generation, verified)
+	return verified, nil
+}
+
+func (r *Runtime) updateSnapshotUpstream(entry *appEntry, gen uint64, upstream sockdiag.AttributedListener) {
+	for {
+		old := entry.snapshot.Load()
+		if old == nil || old.record.Generation != gen {
+			return
+		}
+		copied := *old
+		copied.upstream = upstream
+		if entry.snapshot.CompareAndSwap(old, &copied) {
+			return
+		}
+	}
+}
+
+func (r *Runtime) refuseView(w http.ResponseWriter, req *http.Request, id string) {
+	setPrivateAppHeaders(w)
+	if req.URL.Query().Get("mesh_view") != "" {
+		http.Error(w, "View link expired. Open it again from Mesh.", http.StatusForbidden)
+		return
+	}
+	origin := req.Header.Get("Origin")
+	legacy := (req.Method == http.MethodGet || req.Method == http.MethodHead) && origin == "" &&
+		req.Header.Get("Sec-Fetch-Site") == "" && req.Header.Get("Sec-Fetch-Mode") == "" && req.Header.Get("Sec-Fetch-Dest") == "" &&
+		!strings.EqualFold(req.Header.Get("Upgrade"), "websocket")
+	if (origin == "" || origin == appOrigin(req, id)) && (serve.TopLevelNavigation(req) || legacy) {
+		http.Redirect(w, req, managementOrigin(req)+"/view?id="+id, http.StatusSeeOther) //nolint:gosec // managementOrigin selects only configured domains; id is validated.
+		return
+	}
+	http.Error(w, "App is private. Open it from Mesh.", http.StatusForbidden)
+}
+
+func (r *Runtime) management(w http.ResponseWriter, req *http.Request) {
+	switch req.URL.Path {
+	case "/", "/pair", "/pair/status", "/action", "/view", "/download", "/confirm":
+	default:
+		http.NotFound(w, req)
+		return
+	}
+	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	if req.URL.Path == "/pair/status" {
+		r.pairStatus(w, req)
+		return
+	}
+	if req.URL.Path == "/pair" {
+		r.pairPage(w, req)
+		return
+	}
+	if _, cookieErr := req.Cookie(webauth.PairCookie); cookieErr == nil {
+		if _, promoteErr := r.auth.Promote(req.Context(), w, req); promoteErr == nil {
+			http.Redirect(w, req, managementOrigin(req)+managementReturn(req), http.StatusSeeOther) //nolint:gosec // managementOrigin is configured; managementReturn permits only fixed local paths.
+			return
+		}
+	}
+	session, err := r.browser(req)
+	if err != nil {
+		r.renderUnpaired(w, req)
+		return
+	}
+	if req.URL.Path == "/action" {
+		r.mutate(w, req)
+		return
+	}
+	if id := req.URL.Query().Get("id"); id != "" {
+		r.managementAppRoute(w, req, session, id)
+		return
+	}
+	if req.URL.Path != "/" || req.Method != http.MethodGet {
+		http.NotFound(w, req)
+		return
+	}
+	apps := r.visibleAppsFor(session)
+	host, _ := serve.CanonicalHost(req.Host)
+	_, domain, _ := domainpolicy.Label(host, false)
+	render(w, pageData{Apps: apps, Domain: domain})
+}
+
+func (r *Runtime) renderUnpaired(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet {
+		http.Error(w, "Pair your browser first", http.StatusUnauthorized)
+		return
+	}
+	pair, pairErr := r.auth.Pending(req.Context(), req)
+	if pairErr == nil {
+		render(w, pageData{Code: pair.Code, Return: managementReturn(req), PairLifetimeMS: max(0, pair.ExpiresAt.Sub(r.cfg.Now()).Milliseconds())})
+		return
+	}
+	render(w, pageData{PairStart: true, Return: managementReturn(req)})
+}
+
+func (r *Runtime) visibleAppsFor(session webauth.Session) []Record {
+	m := r.entryMap.Load()
+	apps := make([]Record, 0)
+	if m != nil {
+		for _, entry := range *m {
+			snap := entry.snapshot.Load()
+			if snap != nil && session.Owns(snap.record.Owner) {
+				apps = append(apps, snap.record)
+			}
+		}
+	}
+	sort.Slice(apps, func(i, j int) bool { return apps[i].ID < apps[j].ID })
+	return apps
+}
+
+func (r *Runtime) managementAppRoute(w http.ResponseWriter, req *http.Request, session webauth.Session, id string) {
+	entry := r.entryFor(id)
+	if entry == nil {
+		http.NotFound(w, req)
+		return
+	}
+	snap := entry.snapshot.Load()
+	if snap == nil || !session.Owns(snap.record.Owner) {
+		http.NotFound(w, req)
+		return
+	}
+	switch req.URL.Path {
+	case "/download":
+		if req.Method != http.MethodGet {
+			http.NotFound(w, req)
+			return
+		}
+		if !downloadAllowed(req) {
+			http.Error(w, "Owner authorization required", http.StatusForbidden)
+			return
+		}
+		r.downloadSource(w, req, snap)
+	case "/view":
+		r.managementView(w, req, snap.record)
+	case "/confirm":
+		r.managementConfirm(w, req, session, snap.record)
+	default:
+		http.NotFound(w, req)
+	}
+}
+
+func (r *Runtime) managementView(w http.ResponseWriter, req *http.Request, app Record) {
+	if app.Status != statusActive {
+		http.Error(w, "App expired", http.StatusGone)
+		return
+	}
+	destination := appReturn(req, app.ID, req.URL.Query().Get(returnQueryKey))
+	if networkOwns(req, app.Owner) {
+		http.Redirect(w, req, destination, http.StatusSeeOther) //nolint:gosec // appReturn fixes the destination to this app host.
+		return
+	}
+	target, _ := url.Parse(destination)
+	managerHost, _ := serve.CanonicalHost(req.Host)
+	if !r.viewHostReady(target.Host) || !r.viewHostReady(managerHost) {
+		http.Error(w, "Install the deployment certificate to open a private view", http.StatusServiceUnavailable)
+		return
+	}
+	nonceHash := req.URL.Query().Get("view_nonce")
+	if nonceHash == "" {
+		challenge := target.Scheme + "://" + target.Host + "/.mesh-app/view-start?" + url.Values{returnQueryKey: {destination}, "manager_domain": {managementOrigin(req)}}.Encode()
+		http.Redirect(w, req, challenge, http.StatusSeeOther) //nolint:gosec // URL uses validated app ID and configured domain.
+		return
+	}
+	ticket, err := r.auth.IssueView(req.Context(), req, app.Owner, app.ID, nonceHash)
+	if err != nil {
+		http.Error(w, "Cannot issue private view", http.StatusForbidden)
+		return
+	}
+	query := target.Query()
+	query.Set("mesh_view", ticket)
+	target.RawQuery = query.Encode()
+	http.Redirect(w, req, target.String(), http.StatusSeeOther) //nolint:gosec // appReturn fixes the host; URL.Query escapes the view ticket.
+}
+
+func (r *Runtime) managementConfirm(w http.ResponseWriter, req *http.Request, session webauth.Session, app Record) {
+	action := req.URL.Query().Get("action")
+	if action != actionDelete && action != actionRenew {
+		http.NotFound(w, req)
+		return
+	}
+	policy := strings.Replace(w.Header().Get("Content-Security-Policy"), "form-action 'self'", "form-action 'self' "+appOrigin(req, app.ID), 1)
+	w.Header().Set("Content-Security-Policy", policy)
+	render(w, pageData{
+		Confirm: action,
+		App:     app,
+		CSRF:    session.CSRF,
+		URL:     appOrigin(req, app.ID),
+		Return:  appReturn(req, app.ID, req.URL.Query().Get(returnQueryKey)),
+	})
+}
+
+func (r *Runtime) downloadSource(w http.ResponseWriter, req *http.Request, snap *appSnapshot) {
+	if snap.record.Status != statusActive {
+		http.Error(w, "App expired", http.StatusGone)
+		return
+	}
+	if snap.ws.Root == "" {
+		http.Error(w, "Download unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+snap.record.ID+`.tar.gz"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = Pack(req.Context(), snap.ws.Root, w, snap.ws.MaxBytes)
+}
+
+func (r *Runtime) pairPage(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet && req.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if req.Method == http.MethodPost {
+		r.startPairing(w, req)
+		return
+	}
+	destination := pairingReturn(req.URL.Query().Get(returnQueryKey))
+	if _, err := r.auth.Promote(req.Context(), w, req); err == nil {
+		http.Redirect(w, req, managementOrigin(req)+destination, http.StatusSeeOther) //nolint:gosec // pairingReturn permits only local paths on this fixed management origin.
+		return
+	}
+	pair, err := r.auth.Pending(req.Context(), req)
+	if err != nil {
+		render(w, pageData{PairStart: true, Return: destination})
+		return
+	}
+	render(w, pageData{Code: pair.Code, Return: destination, PairLifetimeMS: max(0, pair.ExpiresAt.Sub(r.cfg.Now()).Milliseconds())})
+}
+
+func (r *Runtime) startPairing(w http.ResponseWriter, req *http.Request) {
+	if req.Header.Get("Origin") != managementOrigin(req) {
+		http.Error(w, "Start pairing from Mesh", http.StatusForbidden)
+		return
+	}
+	req.Body = http.MaxBytesReader(w, req.Body, 8192)
+	if err := req.ParseForm(); err != nil {
+		http.Error(w, "Invalid pairing request", http.StatusBadRequest)
+		return
+	}
+	destination := pairingReturn(req.PostForm.Get(returnQueryKey))
+	var ip netip.Addr
+	if r.cfg.ClientIP != nil {
+		ip = r.cfg.ClientIP(req)
+	} else if address, parseErr := netip.ParseAddrPort(req.RemoteAddr); parseErr == nil {
+		ip = address.Addr()
+	}
+	pair, err := r.auth.Begin(req.Context(), w, req, ip)
+	if err != nil {
+		if errors.Is(err, ErrUnavailable) {
+			http.Error(w, "Pairing temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "Pairing unavailable. Try again in a minute.", http.StatusTooManyRequests)
+		return
+	}
+	render(w, pageData{Code: pair.Code, Return: destination, PairLifetimeMS: max(0, pair.ExpiresAt.Sub(r.cfg.Now()).Milliseconds())})
+}
+
+func (r *Runtime) pairStatus(w http.ResponseWriter, req *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if req.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, err := r.auth.Promote(req.Context(), w, req)
+	if err == nil {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if errors.Is(err, webauth.ErrApprovalPending) {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if errors.Is(err, webauth.ErrPairing) {
+		http.Error(w, "Pairing expired. Start again.", http.StatusGone)
+		return
+	}
+	http.Error(w, "Approval check unavailable", http.StatusServiceUnavailable)
+}
+
+func (r *Runtime) mutate(w http.ResponseWriter, req *http.Request) {
+	session, err := r.browser(req)
+	if err == nil {
+		err = webauth.ValidateSessionMutation(req, managementOrigin(req), session)
+	}
+	if err != nil {
+		http.Error(w, "Owner authorization required", http.StatusForbidden)
+		return
+	}
+	if req.Header.Get("Sec-Fetch-Dest") == "iframe" {
+		http.Error(w, "Open owner controls in their own tab", http.StatusForbidden)
+		return
+	}
+	id := req.FormValue("id")
+	action := req.FormValue("action")
+	if action != actionDelete && action != actionRenew {
+		http.Error(w, "Invalid action", http.StatusBadRequest)
+		return
+	}
+	if action == actionDelete && req.PostForm.Get("confirmation") != id {
+		http.Error(w, "Type the app ID to confirm this change", http.StatusBadRequest)
+		return
+	}
+	entry := r.entryFor(id)
+	if entry == nil {
+		http.NotFound(w, req)
+		return
+	}
+	snap := entry.snapshot.Load()
+	if snap == nil || !session.Owns(snap.record.Owner) {
+		http.NotFound(w, req)
+		return
+	}
+	if _, err := r.handle(req.Context(), Request{Action: action, ID: id}); err != nil {
+		if errors.Is(err, storage.ErrAppAmbiguousCommit) || errors.Is(err, ErrUnavailable) {
+			w.Header().Set("Retry-After", "1")
+		}
+		http.Error(w, "Change failed", http.StatusServiceUnavailable)
+		return
+	}
+	destination := "/view?" + url.Values{"id": {id}, returnQueryKey: {appReturn(req, id, req.PostForm.Get(returnQueryKey))}}.Encode()
+	if action == actionDelete {
+		destination = "/"
+	}
+	http.Redirect(w, req, destination, http.StatusSeeOther)
+}
+
+func (r *Runtime) acquireCapacity(req *http.Request, app Record) (func(), error) {
+	release, err := r.tryAcquire(req, app.Owner)
+	if !errors.Is(err, ErrCapacity) {
+		return release, err
+	}
+	if app.Kind != kindStatic || (req.Method != http.MethodGet && req.Method != http.MethodHead) || req.ContentLength != 0 || req.Header.Get("Upgrade") != "" {
+		return nil, err
+	}
+	select {
+	case r.capacityWaiters <- struct{}{}:
+	default:
+		return nil, ErrCapacity
+	}
+	defer func() { <-r.capacityWaiters }()
+	waitCtx, cancel := context.WithTimeout(req.Context(), capacityWaitTimeout)
+	defer cancel()
+	ticker := time.NewTicker(capacityRetryInterval)
+	defer ticker.Stop()
+	for waitCtx.Err() == nil {
+		select {
+		case <-waitCtx.Done():
+			return r.capacityWaitError(req)
+		case <-ticker.C:
+		}
+		release, err = r.tryAcquire(req, app.Owner)
+		if !errors.Is(err, ErrCapacity) {
+			return release, err
+		}
+	}
+	return r.capacityWaitError(req)
+}
+
+func (r *Runtime) capacityWaitError(req *http.Request) (func(), error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, fmt.Errorf("app: wait for request capacity: %w", err)
+	}
+	return nil, ErrCapacity
+}
+
+func (r *Runtime) tryAcquire(req *http.Request, owner string) (func(), error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, fmt.Errorf("app: acquire request capacity: %w", err)
+	}
+	var release func()
+	var err error
+	if r.cfg.Acquire != nil {
+		release, err = r.cfg.Acquire(req, owner)
+	} else {
+		select {
+		case r.slots <- struct{}{}:
+		default:
+			return nil, ErrCapacity
+		}
+		release = sync.OnceFunc(func() { <-r.slots })
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := req.Context().Err(); err != nil {
+		release()
+		return nil, fmt.Errorf("app: request canceled after acquiring capacity: %w", err)
+	}
+	return release, nil
+}
 
 type activityBody struct {
 	io.ReadCloser
+	now   func() time.Time
 	touch func()
 	last  time.Time
 }
 
 func (b *activityBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if n > 0 && time.Since(b.last) > time.Second {
+	if n > 0 && b.now().Sub(b.last) > time.Second {
 		b.touch()
-		b.last = time.Now()
+		b.last = b.now()
 	}
 	return n, err
 }
@@ -312,48 +849,55 @@ func (p *wsActivity) feed(b []byte) bool {
 		if p.used < p.need {
 			continue
 		}
-		if p.need == 2 {
-			length := int(p.header[1] & 127)
-			extra := 0
-			if length == 126 {
-				extra = 2
-			}
-			if length == 127 {
-				extra = 8
-			}
-			mask := 0
-			if p.header[1]&128 != 0 {
-				mask = 4
-			}
-			p.need = 2 + extra + mask
-			if p.used < p.need {
-				continue
-			}
+		if p.need == 2 && !p.advanceHeader() {
+			continue
 		}
-		length := uint64(p.header[1] & 127)
-		if length == 126 {
-			length = uint64(p.header[2])<<8 | uint64(p.header[3])
-		}
-		if length == 127 {
-			length = 0
-			for _, v := range p.header[2:10] {
-				length = length<<8 | uint64(v)
-			}
-		}
-		opcode := p.header[0] & 15
-		p.data = opcode == 0 || opcode == 1 || opcode == 2
-		p.remaining = length
-		if length == 0 {
-			p.used = 0
-			p.need = 0
-		}
+		p.decodeFrame()
 	}
 	return active
 }
 
+func (p *wsActivity) advanceHeader() bool {
+	length := int(p.header[1] & 127)
+	extra := 0
+	if length == 126 {
+		extra = 2
+	}
+	if length == 127 {
+		extra = 8
+	}
+	mask := 0
+	if p.header[1]&128 != 0 {
+		mask = 4
+	}
+	p.need = 2 + extra + mask
+	return p.used >= p.need
+}
+
+func (p *wsActivity) decodeFrame() {
+	length := uint64(p.header[1] & 127)
+	if length == 126 {
+		length = uint64(p.header[2])<<8 | uint64(p.header[3])
+	}
+	if length == 127 {
+		length = 0
+		for _, v := range p.header[2:10] {
+			length = length<<8 | uint64(v)
+		}
+	}
+	opcode := p.header[0] & 15
+	p.data = opcode == 0 || opcode == 1 || opcode == 2
+	p.remaining = length
+	if length == 0 {
+		p.used = 0
+		p.need = 0
+	}
+}
+
 type activeStream struct {
 	io.ReadWriteCloser
-	registry           *Registry
+	runtime            *Runtime
+	entry              *appEntry
 	app                Record
 	incoming, outgoing wsActivity
 	once               sync.Once
@@ -362,8 +906,8 @@ type activeStream struct {
 	mu                 sync.Mutex
 }
 
-func (e *Registry) watchStream(app Record, rw io.ReadWriteCloser) *activeStream {
-	stream := &activeStream{ReadWriteCloser: rw, registry: e, app: app, done: make(chan struct{})}
+func (r *Runtime) watchStream(entry *appEntry, app Record, rw io.ReadWriteCloser) *activeStream {
+	stream := &activeStream{ReadWriteCloser: rw, runtime: r, entry: entry, app: app, done: make(chan struct{})}
 	go func() {
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
@@ -372,8 +916,8 @@ func (e *Registry) watchStream(app Record, rw io.ReadWriteCloser) *activeStream 
 			case <-stream.done:
 				return
 			case <-ticker.C:
-				current, _, err := e.lookup(context.Background(), app.ID, false)
-				if err != nil || current.Status != "active" || current.Generation != app.Generation {
+				snap := entry.snapshot.Load()
+				if !r.available.Load() || snap == nil || snap.record.Status != statusActive || snap.record.Generation != app.Generation {
 					_ = stream.Close()
 					return
 				}
@@ -382,28 +926,33 @@ func (e *Registry) watchStream(app Record, rw io.ReadWriteCloser) *activeStream 
 	}()
 	return stream
 }
+
 func (s *activeStream) touch(active bool) {
 	if !active {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if time.Since(s.last) < time.Second {
+	now := s.runtime.cfg.Now()
+	if now.Sub(s.last) < time.Second {
 		return
 	}
-	_, _, _ = s.registry.activity(context.Background(), s.app)
-	s.last = time.Now()
+	s.runtime.recordActivity(context.Background(), s.entry, s.app, now)
+	s.last = now
 }
+
 func (s *activeStream) Read(b []byte) (int, error) {
 	n, err := s.ReadWriteCloser.Read(b)
 	s.touch(s.outgoing.feed(b[:n]))
 	return n, err
 }
+
 func (s *activeStream) Write(b []byte) (int, error) {
 	n, err := s.ReadWriteCloser.Write(b)
 	s.touch(s.incoming.feed(b[:n]))
 	return n, err
 }
+
 func (s *activeStream) Close() error {
 	var err error
 	s.once.Do(func() { close(s.done); err = s.ReadWriteCloser.Close() })
@@ -424,171 +973,14 @@ func render(w http.ResponseWriter, data pageData) {
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, managementPage(data))
 }
-func (e *Registry) management(w http.ResponseWriter, r *http.Request) {
-	switch r.URL.Path {
-	case "/", "/pair", "/pair/status", "/action", "/view", "/download", "/confirm":
-	default:
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Referrer-Policy", "same-origin")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-	if r.URL.Path == "/pair/status" {
-		e.pairStatus(w, r)
-		return
-	}
-	if r.URL.Path == "/pair" {
-		e.pairPage(w, r)
-		return
-	}
 
-	if _, cookieErr := r.Cookie(webauth.PairCookie); cookieErr == nil {
-		if _, promoteErr := e.auth.Promote(r.Context(), w, r); promoteErr == nil {
-			http.Redirect(w, r, managementOrigin(r)+managementReturn(r), http.StatusSeeOther) //nolint:gosec // managementOrigin is configured; managementReturn permits only fixed local paths.
-			return
-		}
+func downloadAllowed(req *http.Request) bool {
+	site := req.Header.Get("Sec-Fetch-Site")
+	if site != "" && site != "same-origin" && site != "none" {
+		return false
 	}
-	session, err := e.browser(r)
-	if err != nil {
-		if r.Method != "GET" {
-			http.Error(w, "Pair your browser first", http.StatusUnauthorized)
-			return
-		}
-		pair, pairErr := e.auth.Pending(r.Context(), r)
-		if pairErr == nil {
-			render(w, pageData{Code: pair.Code, Return: managementReturn(r), PairLifetimeMS: max(0, pair.ExpiresAt.Sub(e.config.Now()).Milliseconds())})
-		} else {
-			render(w, pageData{PairStart: true, Return: managementReturn(r)})
-		}
-		return
-	}
-	if r.URL.Path == "/action" {
-		e.mutate(w, r)
-		return
-	}
-	id := r.URL.Query().Get("id")
-	if id != "" {
-		app, exists, err := e.lookup(r.Context(), id, false)
-		if err != nil || !exists || !session.Owns(app.Owner) {
-			http.NotFound(w, r)
-			return
-		}
-		if r.URL.Path == "/download" && r.Method == "GET" {
-			if !downloadAllowed(r) {
-				http.Error(w, "Owner authorization required", http.StatusForbidden)
-				return
-			}
-			e.downloadSource(w, r, app)
-			return
-		}
-		if r.URL.Path == "/view" {
-			if app.Status != "active" {
-				http.Error(w, "App expired", http.StatusGone)
-				return
-			}
-			destination := appReturn(r, id, r.URL.Query().Get(returnQueryKey))
-			if networkOwns(r, app.Owner) {
-				http.Redirect(w, r, destination, http.StatusSeeOther) //nolint:gosec // appReturn fixes the destination to this registry-owned app host.
-				return
-			}
-			target, _ := url.Parse(destination)
-			managerHost, _ := serve.CanonicalHost(r.Host)
-			if !e.viewHostReady(target.Host) || !e.viewHostReady(managerHost) {
-				http.Error(w, "Install the deployment certificate to open a private view", http.StatusServiceUnavailable)
-				return
-			}
-			nonceHash := r.URL.Query().Get("view_nonce")
-			if nonceHash == "" {
-				challenge := target.Scheme + "://" + target.Host + "/.mesh-app/view-start?" + url.Values{returnQueryKey: {destination}, "manager_domain": {managementOrigin(r)}}.Encode()
-				http.Redirect(w, r, challenge, http.StatusSeeOther) //nolint:gosec // URL uses the registry-owned app ID; only the escaped return query is supplied by the caller.
-				return
-			}
-			ticket, err := e.auth.IssueView(r.Context(), r, app.Owner, id, nonceHash)
-			if err != nil {
-				http.Error(w, "Cannot issue private view", http.StatusForbidden)
-				return
-			}
-			query := target.Query()
-			query.Set("mesh_view", ticket)
-			target.RawQuery = query.Encode()
-			http.Redirect(w, r, target.String(), http.StatusSeeOther) //nolint:gosec // appReturn fixes the host; URL.Query escapes the view ticket.
-			return
-		}
-		if r.URL.Path == "/confirm" {
-			action := r.URL.Query().Get("action")
-			if action != "delete" && action != "renew" {
-				http.NotFound(w, r)
-				return
-			}
-			policy := strings.Replace(w.Header().Get("Content-Security-Policy"), "form-action 'self'", "form-action 'self' "+appOrigin(r, id), 1)
-			w.Header().Set("Content-Security-Policy", policy)
-			render(w, pageData{Confirm: action, App: app, CSRF: session.CSRF, URL: appOrigin(r, id), Return: appReturn(r, id, r.URL.Query().Get(returnQueryKey))})
-			return
-		}
-	}
-	if r.URL.Path != "/" || r.Method != "GET" {
-		http.NotFound(w, r)
-		return
-	}
-	e.mu.Lock()
-	apps := []Record{}
-	for _, app := range e.state.Apps {
-		if session.Owns(app.Owner) && app.Cleanup != "complete" {
-			apps = append(apps, app)
-		}
-	}
-	e.mu.Unlock()
-	host, _ := serve.CanonicalHost(r.Host)
-	_, domain, _ := domainpolicy.Label(host, false)
-	render(w, pageData{Apps: apps, Domain: domain})
-}
-func (e *Registry) pairPage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, POST")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if r.Method == http.MethodPost {
-		e.startPairing(w, r)
-		return
-	}
-	destination := pairingReturn(r.URL.Query().Get(returnQueryKey))
-	if _, err := e.auth.Promote(r.Context(), w, r); err == nil {
-		http.Redirect(w, r, managementOrigin(r)+destination, http.StatusSeeOther) //nolint:gosec // pairingReturn permits only local paths on this fixed management origin.
-		return
-	}
-	pair, err := e.auth.Pending(r.Context(), r)
-	if err != nil {
-		render(w, pageData{PairStart: true, Return: destination})
-		return
-	}
-	render(w, pageData{Code: pair.Code, Return: destination, PairLifetimeMS: max(0, pair.ExpiresAt.Sub(e.config.Now()).Milliseconds())})
-}
-
-func (e *Registry) startPairing(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get("Origin") != managementOrigin(r) {
-		http.Error(w, "Start pairing from Mesh", http.StatusForbidden)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8192)
-	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Invalid pairing request", http.StatusBadRequest)
-		return
-	}
-	destination := pairingReturn(r.PostForm.Get(returnQueryKey))
-	var ip netip.Addr
-	if e.config.ClientIP != nil {
-		ip = e.config.ClientIP(r)
-	} else if address, parseErr := netip.ParseAddrPort(r.RemoteAddr); parseErr == nil {
-		ip = address.Addr()
-	}
-	pair, err := e.auth.Begin(r.Context(), w, r, ip)
-	if err != nil {
-		http.Error(w, "Pairing unavailable. Try again in a minute.", http.StatusTooManyRequests)
-		return
-	}
-	render(w, pageData{Code: pair.Code, Return: destination, PairLifetimeMS: max(0, pair.ExpiresAt.Sub(e.config.Now()).Milliseconds())})
+	origin := req.Header.Get("Origin")
+	return origin == "" || origin == managementOrigin(req)
 }
 
 func pairingReturn(value string) string {
@@ -599,149 +991,18 @@ func pairingReturn(value string) string {
 	return managementReturn(&http.Request{URL: target})
 }
 
-func (e *Registry) pairStatus(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	_, err := e.auth.Promote(r.Context(), w, r)
-	if err == nil {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	if errors.Is(err, webauth.ErrApprovalPending) {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-	if errors.Is(err, webauth.ErrPairing) {
-		http.Error(w, "Pairing expired. Start again.", http.StatusGone)
-		return
-	}
-	http.Error(w, "Approval check unavailable", http.StatusServiceUnavailable)
-}
-func (e *Registry) mutate(w http.ResponseWriter, r *http.Request) {
-	session, err := e.browser(r)
-	if err == nil {
-		err = webauth.ValidateSessionMutation(r, managementOrigin(r), session)
-	}
-	if err != nil {
-		http.Error(w, "Owner authorization required", http.StatusForbidden)
-		return
-	}
-	if r.Header.Get("Sec-Fetch-Dest") == "iframe" {
-		http.Error(w, "Open owner controls in their own tab", http.StatusForbidden)
-		return
-	}
-	id := r.FormValue("id")
-	action := r.FormValue("action")
-	if action != "delete" && action != "renew" {
-		http.Error(w, "Invalid action", http.StatusBadRequest)
-		return
-	}
-	if action == "delete" && r.PostForm.Get("confirmation") != id {
-		http.Error(w, "Type the app ID to confirm this change", http.StatusBadRequest)
-		return
-	}
-	e.mu.Lock()
-	session, err = e.browser(r)
-	if err != nil {
-		e.mu.Unlock()
-		http.Error(w, "Owner authorization required", http.StatusForbidden)
-		return
-	}
-	app, exists := e.state.Apps[id]
-	if !exists || !session.Owns(app.Owner) {
-		e.mu.Unlock()
-		http.NotFound(w, r)
-		return
-	}
-	next := e.next()
-	_, err = e.apply(r.Context(), next, app.Owner, Request{Action: action, ID: id})
-	if err == nil {
-		err = e.persist(r.Context(), next)
-	}
-	if err == nil {
-		_ = e.retireLocked(r.Context(), next.retireNames)
-	}
-	next.unlock()
-	e.mu.Unlock()
-	if err != nil {
-		http.Error(w, "Change failed", http.StatusServiceUnavailable)
-		return
-	}
-	destination := "/view?" + url.Values{"id": {id}, returnQueryKey: {appReturn(r, id, r.PostForm.Get(returnQueryKey))}}.Encode()
-	if action == "delete" {
-		destination = "/"
-	}
-	http.Redirect(w, r, destination, http.StatusSeeOther)
-}
-
-func (e *Registry) downloadSource(w http.ResponseWriter, r *http.Request, app Record) {
-	if app.Status != "active" {
-		http.Error(w, "App expired", http.StatusGone)
-		return
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	endpoint, err := e.config.Resolve(ctx, app.Owner)
-	if err != nil {
-		http.Error(w, "App origin offline", http.StatusServiceUnavailable)
-		return
-	}
-	session, err := e.browser(r)
-	if err != nil || !session.Owns(app.Owner) {
-		http.Error(w, "Owner authorization required", http.StatusForbidden)
-		return
-	}
-	now := e.config.Now()
-	proof, err := Sign("mesh-app/admission/v1", app.Owner, app.Generation, admission{ID: app.ID, Generation: app.Generation, Method: "GET", URI: "/", Host: app.ID + "." + Domain(), Until: now.Add(admissionLifetime), Download: true}, e.config.Key, now)
-	if err != nil {
-		http.Error(w, "Download unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	encoded, _ := json.Marshal(proof)
-	request, err := http.NewRequestWithContext(ctx, "GET", "http://"+endpoint.String()+"/.mesh-app/origin/"+app.ID+"/", nil)
-	if err != nil {
-		http.Error(w, "Download unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	request.Header.Set("X-Mesh-App-Admission", base64.RawURLEncoding.EncodeToString(encoded))
-	transport := &http.Transport{Proxy: nil, DialContext: netDialer.DialContext, ResponseHeaderTimeout: 30 * time.Second}
-	defer transport.CloseIdleConnections()
-	response, err := (&http.Client{Transport: transport}).Do(request)
-	if err != nil {
-		http.Error(w, "Download unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode != 200 {
-		http.Error(w, "Download unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", `attachment; filename="`+app.ID+`.tar.gz"`)
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.Copy(w, response.Body)
-}
-
-func managementReturn(r *http.Request) string {
+func managementReturn(req *http.Request) string {
 	var path string
-	switch r.URL.Path {
-	case "/":
-		path = "/"
-	case "/view":
-		path = "/view"
-	case "/confirm":
-		path = "/confirm"
+	switch req.URL.Path {
+	case "/", "/view", "/confirm":
+		path = req.URL.Path
 	default:
 		return "/"
 	}
-	if len(r.URL.RawQuery) > 4096 {
+	if len(req.URL.RawQuery) > 4096 {
 		return "/"
 	}
-	query := r.URL.Query()
+	query := req.URL.Query()
 	keys := make([]string, 0, len(query))
 	for key := range query {
 		keys = append(keys, key)
@@ -759,9 +1020,8 @@ func managementReturn(r *http.Request) string {
 	return path + "?" + strings.Join(parts, "&")
 }
 
-// appReturn accepts only a page belonging to the app being managed.
-func appReturn(r *http.Request, id, value string) string {
-	fallback := appOrigin(r, id) + "/"
+func appReturn(req *http.Request, id, value string) string {
+	fallback := appOrigin(req, id) + "/"
 	if len(value) > 4096 || strings.ContainsAny(value, "\r\n\\") {
 		return fallback
 	}
@@ -775,73 +1035,8 @@ func appReturn(r *http.Request, id, value string) string {
 	return target.String()
 }
 
-func (e *Registry) acquire(r *http.Request, app Record) (func(), error) {
-	release, err := e.tryAcquire(r, app.Owner)
-	if !errors.Is(err, ErrCapacity) {
-		return release, err
-	}
-	if app.Kind != staticKind || (r.Method != http.MethodGet && r.Method != http.MethodHead) || r.ContentLength != 0 || r.Header.Get("Upgrade") != "" {
-		return nil, err
-	}
-	select {
-	case e.capacityWaiters <- struct{}{}:
-	default:
-		return nil, ErrCapacity
-	}
-	defer func() { <-e.capacityWaiters }()
-	waitCtx, cancel := context.WithTimeout(r.Context(), capacityWaitTimeout)
-	defer cancel()
-	ticker := time.NewTicker(capacityRetryInterval)
-	defer ticker.Stop()
-	// Shared service requests release these budgets too. Polling observes every
-	// release without coupling the service and tunnel paths to this static queue.
-	for waitCtx.Err() == nil {
-		select {
-		case <-waitCtx.Done():
-		case <-ticker.C:
-		}
-		if waitCtx.Err() != nil {
-			break
-		}
-		release, err = e.tryAcquire(r, app.Owner)
-		if !errors.Is(err, ErrCapacity) {
-			return release, err
-		}
-	}
-	if err := r.Context().Err(); err != nil {
-		return nil, fmt.Errorf("app: capacity wait canceled: %w", err)
-	}
-	return nil, ErrCapacity
-}
-
-func (e *Registry) tryAcquire(r *http.Request, owner string) (func(), error) {
-	if err := r.Context().Err(); err != nil {
-		return nil, fmt.Errorf("app: capacity acquisition canceled: %w", err)
-	}
-	var release func()
-	var err error
-	if e.config.Acquire != nil {
-		release, err = e.config.Acquire(r, owner)
-	} else {
-		select {
-		case e.slots <- struct{}{}:
-		default:
-			return nil, ErrCapacity
-		}
-		release = sync.OnceFunc(func() { <-e.slots })
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := r.Context().Err(); err != nil {
-		release()
-		return nil, fmt.Errorf("app: request canceled after capacity acquisition: %w", err)
-	}
-	return release, nil
-}
-
-func managementOrigin(r *http.Request) string {
-	host, ok := serve.CanonicalHost(r.Host)
+func managementOrigin(req *http.Request) string {
+	host, ok := serve.CanonicalHost(req.Host)
 	if ok {
 		if _, domain, accepted := domainpolicy.Label(host, false); accepted {
 			return "https://apps." + domain
@@ -849,8 +1044,9 @@ func managementOrigin(r *http.Request) string {
 	}
 	return ManagementOrigin()
 }
-func appOrigin(r *http.Request, id string) string {
-	host, ok := serve.CanonicalHost(r.Host)
+
+func appOrigin(req *http.Request, id string) string {
+	host, ok := serve.CanonicalHost(req.Host)
 	if ok {
 		if _, domain, accepted := domainpolicy.Label(host, false); accepted {
 			return "https://" + id + "." + domain
@@ -858,24 +1054,23 @@ func appOrigin(r *http.Request, id string) string {
 	}
 	return URL(id)
 }
+
 func acceptedAppHost(host, id string) bool {
 	label, _, ok := domainpolicy.Label(host, false)
 	return ok && label == id
 }
 
-// The challenge may run on another accepted app domain. Return to the
-// authenticated manager without sharing its host-only browser cookie.
-func viewManagerOrigin(r *http.Request) string {
-	origin := r.URL.Query().Get("manager_domain")
+func viewManagerOrigin(req *http.Request) string {
+	origin := req.URL.Query().Get("manager_domain")
 	for _, domain := range domainpolicy.Domains() {
 		if origin == "https://apps."+domain {
 			return origin
 		}
 	}
-	return managementOrigin(r)
+	return managementOrigin(req)
 }
 
-func (e *Registry) viewHostReady(host string) bool {
+func (r *Runtime) viewHostReady(host string) bool {
 	_, _, accepted := domainpolicy.Label(host, false)
-	return accepted && e.config.ViewHostReady != nil && e.config.ViewHostReady(host)
+	return accepted && r.cfg.ViewHostReady != nil && r.cfg.ViewHostReady(host)
 }

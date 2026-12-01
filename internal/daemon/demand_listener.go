@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/sockdiag"
 )
 
 const (
@@ -86,25 +88,27 @@ func (l *demandListener) serveHTTP(w http.ResponseWriter, request *http.Request)
 		return
 	}
 	service := route.definition()
-	upstream := ""
+	var upstreamPort uint16
 	for _, listen := range service.Listens {
 		if listen.Public == l.port {
-			upstream = strconv.Itoa(int(listen.Upstream))
+			upstreamPort = listen.Upstream
 		}
 	}
-	if upstream == "" {
+	if upstreamPort == 0 {
 		http.Error(w, "listener removed", http.StatusNotFound)
 		return
 	}
+	upstream := strconv.Itoa(int(upstreamPort))
 	key := upstream
+	if service.Demand != nil {
+		key += "+managed"
+	}
 	if service.Isolate {
 		key += "+isolate"
 	}
 	handler, ok := l.handlers.Load(key)
 	if !ok {
-		built, err := meshserve.Handler(meshserve.Service{
-			Name: service.Name, Kind: meshserve.Proxy, Target: upstream, Isolate: service.Isolate,
-		}, "/")
+		built, err := l.buildUpstreamHandler(service, upstreamPort, upstream)
 		if err != nil {
 			http.Error(w, "bad gateway", http.StatusBadGateway)
 			return
@@ -112,6 +116,26 @@ func (l *demandListener) serveHTTP(w http.ResponseWriter, request *http.Request)
 		handler, _ = l.handlers.LoadOrStore(key, built)
 	}
 	handler.(http.Handler).ServeHTTP(w, request)
+}
+
+func (l *demandListener) buildUpstreamHandler(service meshserve.Service, upstreamPort uint16, upstream string) (http.Handler, error) {
+	if service.Demand == nil {
+		h, err := meshserve.Handler(meshserve.Service{
+			Name: service.Name, Kind: meshserve.Proxy, Target: upstream, Isolate: service.Isolate,
+		}, "/")
+		if err != nil {
+			return nil, fmt.Errorf("daemon: build static upstream handler: %w", err)
+		}
+		return h, nil
+	}
+	h, err := meshserve.NewVerifiedProxyHandler(service.Name, upstreamPort, "/", service.Isolate, func(ctx context.Context, name string, port uint16) (sockdiag.AttributedListener, bool, error) {
+		listener, err := l.manager.VerifyUpstream(ctx, name, port)
+		return listener, true, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("daemon: build verified upstream handler: %w", err)
+	}
+	return h, nil
 }
 
 // countingListener counts each accepted connection against its route until

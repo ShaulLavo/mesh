@@ -2,10 +2,12 @@ package daemon
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,12 +16,13 @@ import (
 
 	"github.com/shaul/mesh/internal/access"
 	"github.com/shaul/mesh/internal/apps"
-	"github.com/shaul/mesh/internal/dnsname"
+	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/fleetshare"
 	"github.com/shaul/mesh/internal/hostmetrics"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/inhibit"
 	"github.com/shaul/mesh/internal/machinename"
+	"github.com/shaul/mesh/internal/privatetls"
 	meshserve "github.com/shaul/mesh/internal/serve"
 	"github.com/shaul/mesh/internal/sshd"
 	"github.com/shaul/mesh/internal/storage"
@@ -53,12 +56,9 @@ type Config struct {
 	SSHPort                     uint16
 	WebSocketPath               string
 	HTTPSPort                   uint16
-	TailscaleServePort          uint16
 	TailscaleServeProxyProtocol bool
-	CertificateRenewerID        string
-	PrivateNamesConfig          string
-	AppRegistryConfig           string
-	AppRegistryTarget           string
+	TLSConfigPath               string
+	EnableApps                  bool
 	AppDataRoot                 string
 	TailscaleServe              bool
 	// HibernateIdle stops a registered agent once its session has been
@@ -85,6 +85,8 @@ type runOptions struct {
 	verifyServeForward      serveForwardVerifier
 	tailscaleTimeout        time.Duration
 	serveSSH                func(context.Context, sshd.Config) error
+	tlsManager              *privatetls.Manager
+	networkOwners           func(context.Context, netip.Addr) ([]string, error)
 }
 
 func defaultRunOptions() runOptions {
@@ -137,8 +139,13 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if cfg.TailscaleServeProxyProtocol && cfg.HTTPSPort == 0 {
 		return errors.New("daemon: Tailscale PROXY metadata requires private HTTPS")
 	}
-	if cfg.TailscaleServePort != 0 && cfg.HTTPSPort == 0 {
-		return errors.New("daemon: a Tailscale Serve gateway requires private HTTPS")
+	if cfg.EnableApps {
+		if cfg.HTTPSPort == 0 || (cfg.TLSConfigPath == "" && opts.tlsManager == nil) {
+			return errors.New("daemon: temporary apps require private HTTPS (--https-port and --tls-config)")
+		}
+		if !cfg.TailscaleServeProxyProtocol {
+			return errors.New("daemon: temporary apps require verified Tailnet PROXY ingress (--tailscale-serve-proxy-protocol)")
+		}
 	}
 	if cfg.SSHPort != 0 && opts.serveSSH == nil {
 		return errors.New("daemon: incomplete SSH runtime dependencies")
@@ -163,32 +170,9 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if err := validateWebSocketPath(cfg.WebSocketPath); err != nil {
 		return err
 	}
-	var registryConfig *apps.RegistryHostConfig
-	if cfg.AppRegistryConfig != "" {
-		loaded, err := apps.LoadRegistryConfig(cfg.AppRegistryConfig)
-		if err != nil {
-			return fmt.Errorf("daemon: configure private app registry: %w", err)
-		}
-		registryConfig = &loaded
-	}
-	var appRegistryTarget *apps.Peer
-	if cfg.AppRegistryTarget != "" {
-		loaded, err := apps.LoadTargetConfig(cfg.AppRegistryTarget)
-		if err != nil {
-			return fmt.Errorf("daemon: configure private app registry target: %w", err)
-		}
-		appRegistryTarget = &loaded
-	}
-	networkRoles := registryConfig != nil || appRegistryTarget != nil
-	requiresStableTailnetControl := cfg.TailscaleServe || networkRoles
-	if networkRoles && opts.discoverPeers == nil {
-		return errors.New("daemon: configured registry roles require Tailscale peer discovery")
-	}
+	requiresStableTailnetControl := cfg.TailscaleServe
 	if requiresStableTailnetControl && (opts.tailnetPollInterval <= 0 || opts.tailnetDiscoveryTimeout <= 0) {
 		return errors.New("daemon: stable Tailnet control requires positive discovery and monitor timeouts")
-	}
-	if networkRoles && cfg.TailnetPort == 0 {
-		return errors.New("daemon: configured registry roles require a non-zero Tailnet control port")
 	}
 
 	if cfg.SubscriberLimit < 0 {
@@ -229,22 +213,6 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	power, err := newWakeController(daemonCtx, stateDir, meshPrivateKey, opts.discoverPeers, cfg.WakePeerIdentity)
 	if err != nil {
 		return fmt.Errorf("daemon: configure waking: %w", err)
-	}
-	discoverAllPeers := func(discoveryCtx context.Context) ([]tailnet.Peer, error) {
-		self, selfErr := opts.discoverSelf(discoveryCtx)
-		peers, peersErr := opts.discoverPeers(discoveryCtx)
-		if selfErr != nil && peersErr != nil {
-			return nil, errors.Join(selfErr, peersErr)
-		}
-		if selfErr != nil {
-			reporter.report(fmt.Errorf("daemon: discover local Tailscale peer for private registry: %w", selfErr))
-			return peers, nil
-		}
-		if peersErr != nil {
-			reporter.report(fmt.Errorf("daemon: discover remote Tailscale peers for private registry: %w", peersErr))
-			return []tailnet.Peer{self}, nil
-		}
-		return append([]tailnet.Peer{self}, peers...), nil
 	}
 	var tailnetAddrs []string
 	var tailnetNames []string
@@ -343,61 +311,19 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("daemon: restore services: %w", err)
 	}
-	var appRegistry *apps.Registry
-	var certificateRuntime certificateRuntime
-	var appRegistryHTTPHandler http.Handler
-	var appRegistryListenAddress, appRegistryRenewerID string
-	if registryConfig != nil {
-		origins := make(map[string]string, len(registryConfig.Origins))
-		allowed := make(map[string]bool, len(registryConfig.Origins))
-		for _, origin := range registryConfig.Origins {
-			origins[origin.TailscaleName] = origin.Identity
-			allowed[origin.Identity] = true
-		}
-		networkOwners := tailnet.OwnerResolver(origins)
-		appRegistry, err = apps.NewRegistry(daemonCtx, apps.RegistryConfig{
-			ViewHostReady: func(host string) bool { return certificateRuntime.viewHostReady(host, opts.now()) },
-			Store:         store, Key: meshPrivateKey, Allowed: allowed, Now: opts.now,
-			Resolve:  appResolver(registryConfig.Origins, apps.TailscaleResolver(discoverAllPeers), apps.ControlPinner(nil)),
-			ClientIP: appClientAddress, NetworkOwners: networkOwners,
-		})
-		if err != nil {
-			return fmt.Errorf("daemon: configure private app registry: %w", err)
-		}
-		appRegistryHTTPHandler = privateAppsHTTPHandler(appRegistry, networkOwners)
-		appRegistryListenAddress = registryConfig.ListenAddress
-		appRegistryRenewerID = registryConfig.CertificateRenewerID
-	}
-	var appClient *apps.RegistryClient
-	if appRegistryTarget != nil {
-		appClient, err = apps.NewRegistryClient(apps.RegistryClientConfig{Key: meshPrivateKey, Target: *appRegistryTarget, Peers: discoverAllPeers, Now: opts.now, RequestTimeout: 5 * time.Second})
-		if err != nil {
-			return fmt.Errorf("daemon: configure private app registry client: %w", err)
-		}
-	}
 	state := newStateBroker(cfg.SubscriberLimit, opts.now)
 	metrics := hostmetrics.New()
 	serviceControl, err := newServiceController(daemonCtx, homeDir, store, serviceRegistry)
 	if err != nil {
 		return err
 	}
-	certificateRuntime, err = configureCertificates(certificateRuntimeConfig{
-		StateDir: stateDir, TargetID: meshHost.ID, OriginHTTPSPort: cfg.HTTPSPort,
-		OriginRenewerID: cfg.CertificateRenewerID, AppRegistryRenewerID: appRegistryRenewerID,
-	})
+	tlsRuntime, err := configurePrivateTLS(daemonCtx, stateDir, cfg.TLSConfigPath, opts.tlsManager, opts.now)
 	if err != nil {
 		return err
 	}
-	var privateNamesRuntime *dnsname.PrivateNamesRuntime
-	if cfg.PrivateNamesConfig != "" {
-		privateNamesRuntime, err = dnsname.NewPrivateNamesRuntime(cfg.PrivateNamesConfig, dnsname.PrivateNamesRuntimeOptions{
-			StateDir: stateDir, Signer: meshPrivateKey, Distribute: true,
-			DiscoverSelf: opts.discoverSelf, DiscoverPeers: opts.discoverPeers,
-		})
-		if err != nil {
-			return fmt.Errorf("daemon: configure private names: %w", err)
-		}
-	}
+	defer func() {
+		runErr = errors.Join(runErr, tlsRuntime.Close())
+	}()
 
 	serviceControl.onCommitted = state.servicesCommitted
 	serviceControl.publishCommitted()
@@ -437,7 +363,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 		Catalog:     catalog,
 		Connector:   connector,
 		Host:        host,
-		PrivateName: certificateRuntime.PrivateName,
+		PrivateName: tlsRuntime.PrivateName,
 		SessionsDir: sessionsDir,
 	})
 	if err != nil {
@@ -453,18 +379,6 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 		go lifecycle.standbys.activate()
 	}
 	state.hostChanged(lifecycle.declaredHostInfo())
-	var appLocal *apps.Origin
-	if appClient != nil {
-		appLocal, err = apps.NewOrigin(daemonCtx, apps.OriginConfig{
-			Store: store, Key: meshPrivateKey, RegistryIdentity: appRegistryTarget.Identity,
-			Exchange: appClient.Exchange, Workers: appWorkers{lifecycle: lifecycle},
-			DataRoot: appDataRoot(cfg.AppDataRoot, stateDir), Now: opts.now, CheckHosting: checkAppHosting(serviceRegistry),
-		})
-		if err != nil {
-			return fmt.Errorf("daemon: configure temporary app origin: %w", err)
-		}
-		serviceControl.guard = appServiceGuard(appLocal)
-	}
 	demand := newDemandManager(daemonCtx, lifecycle, reporter.report)
 	defer demand.Close()
 	if err := demand.restoreRuntime(store); err != nil {
@@ -477,7 +391,20 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	// client can ask about them.
 	demand.Sync(serviceRegistry.Services())
 	serviceControl.publishCommitted()
-	server, err := newClientServer(lifecycle, connector, serviceControl, certificateRuntime.Controller)
+
+	appsHolder, appRouter, err := initPrivateAppsRuntime(daemonCtx, cfg, opts, stateDir, meshPrivateKey, tailnetNames, store, lifecycle, demand, serviceRegistry, tlsRuntime, reporter)
+	if err != nil {
+		return err
+	}
+	if appsHolder != nil {
+		// LIFO defer runs appsHolder.Close() BEFORE store.Close() so active
+		// HTTP/control users and reloads drain cleanly before SQLite closes.
+		defer appsHolder.Close()
+		serviceControl.guard = appServiceGuard(appsHolder)
+		serviceRegistry.SetAppHostRouter(appRouter)
+	}
+
+	server, err := newClientServer(lifecycle, connector, serviceControl)
 	if err != nil {
 		return err
 	}
@@ -499,14 +426,17 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	go func() { defer close(metricsDone); metrics.Run(daemonCtx, state.metricsChanged) }()
 	defer func() { cancelDaemon(); <-metricsDone }()
 	server.wake = power
-	appControl := &appController{}
-	if appLocal != nil {
-		appControl.origin = appLocal
+	appCtrl := &appController{}
+	if appsHolder != nil {
+		appCtrl.holder = appsHolder
+		appCtrl.checkServing = func() error {
+			if cfg.HTTPSPort == 0 || tlsRuntime == nil || tlsRuntime.tlsCfg == nil || !cfg.TailscaleServeProxyProtocol {
+				return errors.New("app: publisher has no configured private HTTPS serving path")
+			}
+			return tlsRuntime.CheckAppServingReady(domainpolicy.Domains())
+		}
 	}
-	if appRegistry != nil {
-		appControl.registry = appRegistry
-	}
-	server.apps = appControl
+	server.apps = appCtrl
 	membershipPath := cfg.FleetMembershipPath
 	if membershipPath == "" {
 		membershipPath = fleetMembershipPath(cfg.ConfigDir)
@@ -527,24 +457,26 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if cfg.TailnetPort == 0 {
 		controlAddrs = nil
 	}
+	var privateAppHost func(string) bool
+	if appRouter != nil {
+		privateAppHost = appRouter.HasHost
+	}
 	listener, err := validateListenerConfig(daemonCtx, ListenerConfig{
 		StateDir:                   stateDir,
 		UnixConnectionLimit:        cfg.UnixConnectionLimit,
 		TailnetConnectionLimit:     cfg.TailnetConnectionLimit,
 		TailnetAddrs:               controlAddrs,
 		TailnetNames:               tailnetNames,
-		PrivateName:                certificateRuntime.PrivateName,
-		PrivateNames:               certificateRuntime.PrivateNames,
+		PrivateName:                tlsRuntime.PrivateName,
+		PrivateNames:               tlsRuntime.PrivateNames,
 		PrivateServiceHost:         serviceRegistry.HasPrivateHost,
+		PrivateAppHost:             privateAppHost,
 		TailnetPort:                cfg.TailnetPort,
 		WebSocketPath:              cfg.WebSocketPath,
-		HTTPHandler:                appOriginHandler(appLocal, serviceRegistry),
+		HTTPHandler:                serviceRegistry,
 		HTTPSPort:                  cfg.HTTPSPort,
 		HTTPSProxyProtocol:         cfg.TailscaleServeProxyProtocol,
-		TLSConfig:                  certificateRuntime.OriginTLS,
-		AppRegistryListenAddress:   appRegistryListenAddress,
-		AppRegistryHTTPHandler:     appRegistryHTTPHandler,
-		AppRegistryTLSConfig:       certificateRuntime.AppRegistryTLS,
+		TLSConfig:                  tlsRuntime.tlsCfg,
 		RequireAllTailnetListeners: requiresStableTailnetControl,
 		ReportError:                reporter.report,
 	}, server.Handle)
@@ -593,11 +525,14 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 		})
 	}()
 	listener.ready = func(readyCtx context.Context) error {
-		servePort := cfg.TailscaleServePort
-		if servePort == 0 {
-			servePort = cfg.HTTPSPort
-		}
+		servePort := cfg.HTTPSPort
 		if cfg.TailscaleServe {
+			certCtx, cancelCert := context.WithTimeout(readyCtx, opts.tailscaleTimeout)
+			certErr := tlsRuntime.WaitLiveCertificatesReady(certCtx)
+			cancelCert()
+			if certErr != nil {
+				return fmt.Errorf("daemon: live certificates must cover configured authorities before switching Tailscale Serve: %w", certErr)
+			}
 			if err := configureTailscaleServe(readyCtx, servePort, cfg.TailscaleServeProxyProtocol, opts.tailscaleTimeout, opts.runCommand); err != nil {
 				return err
 			}
@@ -610,9 +545,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 			if err := verifyTailscaleServeForward(readyCtx, servePort, opts.tailscaleTimeout, verify); err != nil {
 				return err
 			}
-			if certificateRuntime.PrivateNameReady != nil {
-				certificateRuntime.PrivateNameReady()
-			}
+			tlsRuntime.MarkIngressReady()
 		}
 		close(listenersReady)
 		return nil
@@ -648,28 +581,10 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 		idle := &hibernator{lifecycle: lifecycle, idle: cfg.HibernateIdle, now: opts.now, refused: map[storage.SessionID]string{}}
 		idle.run(daemonCtx, hibernationInterval(cfg.HibernateIdle))
 	}()
-	privateNamesDone := make(chan struct{})
-	go func() {
-		defer close(privateNamesDone)
-		if privateNamesRuntime == nil {
-			return
-		}
-		select {
-		case <-listenersReady:
-		case <-daemonCtx.Done():
-			return
-		}
-		if err := privateNamesRuntime.Run(daemonCtx, func(err error) {
-			reporter.report(fmt.Errorf("daemon: reconcile private names: %w", err))
-		}); err != nil && daemonCtx.Err() == nil {
-			reporter.report(fmt.Errorf("daemon: private-names loop: %w", err))
-		}
-	}()
-
 	appsDone := make(chan struct{})
 	go func() {
 		defer close(appsDone)
-		runAppMaintenance(daemonCtx, listenersReady, appLocal, appRegistry, reporter)
+		runAppMaintenance(daemonCtx, listenersReady, appsHolder, reporter)
 	}()
 	tailnetMonitorDone := make(chan error, 1)
 	// Watch Tailnet addresses whenever a listener depends on them, not only for
@@ -719,12 +634,75 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	<-reconciled
 	<-demandDone
 	<-hibernated
-	<-privateNamesDone
 	<-appsDone
 	if restartForUpdate {
 		serveErr = errors.Join(serveErr, ErrUpgradeRestart)
 	}
 	return errors.Join(serveErr, <-tailnetMonitorDone)
+}
+
+func initPrivateAppsRuntime(
+	ctx context.Context,
+	cfg Config,
+	opts runOptions,
+	stateDir string,
+	meshPrivateKey ed25519.PrivateKey,
+	tailnetNames []string,
+	store *storage.Store,
+	lifecycle *lifecycle,
+	demand *demandManager,
+	serviceRegistry *meshserve.Registry,
+	tlsRuntime *privateTLSRuntime,
+	reporter *errorReporter,
+) (*apps.Holder, *privateAppsRouter, error) {
+	if !cfg.EnableApps {
+		return nil, nil, nil
+	}
+	ownerID := base64.RawURLEncoding.EncodeToString(meshPrivateKey.Public().(ed25519.PublicKey))
+	dataRoot := appDataRoot(cfg.AppDataRoot, stateDir)
+	if err := runLegacyAppCutover(ctx, store, lifecycle, ownerID, opts.now()); err != nil {
+		return nil, nil, err
+	}
+	if err := stopVerifiedInterruptedSetupWorkers(ctx, lifecycle, dataRoot); err != nil {
+		return nil, nil, err
+	}
+	if err := restoreActiveAppServerRoutes(ctx, store, demand); err != nil {
+		return nil, nil, err
+	}
+	networkOwners := resolveAppNetworkOwners(opts.networkOwners, tailnetNames, ownerID)
+	holder, err := apps.NewHolder(ctx, apps.HolderConfig{
+		Store:         store,
+		Key:           meshPrivateKey,
+		DataRoot:      dataRoot,
+		Workers:       managedAppWorkers{demand: demand, lifecycle: lifecycle},
+		CheckHosting:  checkAppHosting(serviceRegistry),
+		ViewHostReady: tlsRuntime.ViewHostReady,
+		ClientIP:      appClientAddress,
+		NetworkOwners: networkOwners,
+		Now:           opts.now,
+		ReportError:   reporter.report,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("daemon: configure temporary apps: %w", err)
+	}
+	return holder, newPrivateAppsRouter(holder, networkOwners), nil
+}
+
+func resolveAppNetworkOwners(
+	override func(context.Context, netip.Addr) ([]string, error),
+	tailnetNames []string,
+	ownerID string,
+) func(context.Context, netip.Addr) ([]string, error) {
+	if override != nil {
+		return override
+	}
+	origins := map[string]string{}
+	for _, name := range tailnetNames {
+		if trimmed := strings.TrimSuffix(name, "."); trimmed != "" {
+			origins[trimmed] = ownerID
+		}
+	}
+	return tailnet.OwnerResolver(origins)
 }
 
 func reconcilePeriodically(ctx context.Context, catalog *Catalog, interval time.Duration, reporter *errorReporter, observers ...func()) {

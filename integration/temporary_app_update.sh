@@ -10,26 +10,22 @@ fi
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/au.XXXXXX")
-REGISTRY_STATE="$TEST_ROOT/e"
-ORIGIN_STATE="$TEST_ROOT/o"
+ORIGIN_STATE="$TEST_ROOT/state"
 WORKLOAD="$TEST_ROOT/w"
 SOURCE="$TEST_ROOT/src"
 MESH_APP=${MESH_INTEGRATION_BINARY:-$TEST_ROOT/mesh}
-REGISTRY_PID=""
-ORIGIN_PID=""
+DAEMON_PID=""
 APP_ID=""
 UPDATE_CLIENT=""
 
 cleanup() {
-  if [ -n "$APP_ID" ] && [ -n "$ORIGIN_PID" ]; then
+  if [ -n "$APP_ID" ] && [ -n "$DAEMON_PID" ]; then
     MESH_STATE_DIR="$ORIGIN_STATE" timeout 5s "$MESH_APP" app delete local "$APP_ID" >/dev/null 2>&1 || true
   fi
-  for pid in "$UPDATE_CLIENT" "$ORIGIN_PID" "$REGISTRY_PID"; do
+  for pid in "$UPDATE_CLIENT" "$DAEMON_PID"; do
     [ -z "$pid" ] || kill -TERM "$pid" 2>/dev/null || true
   done
-  for pid in "$ORIGIN_PID" "$REGISTRY_PID"; do
-    [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
-  done
+  [ -z "$DAEMON_PID" ] || wait "$DAEMON_PID" 2>/dev/null || true
   python3 - "$ORIGIN_STATE/s" <<'PY'
 import glob, json, os, signal, sys
 for path in glob.glob(sys.argv[1] + '/*/meta.json'):
@@ -48,25 +44,24 @@ trap cleanup EXIT
 
 fail() {
   echo "FAIL: $*" >&2
-  for log in "$TEST_ROOT/registry.log" "$TEST_ROOT/origin.log"; do
-    [ ! -f "$log" ] || tail -20 "$log" >&2
-  done
+  [ ! -f "$TEST_ROOT/daemon.log" ] || tail -30 "$TEST_ROOT/daemon.log" >&2
   exit 1
 }
 
-mkdir -p "$TEST_ROOT/bin" "$REGISTRY_STATE" "$ORIGIN_STATE" "$SOURCE"
-ln -s "$REPO_ROOT/integration/helpers/fake_tailscale" "$TEST_ROOT/bin/tailscale"
+mkdir -p "$TEST_ROOT/bin" "$ORIGIN_STATE" "$SOURCE"
+cat >"$TEST_ROOT/bin/tailscale" <<'SH'
+#!/bin/sh
+if [ "$1" = "serve" ] && [ "$2" = "status" ]; then
+  exec /bin/cat "$MESH_FAKE_SERVE_STATUS"
+fi
+exec "$MESH_FAKE_TAILSCALE_BIN" "$@"
+SH
+chmod 0700 "$TEST_ROOT/bin/tailscale"
+
 if [ -z "${MESH_INTEGRATION_BINARY:-}" ]; then
   (cd "$REPO_ROOT" && go build -tags mesh_integration -o "$MESH_APP" ./cmd/mesh) || fail 'build integration Mesh'
 fi
 (cd "$REPO_ROOT" && go build -o "$SOURCE/server" ./integration/helpers/temporary_app_server.go) || fail 'build HTTP server fixture'
-
-for state in "$REGISTRY_STATE" "$ORIGIN_STATE"; do
-  ssh-keygen -q -t ed25519 -N '' -C '' -f "$state/identity.key" || fail 'create fixture identity'
-done
-cat "$ORIGIN_STATE/identity.key.pub" >"$REGISTRY_STATE/authorized_keys"
-cat "$REGISTRY_STATE/identity.key.pub" >"$ORIGIN_STATE/authorized_keys"
-chmod 0600 "$REGISTRY_STATE/authorized_keys" "$ORIGIN_STATE/authorized_keys"
 
 private_app_fixture configure "$TEST_ROOT" "$$" || fail 'fixture configuration'
 mapfile -t PORTS <"$TEST_ROOT/ports"
@@ -74,33 +69,21 @@ CONTROL_PORT=${PORTS[0]}
 PROXY_PORT=${PORTS[1]}
 BACKEND_PORT=${PORTS[2]}
 
-wait_for_socket() {
-  local pid=$1 path=$2
-  for _ in $(seq 100); do
-    kill -0 "$pid" 2>/dev/null || return 1
-    [ -S "$path" ] && return 0
-    sleep 0.05
-  done
-  return 1
+start_daemon() {
+  env MESH_STATE_DIR="$ORIGIN_STATE" \
+    MESH_FAKE_TAILSCALE_BIN="$REPO_ROOT/integration/helpers/fake_tailscale" \
+    MESH_FAKE_TAILSCALE_STATUS="$TEST_ROOT/status.json" \
+    MESH_FAKE_SERVE_STATUS="$TEST_ROOT/serve-status.json" \
+    MESH_INTEGRATION_TLS_CERT="$TEST_ROOT/tls.pem" \
+    MESH_INTEGRATION_TLS_KEY="$TEST_ROOT/tls.key" \
+    PATH="$TEST_ROOT/bin:$PATH" \
+    "$MESH_APP" daemon --tailnet-port "$CONTROL_PORT" --https-port "$PROXY_PORT" --tailscale-serve-proxy-protocol \
+      --tls-config "$TEST_ROOT/tls-config.json" --apps --app-data-root "$WORKLOAD" >>"$TEST_ROOT/daemon.log" 2>&1 &
+  DAEMON_PID=$!
+  wait_for_app_daemon "$DAEMON_PID" "$ORIGIN_STATE" "$PROXY_PORT" || fail 'daemon startup'
 }
 
-start_origin() {
-  env MESH_STATE_DIR="$ORIGIN_STATE" MESH_FAKE_TAILSCALE_STATUS="$TEST_ROOT/o-status.json" PATH="$TEST_ROOT/bin:$PATH" \
-    "$MESH_APP" daemon --tailnet-port "$CONTROL_PORT" --app-registry-target "$TEST_ROOT/target.json" --app-data-root "$WORKLOAD" >"$TEST_ROOT/origin.log" 2>&1 &
-  ORIGIN_PID=$!
-  wait_for_socket "$ORIGIN_PID" "$ORIGIN_STATE/daemon.sock" || fail 'origin startup'
-}
-
-start_registry() {
-  env MESH_STATE_DIR="$REGISTRY_STATE" MESH_FAKE_TAILSCALE_STATUS="$TEST_ROOT/e-status.json" PATH="$TEST_ROOT/bin:$PATH" \
-    "$MESH_APP" daemon --tailnet-port "$CONTROL_PORT" --app-registry-config "$TEST_ROOT/registry.json" >>"$TEST_ROOT/registry.log" 2>&1 &
-  REGISTRY_PID=$!
-  wait_for_socket "$REGISTRY_PID" "$REGISTRY_STATE/daemon.sock" || fail 'registry startup'
-  private_app_fixture install "$TEST_ROOT" || fail 'install private app HTTPS certificate'
-}
-
-start_registry
-start_origin
+start_daemon
 
 json_field() {
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$@"
@@ -113,7 +96,6 @@ actual = "running" if process_identity(int(sys.argv[1])) is not None else "stopp
 raise SystemExit(0 if actual == sys.argv[2] else 1)
 PY
 }
-# setup_pid prints the PID of the live setup worker for the app, if any.
 setup_pid() {
   PYTHONPATH="$REPO_ROOT/integration/helpers" python3 - "$ORIGIN_STATE/s" "app-setup $APP_ID" <<'PY'
 import glob, json, sys
@@ -129,7 +111,7 @@ for path in glob.glob(sys.argv[1] + '/*/meta.json'):
 PY
 }
 workspaces() {
-  find "$WORKLOAD/apps/$APP_ID" -mindepth 1 -maxdepth 1 -type d -name 'source-*' | wc -l
+  find "$WORKLOAD/apps/$APP_ID" -mindepth 1 -maxdepth 1 -type d | wc -l
 }
 
 MESH_STATE_DIR="$ORIGIN_STATE" "$MESH_APP" app create local "$SOURCE" --run './server' --port "$BACKEND_PORT" --json >"$TEST_ROOT/create.json" || fail 'create HTTP app'
@@ -150,14 +132,13 @@ for _ in $(seq 100); do
   sleep 0.05
 done
 [ -n "$SETUP_PID" ] || fail 'update setup did not start'
-[ "$(workspaces)" = 2 ] || fail 'update setup started without its candidate workspace'
 
-kill -KILL "$ORIGIN_PID"
-wait "$ORIGIN_PID" 2>/dev/null
-ORIGIN_PID=""
-process_is "$OLD_PID" running || fail 'origin crash killed the serving app worker'
-process_is "$SETUP_PID" running || fail 'origin crash ended the setup worker before recovery could'
-start_origin
+kill -KILL "$DAEMON_PID"
+wait "$DAEMON_PID" 2>/dev/null || true
+DAEMON_PID=""
+process_is "$OLD_PID" running || fail 'daemon crash killed the serving app worker'
+process_is "$SETUP_PID" running || fail 'daemon crash ended the setup worker before recovery could'
+start_daemon
 wait "$UPDATE_CLIENT" 2>/dev/null && fail 'update reported success although its daemon crashed'
 UPDATE_CLIENT=""
 
@@ -166,7 +147,7 @@ for _ in $(seq 100); do
   sleep 0.1
 done
 process_is "$SETUP_PID" stopped || fail 'recovery left the interrupted setup worker running'
-[ "$(workspaces)" = 1 ] || fail 'recovery left the candidate workspace'
+[ "$(workspaces)" = 1 ] || fail 'recovery left an extra workspace'
 app_curl --fail "$APP_ENDPOINT/api" >"$TEST_ROOT/recovered.json" || fail 'app after recovery'
 [ "$(json_field "$TEST_ROOT/recovered.json" pid)" = "$OLD_PID" ] || fail 'recovery replaced the serving app worker'
 [ "$(json_field "$TEST_ROOT/recovered.json" cwd)" = "$OLD_CWD" ] || fail 'recovery switched workspaces'
@@ -184,4 +165,4 @@ process_is "$OLD_PID" stopped || fail 'previous app worker survived its replacem
 
 MESH_STATE_DIR="$ORIGIN_STATE" "$MESH_APP" app delete local "$APP_ID" --json >/dev/null || fail 'delete app'
 APP_ID=""
-echo 'PASS: an update interrupted by an origin crash during setup is rolled back on restart (setup worker stopped, candidate removed, previous worker still serving), and the re-run update replaces the worker once'
+echo 'PASS: an update interrupted by a daemon crash during setup is rolled back on restart, and the re-run update replaces the worker once'

@@ -112,7 +112,7 @@ func TestUnapprovedPairDoesNotPersistWithOtherChanges(t *testing.T) {
 	if err := s.Approve(context.Background(), approved.Code, "owner-a"); err != nil {
 		t.Fatal(err)
 	}
-	restarted, err := New(store, s.now)
+	restarted, err := NewWithSaver(context.Background(), store, s.now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

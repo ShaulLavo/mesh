@@ -24,10 +24,11 @@ import (
 )
 
 type appFlags struct {
-	command, setup string
-	maxSize        string
-	port           int
-	env            []string
+	command, setup     string
+	maxSize            string
+	port               int
+	env                []string
+	expectedGeneration uint64
 }
 type appOutput struct {
 	json    bool
@@ -53,7 +54,7 @@ func (a *application) appCommand() *cobra.Command {
 	cmd.PersistentFlags().BoolVar(&flags.json, "json", false, "print machine-readable results")
 	cmd.PersistentFlags().UintVar(&flags.sshPort, "ssh-port", uint(bootstrap.DefaultSSHPort), "Mesh SSH port for remote app hosts")
 	cmd.AddCommand(a.appCreateCommand(flags, false), a.appCreateCommand(flags, true), a.appListCommand(flags), a.appDownloadCommand(flags))
-	for _, operation := range []string{"inspect", "renew", "delete"} {
+	for _, operation := range []string{appVerbInspect, appVerbRenew, appVerbDelete} {
 		cmd.AddCommand(a.appActionCommand(flags, operation))
 	}
 	browser := &cobra.Command{Use: "browser", Short: "Approve and revoke owner browsers"}
@@ -65,7 +66,7 @@ func (a *application) appCreateCommand(output *appOutput, update bool) *cobra.Co
 	flags := &appFlags{maxSize: "64MiB"}
 	verb, use, n := "create", "create HOST SOURCE...", 2
 	if update {
-		verb, use, n = "update", "update HOST ID SOURCE...", 3
+		verb, use, n = appVerbUpdate, "update HOST ID SOURCE...", 3
 	}
 	cmd := &cobra.Command{Use: use, Short: verb + " a temporary app from files or a directory", Args: cobra.MinimumNArgs(n), RunE: func(cmd *cobra.Command, args []string) error {
 		request, err := flags.recipe()
@@ -75,6 +76,7 @@ func (a *application) appCreateCommand(output *appOutput, update bool) *cobra.Co
 		request.Action = verb
 		if update {
 			request.ID = args[1]
+			request.ExpectedGeneration = flags.expectedGeneration
 		}
 		if update && !appspkg.ValidID(request.ID) {
 			return errors.New("app ID must be four lowercase characters")
@@ -86,6 +88,9 @@ func (a *application) appCreateCommand(output *appOutput, update bool) *cobra.Co
 	cmd.Flags().StringVar(&flags.setup, "setup", "", "explicit setup command in the managed workspace")
 	cmd.Flags().IntVar(&flags.port, "port", 0, "HTTP server port; required with --run")
 	cmd.Flags().StringArrayVar(&flags.env, "env", nil, "server environment variable NAME=VALUE; repeatable")
+	if update {
+		cmd.Flags().Uint64Var(&flags.expectedGeneration, "expected-generation", 0, "expected committed app generation; 0 looks up the current generation before updating")
+	}
 	return cmd
 }
 func (a *application) publishAppSources(cmd *cobra.Command, host string, sources []string, request appspkg.Request, output *appOutput) error {
@@ -155,16 +160,24 @@ func (a *application) appListCommand(output *appOutput) *cobra.Command {
 	}}
 }
 func (a *application) appActionCommand(output *appOutput, operation string) *cobra.Command {
+	var expectedGeneration uint64
 	cmd := &cobra.Command{Use: operation + " HOST ID", Short: operation + " a temporary app", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
 		if !appspkg.ValidID(args[1]) {
 			return errors.New("app ID must be four lowercase characters")
 		}
-		return a.runAppAction(cmd, args[0], appspkg.Request{Action: operation, ID: args[1]}, output)
+		return a.runAppAction(cmd, args[0], appspkg.Request{Action: operation, ID: args[1], ExpectedGeneration: expectedGeneration}, output)
 	}}
-	if operation == "inspect" {
+	if operation == appVerbInspect {
 		cmd.Aliases = []string{"info"}
 	}
+	if isRevisionSensitiveAppAction(operation) {
+		cmd.Flags().Uint64Var(&expectedGeneration, "expected-generation", 0, "expected committed app generation; 0 looks up the current generation before mutating")
+	}
 	return cmd
+}
+
+func isRevisionSensitiveAppAction(action string) bool {
+	return action == appVerbUpdate || action == appVerbRenew || action == appVerbDelete
 }
 
 const browserApproveOperation = "approve"
@@ -216,7 +229,11 @@ func (a *application) runBrowserApproval(cmd *cobra.Command, host, code string, 
 	if err != nil || !confirmed {
 		return err
 	}
-	result, err := transport.request(cmd.Context(), appspkg.Request{Action: "browser.approve", Code: code})
+	token, err := appspkg.RandomToken()
+	if err != nil {
+		return fmt.Errorf("mint browser approval token: %w", err)
+	}
+	result, err := transport.requestIdempotent(cmd.Context(), appspkg.Request{Action: "browser.approve", Code: code, RequestToken: token})
 	if err != nil {
 		return err
 	}
@@ -248,18 +265,61 @@ func confirmBrowserApproval(cmd *cobra.Command, yes bool) (bool, error) {
 }
 
 func (a *application) runAppAction(cmd *cobra.Command, host string, request appspkg.Request, output *appOutput) error {
+	if isMutatingAppAction(request.Action) && request.RequestToken == "" {
+		token, err := appspkg.RandomToken()
+		if err != nil {
+			return fmt.Errorf("mint app request token: %w", err)
+		}
+		request.RequestToken = token
+	}
 	transport, err := a.appConnection(cmd.Context(), host, output)
 	if err != nil {
 		return err
 	}
 	defer transport.close() //nolint:errcheck // the request outcome is authoritative
-	result, err := transport.request(cmd.Context(), request)
+	if err := resolveExpectedGeneration(cmd.Context(), transport, &request); err != nil {
+		return err
+	}
+	result, err := transport.requestIdempotent(cmd.Context(), request)
 	if err != nil {
 		return err
 	}
 	return writeAppResult(cmd.OutOrStdout(), host, result, output.json, a.privacy)
 }
+
+func resolveExpectedGeneration(ctx context.Context, transport appTransport, request *appspkg.Request) error {
+	if !isRevisionSensitiveAppAction(request.Action) || request.ExpectedGeneration != 0 || request.ID == "" {
+		return nil
+	}
+	inspected, err := transport.request(ctx, appspkg.Request{Action: appVerbInspect, ID: request.ID})
+	if err != nil {
+		return fmt.Errorf("app: inspect generation before %s: %w", request.Action, err)
+	}
+	if inspected.App != nil && inspected.App.Generation > 0 {
+		request.ExpectedGeneration = inspected.App.Generation
+	}
+	return nil
+}
+
+const (
+	appVerbUpdate  = "update"
+	appVerbInspect = "inspect"
+	appVerbRenew   = "renew"
+	appVerbDelete  = "delete"
+)
+
+func isMutatingAppAction(action string) bool {
+	switch action {
+	case "create", appVerbUpdate, appVerbRenew, appVerbDelete, "browser.approve", "browser.revoke":
+		return true
+	default:
+		return false
+	}
+}
 func uploadApp(ctx context.Context, transport appTransport, directory string, request appspkg.Request) (appspkg.Result, error) {
+	if err := resolveExpectedGeneration(ctx, transport, &request); err != nil {
+		return appspkg.Result{}, err
+	}
 	root, err := filepath.Abs(directory)
 	if err != nil {
 		return appspkg.Result{}, err
@@ -291,9 +351,16 @@ func uploadApp(ctx context.Context, transport appTransport, directory string, re
 	if err != nil {
 		return appspkg.Result{}, fmt.Errorf("app: upload archive: %w", err)
 	}
+	if request.RequestToken == "" {
+		token, err := appspkg.RandomToken()
+		if err != nil {
+			return appspkg.Result{}, fmt.Errorf("app: mint request token: %w", err)
+		}
+		request.RequestToken = token
+	}
 	request.UploadID = begin.UploadID
 	request.Digest = digest
-	return transport.request(ctx, request)
+	return transport.requestIdempotent(ctx, request)
 }
 func (a *application) appDownloadCommand(output *appOutput) *cobra.Command {
 	return &cobra.Command{Use: "download HOST ID DEST", Short: "Save an owner's app source archive", Args: cobra.ExactArgs(3), RunE: func(cmd *cobra.Command, args []string) error {

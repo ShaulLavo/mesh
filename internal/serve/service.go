@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/shaul/mesh/internal/sockdiag"
 )
 
 const (
@@ -78,12 +80,70 @@ type ServiceStatus struct {
 	Problem string
 }
 
+// AppHostRouter dispatches private app hosts through the shared serve.Registry.
+type AppHostRouter interface {
+	HasHost(host string) bool
+	ServeHost(w http.ResponseWriter, r *http.Request, host string) bool
+}
+
+// AppRoutePrefix reserves internal managed route names for temporary apps.
+// User route names in mesh serve continue to reject ':'.
+const AppRoutePrefix = "app:"
+
+// AppRouteName builds the internal service_runtime route name for an app label
+// (or "<label>:<slot>" for a revision-scoped attempt).
+func AppRouteName(label string) string { return AppRoutePrefix + label }
+
+// ParseAppRouteName extracts a canonical 4-char app label from an internal route
+// name ("app:<label>" or "app:<label>:<slot>").
+func ParseAppRouteName(name string) (string, bool) {
+	rest, ok := strings.CutPrefix(name, AppRoutePrefix)
+	if !ok {
+		return "", false
+	}
+	label, slot, hasSlot := strings.Cut(rest, ":")
+	if len(label) != 4 || !validCrockfordLabel(label) {
+		return "", false
+	}
+	if !hasSlot {
+		return label, true
+	}
+	if !validAppRouteSlot(slot) {
+		return "", false
+	}
+	return label, true
+}
+
+func validCrockfordLabel(label string) bool {
+	for _, ch := range label {
+		if !strings.ContainsRune("0123456789abcdefghjkmnpqrstvwxyz", ch) {
+			return false
+		}
+	}
+	return true
+}
+
+func validAppRouteSlot(slot string) bool {
+	if slot == "" || len(slot) > 32 {
+		return false
+	}
+	for _, ch := range slot {
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // Registry routes requests to a complete service snapshot. Replace publishes a
 // new snapshot atomically, so in-flight requests keep using the old handlers.
 type Registry struct {
 	reservedPrefix string
 	snapshot       atomic.Pointer[registrySnapshot]
 	gate           atomic.Pointer[demandGate]
+	appRouter      atomic.Pointer[AppHostRouter]
+	proxyPool      *attributedTransportPool
 }
 
 type registrySnapshot struct {
@@ -99,12 +159,36 @@ type serviceRoute struct {
 
 // Normalize validates service and resolves directory targets to absolute paths.
 func Normalize(service Service) (Service, error) {
-	return normalizeService(service)
+	return normalizeService(service, false)
+}
+
+// NormalizeRuntime validates a service definition for service_runtime, allowing
+// internal app:<label> route names while keeping user route names strict.
+func NormalizeRuntime(service Service) (Service, error) {
+	return normalizeService(service, true)
 }
 
 // ValidateName checks one service route name without requiring a target.
 func ValidateName(name string) error {
 	return validateRouteName(name)
+}
+
+// ValidateRuntimeName accepts user service names and reserved internal app:<label> names.
+func ValidateRuntimeName(name string) error {
+	if _, ok := ParseAppRouteName(name); ok {
+		return nil
+	}
+	return validateRouteName(name)
+}
+
+// SetAppHostRouter attaches or detaches the temporary app host dispatcher on the
+// single shared serve.Registry.
+func (r *Registry) SetAppHostRouter(router AppHostRouter) {
+	if router == nil {
+		r.appRouter.Store(nil)
+		return
+	}
+	r.appRouter.Store(&router)
 }
 
 // ReservedPrefix returns the protocol path this registry keeps free of services.
@@ -123,11 +207,27 @@ func NewRegistryWithReservedPrefix(services []Service, reservedPrefix string) (*
 	if err := validatePrefix(reservedPrefix); err != nil {
 		return nil, fmt.Errorf("serve: invalid reserved prefix: %w", err)
 	}
-	registry := &Registry{reservedPrefix: reservedPrefix}
+	registry := &Registry{reservedPrefix: reservedPrefix, proxyPool: newAttributedTransportPool()}
 	if err := registry.Replace(services); err != nil {
 		return nil, err
 	}
 	return registry, nil
+}
+
+func (r *Registry) resolveVerifiedUpstream(ctx context.Context, name string, port uint16) (sockdiag.AttributedListener, bool, error) {
+	gate := r.gate.Load()
+	if gate == nil {
+		return sockdiag.AttributedListener{}, false, nil
+	}
+	resolver, ok := gate.DemandGate.(VerifiedUpstreamResolver)
+	if !ok {
+		return sockdiag.AttributedListener{}, false, nil
+	}
+	listener, err := resolver.VerifyUpstream(ctx, name, port)
+	if err != nil {
+		return sockdiag.AttributedListener{}, true, fmt.Errorf("serve: verify upstream %s:%d: %w", name, port, err)
+	}
+	return listener, true, nil
 }
 
 // Replace validates and atomically publishes a complete service list.
@@ -228,6 +328,13 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		servePrivateHost(w, request, host, handler)
 		return
 	}
+	if router := r.appRouter.Load(); router != nil && (*router).HasHost(host) {
+		if (*router).ServeHost(w, request, host) {
+			return
+		}
+		http.NotFound(w, request)
+		return
+	}
 	requestPath := request.URL.EscapedPath()
 	for _, route := range snapshot.routes {
 		if requestPath != route.prefix && !strings.HasPrefix(requestPath, route.prefix+"/") {
@@ -257,7 +364,7 @@ func (r *Registry) buildSnapshot(services []Service) (*registrySnapshot, error) 
 		privateHosts: make(map[string]http.Handler),
 	}
 	for _, service := range services {
-		normalized, err := normalizeService(service)
+		normalized, err := normalizeService(service, false)
 		if err != nil {
 			return nil, err
 		}
@@ -297,7 +404,7 @@ func (r *Registry) buildSnapshot(services []Service) (*registrySnapshot, error) 
 		if normalized.PrivateHost != "" {
 			handlerPrefix = "/"
 		}
-		handler, err := handlerForNormalizedService(routed, handlerPrefix)
+		handler, err := r.buildServiceHandler(normalized, routed, handlerPrefix)
 		if err != nil {
 			return nil, err
 		}
@@ -323,12 +430,27 @@ func (r *Registry) buildSnapshot(services []Service) (*registrySnapshot, error) 
 	return snapshot, nil
 }
 
-func normalizeService(service Service) (Service, error) {
+func (r *Registry) buildServiceHandler(normalized, routed Service, handlerPrefix string) (http.Handler, error) {
+	if normalized.Kind == Proxy && normalized.Demand != nil {
+		port, err := strconv.ParseUint(routed.Target, 10, 16)
+		if err != nil || port == 0 {
+			return nil, fmt.Errorf("serve: service %q proxy target %q is not a valid port", normalized.Name, routed.Target)
+		}
+		return verifiedProxyHandler(normalized.Name, uint16(port), handlerPrefix, normalized.Isolate, r.resolveVerifiedUpstream, r.proxyPool), nil
+	}
+	return handlerForNormalizedService(routed, handlerPrefix)
+}
+
+func normalizeService(service Service, allowInternal bool) (Service, error) {
 	if err := ValidateDisplayName(service.DisplayName); err != nil {
 		return Service{}, err
 	}
-	if err := validateRouteName(service.Name); err != nil {
-		return Service{}, err
+	nameErr := validateRouteName(service.Name)
+	if allowInternal {
+		nameErr = ValidateRuntimeName(service.Name)
+	}
+	if nameErr != nil {
+		return Service{}, nameErr
 	}
 
 	if err := validatePrivateHostService(service); err != nil {

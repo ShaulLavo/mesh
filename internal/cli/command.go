@@ -226,19 +226,18 @@ type PickerFunc func(context.Context, PickerInput) (PickerSelection, error)
 
 // Dependencies are the replaceable product edges used by later tasks and tests.
 type Dependencies struct {
-	AppRequest            AppRequestFunc
-	SSHSessionHandler     sshd.SessionHandlerFactory
-	Bootstrap             BootstrapFunc
-	Wake                  WakeFunc
-	ArmWake               ArmWakeFunc
-	Terminal              TerminalFunc
-	Picker                PickerFunc
-	WindowPicker          WindowPickerFunc
-	Dashboard             DashboardFunc
-	ReconcilePrivateNames PrivateNamesFunc
-	DialHost              HostDialer
-	DialControl           HostDialer
-	DialPassive           HostDialer
+	AppRequest        AppRequestFunc
+	SSHSessionHandler sshd.SessionHandlerFactory
+	Bootstrap         BootstrapFunc
+	Wake              WakeFunc
+	ArmWake           ArmWakeFunc
+	Terminal          TerminalFunc
+	Picker            PickerFunc
+	WindowPicker      WindowPickerFunc
+	Dashboard         DashboardFunc
+	DialHost          HostDialer
+	DialControl       HostDialer
+	DialPassive       HostDialer
 
 	Containment ContainmentFunc
 	OpenURL     func(context.Context, string) error
@@ -277,9 +276,6 @@ func NewCommand(dependencies Dependencies) *Command {
 	}
 	if dependencies.Containment == nil {
 		dependencies.Containment = discoverContainingSessions
-	}
-	if dependencies.ReconcilePrivateNames == nil {
-		dependencies.ReconcilePrivateNames = reconcilePrivateNames
 	}
 	if dependencies.Stdin == nil {
 		dependencies.Stdin = os.Stdin
@@ -388,7 +384,7 @@ func NewCommand(dependencies Dependencies) *Command {
 	root.AddCommand(inGroup(groupServing, app.serveCommand(), app.unserveCommand(), app.appCommand())...)
 	device := deviceCommand()
 	device.AddCommand(app.deviceScopeCommand())
-	root.AddCommand(inGroup(groupSetup, daemonWithInstall(app), app.privateNamesCommand(), app.shellInitCommand(), localUpdateCommand(), app.skillCommand(), app.mcpCommand(), device, versionCommand())...)
+	root.AddCommand(inGroup(groupSetup, daemonWithInstall(app), app.shellInitCommand(), localUpdateCommand(), app.skillCommand(), app.mcpCommand(), device, versionCommand())...)
 	root.AddCommand(app.workerCommand(), app.shellUpdateCommand(), app.agentHookCommand(), app.agentResumeCommand(), sshHelperCommand())
 	protectPrivacyErrors(root, &privacyEnabled)
 	protectAgentFlagErrors(root, app.agent)
@@ -1721,17 +1717,13 @@ func (a *application) runSessionControl(cmd *cobra.Command, id, controlType, sig
 
 func (a *application) daemonCommand() *cobra.Command {
 	var (
-		port                uint
-		sshPort             uint
-		path                string
-		httpsPort           uint
-		tailscaleServePort  uint
-		tailscaleServeProxy bool
-		certificateRenewer  string
-		privateNamesConfig  string
-
-		appRegistryConfig      string
-		appRegistryTarget      string
+		port                   uint
+		sshPort                uint
+		path                   string
+		httpsPort              uint
+		tailscaleServeProxy    bool
+		tlsConfigPath          string
+		enableApps             bool
 		appDataRoot            string
 		tailscaleServe         bool
 		hibernateIdle          time.Duration
@@ -1752,9 +1744,6 @@ func (a *application) daemonCommand() *cobra.Command {
 			}
 			if httpsPort > 65535 {
 				return fmt.Errorf("HTTPS port %d is out of range", httpsPort)
-			}
-			if tailscaleServePort > 65535 {
-				return fmt.Errorf("Tailscale Serve gateway port %d is out of range", tailscaleServePort)
 			}
 			// Zero disables; anything shorter than a second would round to the
 			// wire's zero, which the worker treats as an unconditional request.
@@ -1779,10 +1768,9 @@ func (a *application) daemonCommand() *cobra.Command {
 				UnixConnectionLimit:    unixConnectionLimit,
 				TailnetConnectionLimit: tailnetConnectionLimit,
 				StateDir:               stateDir, TailnetPort: uint16(port), SSHPort: uint16(sshPort), WebSocketPath: path, HTTPSPort: uint16(httpsPort),
-				CertificateRenewerID: certificateRenewer, PrivateNamesConfig: privateNamesConfig,
-				AppRegistryConfig: appRegistryConfig, AppRegistryTarget: appRegistryTarget, AppDataRoot: appDataRoot,
+				TLSConfigPath: tlsConfigPath, EnableApps: enableApps, AppDataRoot: appDataRoot,
 
-				TailscaleServe: tailscaleServe, TailscaleServePort: uint16(tailscaleServePort), TailscaleServeProxyProtocol: tailscaleServeProxy, HibernateIdle: hibernateIdle, StandbyWorkers: true,
+				TailscaleServe: tailscaleServe, TailscaleServeProxyProtocol: tailscaleServeProxy, HibernateIdle: hibernateIdle, StandbyWorkers: true,
 				ReportError: func(err error) {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "mesh daemon: %s\n", a.privacy.Value("error", err.Error()))
 				},
@@ -1796,13 +1784,9 @@ func (a *application) daemonCommand() *cobra.Command {
 	command.Flags().UintVar(&sshPort, "ssh-port", 0, "Tailnet SSH port; zero disables SSH")
 	command.Flags().StringVar(&path, "websocket-path", "/mesh", "Tailnet WebSocket path")
 	command.Flags().UintVar(&httpsPort, "https-port", 0, "loopback HTTPS service port; zero disables HTTPS")
-	command.Flags().StringVar(&certificateRenewer, "certificate-renewer-id", "", "pinned Mesh identity allowed to install certificates")
-	command.Flags().StringVar(&privateNamesConfig, "private-names-config", "", "Pi private-name reconciliation config file")
-
-	command.Flags().StringVar(&appRegistryConfig, "app-registry-config", "", "private HTTPS app registry and origin allowlist config file")
-	command.Flags().StringVar(&appRegistryTarget, "app-registry-target", "", "pinned private app registry config file")
+	command.Flags().StringVar(&tlsConfigPath, "tls-config", "", "native CertMagic + Cloudflare DNS-01 private TLS config file")
+	command.Flags().BoolVar(&enableApps, "apps", false, "enable durable temporary apps on this host")
 	command.Flags().StringVar(&appDataRoot, "app-data-root", "", "managed temporary app workload root; Linux defaults to /work/mesh/apps")
-	command.Flags().UintVar(&tailscaleServePort, "tailscale-serve-port", 0, "loopback TLS gateway port; zero forwards directly to --https-port")
 	command.Flags().BoolVar(&tailscaleServeProxy, "tailscale-serve-proxy-protocol", false, "require verified PROXY v1 client addresses for private HTTPS and Tailscale Serve")
 	command.Flags().BoolVar(&tailscaleServe, "tailscale-serve", false, "persist raw Tailscale TCP/443 forwarding to the HTTPS port")
 	command.Flags().DurationVar(&hibernateIdle, "hibernate-idle", 0, "stop a Codex or Claude conversation after its session is detached and quiet this long, resuming it on attach; zero disables")

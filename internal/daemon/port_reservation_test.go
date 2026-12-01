@@ -26,8 +26,9 @@ func TestRunKeepsReservedTCPListenersUntilBinding(t *testing.T) {
 		}
 	}
 	readyErr := errors.New("reserved listeners reached readiness")
-	signerID, _ := composedIdentity(t)
+	stateDir := compactSocketTempDir(t)
 	options := defaultRunOptions()
+	options.tlsManager = installRunTestPrivateName(t, stateDir)
 	options.listen = useTCPListeners(controlListener, httpsListener)
 	options.discoverSelf = func(context.Context) (tailnet.Peer, error) {
 		return tailnet.Peer{Addrs: []string{"127.0.0.1"}}, nil
@@ -37,8 +38,8 @@ func TestRunKeepsReservedTCPListenersUntilBinding(t *testing.T) {
 		return nil, readyErr
 	}
 	err := run(t.Context(), Config{
-		StateDir: compactSocketTempDir(t), TailnetPort: controlPort, HTTPSPort: httpsPort,
-		CertificateRenewerID: signerID, TailscaleServe: true,
+		StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort,
+		TailscaleServe: true,
 	}, options)
 	if !errors.Is(err, readyErr) {
 		t.Fatalf("reserved listener handoff = %v, want readiness error", err)

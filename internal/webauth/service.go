@@ -56,6 +56,12 @@ type StateStore interface {
 	SaveAppState(context.Context, string, []byte) error
 }
 
+// SaveFunc persists encoded browser-auth state through an externally coordinated writer.
+type SaveFunc func(ctx context.Context, key string, data []byte) error
+
+// CommitFunc commits encoded browser-auth state atomically with an owner receipt.
+type CommitFunc func(ctx context.Context, key string, data []byte, opErr error) error
+
 type Pairing struct {
 	Code      string    `json:"code"`
 	ExpiresAt time.Time `json:"expiresAt"`
@@ -120,15 +126,19 @@ type Service struct {
 	sources map[string]sourceWindow
 	mu      sync.Mutex
 	store   StateStore
+	save    SaveFunc
 	now     func() time.Time
 	state   state
 }
 
-func New(store StateStore, now func() time.Time) (*Service, error) {
+// NewWithSaver loads browser auth state from store and routes ordinary HTTP
+// pairing/view writes through save when non-nil so they share the SQLite writer
+// and readiness fence with owner control commits.
+func NewWithSaver(ctx context.Context, store StateStore, now func() time.Time, save SaveFunc) (*Service, error) {
 	if store == nil || now == nil {
 		return nil, errors.New("webauth: state store and clock are required")
 	}
-	raw, err := store.LoadAppState(context.Background(), stateKey)
+	raw, err := store.LoadAppState(ctx, stateKey)
 	if err != nil {
 		return nil, fmt.Errorf("webauth: load browser state: %w", err)
 	}
@@ -154,13 +164,19 @@ func New(store StateStore, now func() time.Time) (*Service, error) {
 		}
 	}
 	initial.prune(now().UTC())
-	return &Service{store: store, now: now, state: initial, sources: map[string]sourceWindow{}}, nil
+	return &Service{store: store, save: save, now: now, state: initial, sources: map[string]sourceWindow{}}, nil
 }
 
 func (s *Service) change(ctx context.Context, apply func(*state, time.Time) error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.changeLocked(ctx, s.now().UTC(), apply, true)
+	return s.changeLocked(ctx, s.now().UTC(), apply, true, nil)
+}
+
+func (s *Service) changeWithCommit(ctx context.Context, apply func(*state, time.Time) error, commit CommitFunc) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.changeLocked(ctx, s.now().UTC(), apply, true, commit)
 }
 
 // Unlike approval attempts, rejected view consumption must not mutate durable state.
@@ -171,25 +187,45 @@ func (s *Service) changeIf(ctx context.Context, check, apply func(*state, time.T
 	if err := check(&s.state, now); err != nil {
 		return err
 	}
-	return s.changeLocked(ctx, now, apply, false)
+	return s.changeLocked(ctx, now, apply, false, nil)
 }
 
-func (s *Service) changeLocked(ctx context.Context, now time.Time, apply func(*state, time.Time) error, persistFailure bool) error {
-	raw, err := json.Marshal(s.state)
+func (s *Service) changeLocked(ctx context.Context, now time.Time, apply func(*state, time.Time) error, persistFailure bool, commit CommitFunc) error {
+	next, err := s.cloneStateLocked()
 	if err != nil {
-		return fmt.Errorf("webauth: encode browser state: %w", err)
+		return err
 	}
-	var next state
-	if err = json.Unmarshal(raw, &next); err != nil {
-		return fmt.Errorf("webauth: clone browser state: %w", err)
-	}
-	// Keep the display code in memory without ever serializing it to the store.
-	next.Pairs = maps.Clone(s.state.Pairs)
 	next.prune(now)
 	operationErr := apply(&next, now)
 	if operationErr != nil && !persistFailure {
 		return operationErr
 	}
+	raw, err := encodeDurableState(next)
+	if err != nil {
+		return err
+	}
+	if err := s.persistLocked(ctx, raw, operationErr, commit); err != nil {
+		return err
+	}
+	s.state = next
+	return operationErr
+}
+
+func (s *Service) cloneStateLocked() (state, error) {
+	raw, err := json.Marshal(s.state)
+	if err != nil {
+		return state{}, fmt.Errorf("webauth: encode browser state: %w", err)
+	}
+	var next state
+	if err = json.Unmarshal(raw, &next); err != nil {
+		return state{}, fmt.Errorf("webauth: clone browser state: %w", err)
+	}
+	// Keep the display code in memory without ever serializing it to the store.
+	next.Pairs = maps.Clone(s.state.Pairs)
+	return next, nil
+}
+
+func encodeDurableState(next state) ([]byte, error) {
 	// Rejected approval attempts still consume their durable rate limit.
 	durable := next
 	durable.Pairs = maps.Clone(next.Pairs)
@@ -198,18 +234,30 @@ func (s *Service) changeLocked(ctx context.Context, now time.Time, apply func(*s
 			delete(durable.Pairs, key)
 		}
 	}
-	raw, err = json.Marshal(durable)
+	raw, err := json.Marshal(durable)
 	if err != nil {
-		return fmt.Errorf("webauth: encode browser state: %w", err)
+		return nil, fmt.Errorf("webauth: encode browser state: %w", err)
 	}
 	if len(raw) > maxStateBytes {
-		return ErrCapacity
+		return nil, ErrCapacity
 	}
-	if err = s.store.SaveAppState(ctx, stateKey, raw); err != nil {
+	return raw, nil
+}
+
+func (s *Service) persistLocked(ctx context.Context, raw []byte, opErr error, commit CommitFunc) error {
+	if commit != nil {
+		return commit(ctx, stateKey, raw, opErr)
+	}
+	if s.save != nil {
+		if err := s.save(ctx, stateKey, raw); err != nil {
+			return fmt.Errorf("webauth: persist browser state: %w", err)
+		}
+		return nil
+	}
+	if err := s.store.SaveAppState(ctx, stateKey, raw); err != nil {
 		return fmt.Errorf("webauth: persist browser state: %w", err)
 	}
-	s.state = next
-	return operationErr
+	return nil
 }
 func (d *state) prune(now time.Time) {
 	for key, p := range d.Pairs {

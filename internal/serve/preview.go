@@ -53,7 +53,7 @@ func InspectService(ctx context.Context, home string, service Service) (Preview,
 		}
 		service.Target = resolved
 	}
-	normalized, err := normalizeService(service)
+	normalized, err := normalizeService(service, false)
 	if err != nil {
 		return Preview{}, err
 	}

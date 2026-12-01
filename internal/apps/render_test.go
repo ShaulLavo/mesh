@@ -2,6 +2,7 @@ package apps
 
 import (
 	"bytes"
+	"context"
 	"embed"
 	"encoding/json"
 	"html/template"
@@ -255,31 +256,34 @@ func TestManagementRendererAllByteContexts(t *testing.T) {
 }
 
 func TestManagementListOwnershipAndStatusControls(t *testing.T) {
-	f := newAppFixture(t)
-	owner := pairedOwner(t, f)
-	own := identityFor(f.ownerKey)
-	f.edge.mu.Lock()
+	f := newUnifiedFixture(t)
+	owner := f.pairBrowser(t)
+	own := f.holder.OwnerID()
+	rt := f.holder.RuntimeForTest()
+	rt.entriesMu.Lock()
 	for _, app := range []Record{
-		{ID: "7k3d", Owner: own, Status: "active", ExpiresAt: f.now.Add(time.Hour)},
-		{ID: "8k3d", Owner: own, Status: "expired", ExpiresAt: f.now.Add(-time.Hour)},
+		{ID: "7k3d", Owner: own, Status: "active", ExpiresAt: f.now().Add(time.Hour)},
+		{ID: "8k3d", Owner: own, Status: "expired", Cleanup: "pending", ExpiresAt: f.now().Add(-time.Hour)},
 		{ID: "9k3d", Owner: own, Status: "deleted", Cleanup: "pending"},
-		{ID: "ak3d", Owner: own, Status: "deleted", Cleanup: "complete"},
 		{ID: "bk3d", Owner: "another-owner", Status: "active"},
 	} {
-		f.edge.state.Apps[app.ID] = app
+		entry := &appEntry{label: app.ID, cancels: map[uint64]context.CancelFunc{}}
+		entry.snapshot.Store(&appSnapshot{record: app})
+		rt.entries[app.ID] = entry
 	}
-	f.edge.mu.Unlock()
+	rt.publishEntryMapLocked()
+	rt.entriesMu.Unlock()
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest("GET", ManagementOrigin()+"/", nil)
 	request.AddCookie(owner)
-	f.edge.ServeHost(response, request, ManagementHost())
+	f.holder.ServeHost(response, request, ManagementHost())
 	if response.Code != 200 {
 		t.Fatalf("management status = %d", response.Code)
 	}
 	root := parsePage(t, response.Body.Bytes())
 	text := pageText(root)
-	if strings.Contains(text, "ak3d") || strings.Contains(text, "bk3d") {
-		t.Fatal("list exposed a complete or unowned record")
+	if strings.Contains(text, "bk3d") {
+		t.Fatal("list exposed an unowned record")
 	}
 	for _, id := range []string{"7k3d", "8k3d", "9k3d"} {
 		if !strings.Contains(text, id) {

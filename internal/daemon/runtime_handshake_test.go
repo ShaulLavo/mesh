@@ -206,7 +206,7 @@ func newShutdownHandshakeFixture(t *testing.T, auth *transport.Authentication, h
 		defer close(finished)
 		fixture.done <- serveBoundListeners(ctx, cancel, listenerConfig{
 			controlAuth: auth, webSocketPath: "/mesh", reporter: newErrorReporter(nil), shutdownTimeout: time.Second,
-		}, handler, unix, []net.Listener{listener}, nil, nil)
+		}, handler, unix, []net.Listener{listener}, nil)
 	}()
 	return fixture
 }

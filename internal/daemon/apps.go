@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
-	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -19,62 +19,68 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/apps"
+	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
 	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/sockdiag"
+	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/worker"
 )
 
-type appOrigin interface {
+const (
+	appSweepInterval = 15 * time.Second
+	appReadyTimeout  = 30 * time.Second
+	appSetupTimeout  = 2 * time.Minute
+)
+
+type appControlTarget interface {
 	Handle(context.Context, apps.Request) (apps.Result, error)
 }
 
-type appRegistry interface {
-	Exchange(context.Context, apps.Signed) (apps.Signed, error)
-}
-
 type appController struct {
-	origin   appOrigin
-	registry appRegistry
+	holder       appControlTarget
+	checkServing func() error
 }
 
 func (c *appController) HandleControl(ctx context.Context, q protocol.Control) (protocol.Control, bool, error) {
-	if q.Type != protocol.TypeAppRequest && q.Type != protocol.TypeAppRegistry {
+	if q.Type != protocol.TypeAppRequest {
 		return protocol.Control{}, false, nil
 	}
 	response := protocol.Control{Type: protocol.TypeAppResult, RequestID: q.RequestID}
-	if q.Type == protocol.TypeAppRegistry {
-		response.Type = protocol.TypeAppRegistry
-		if c.registry == nil {
-			return response, true, errors.New("app: this host is not a private app registry")
-		}
-		var signed apps.Signed
-		if err := decodeAppControl(q.App, &signed); err != nil {
-			return response, true, err
-		}
-		reply, err := c.registry.Exchange(ctx, signed)
-		if err != nil {
-			return response, true, fmt.Errorf("app: registry operation: %w", err)
-		}
-		response.App, err = json.Marshal(reply)
-		return response, true, err
-	}
 	if local, _ := ctx.Value(localClientKey{}).(bool); !local {
 		return response, true, errors.New("app: owner operations require the host's local Unix socket")
 	}
-	if c.origin == nil {
-		return response, true, errors.New("app: configure --app-registry-target on the owner host")
+	if c.holder == nil {
+		return response, true, errors.New("app: temporary apps are not enabled on this host (start daemon with --apps)")
 	}
 	var request apps.Request
 	if err := decodeAppControl(q.App, &request); err != nil {
 		return response, true, err
 	}
-	result, err := c.origin.Handle(ctx, request)
+	if appActionRequiresServingPath(request.Action) && c.checkServing != nil {
+		if err := c.checkServing(); err != nil {
+			return response, true, err
+		}
+	}
+	result, err := c.holder.Handle(ctx, request)
 	if err != nil {
-		return response, true, err
+		return response, true, fmt.Errorf("daemon: handle app control: %w", err)
 	}
 	response.App, err = json.Marshal(result)
-	return response, true, err
+	if err != nil {
+		return response, true, fmt.Errorf("daemon: encode app response: %w", err)
+	}
+	return response, true, nil
+}
+
+func appActionRequiresServingPath(action string) bool {
+	switch action {
+	case "upload.begin", "upload.chunk", "create", "update":
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeAppControl(data []byte, value any) error {
@@ -92,149 +98,378 @@ func decodeAppControl(data []byte, value any) error {
 	return nil
 }
 
-type appWorkers struct{ lifecycle *lifecycle }
+// managedAppWorkers connects temporary apps to the shared daemon route manager
+// and service_runtime for exact managed server attempts and bounded setup runs.
+type managedAppWorkers struct {
+	demand    *demandManager
+	lifecycle *lifecycle
+}
 
-func (w appWorkers) Start(ctx context.Context, label, command, cwd string, env []string) (string, error) {
+func (w managedAppWorkers) StartServer(ctx context.Context, label string, spec apps.ServerSpec) (apps.ServerRunning, error) {
+	if spec.Port < 1 || spec.Port > 65535 {
+		return apps.ServerRunning{}, errors.New("app: invalid server port")
+	}
+	if err := apps.ProbePortAvailable(spec.Port); err != nil {
+		return apps.ServerRunning{}, fmt.Errorf("daemon: probe app server port %d: %w", spec.Port, err)
+	}
+	svc, err := buildAppServerService(label, spec)
+	if err != nil {
+		return apps.ServerRunning{}, err
+	}
+	sessionID, upstream, err := w.demand.UpsertAppRoute(ctx, svc, uint16(spec.Port)) //nolint:gosec // range-checked 1..65535 above
+	if err != nil {
+		_ = w.demand.RemoveAppRoute(context.WithoutCancel(ctx), svc.Name)
+		return apps.ServerRunning{}, err
+	}
+	return apps.ServerRunning{SessionID: sessionID, Upstream: upstream}, nil
+}
+
+func (w managedAppWorkers) StopServer(ctx context.Context, label string) error {
+	return w.demand.RemoveAppRoute(ctx, meshserve.AppRouteName(label))
+}
+
+func (w managedAppWorkers) VerifyServer(ctx context.Context, label string, port int) (sockdiag.AttributedListener, error) {
+	if port < 1 || port > 65535 {
+		return sockdiag.AttributedListener{}, errors.New("app: invalid server port")
+	}
+	return w.demand.VerifyAppRoute(ctx, meshserve.AppRouteName(label), uint16(port))
+}
+
+func (w managedAppWorkers) ReconcileServers(_ context.Context, active map[string]apps.ServerSpec) error {
+	services := make([]meshserve.Service, 0, len(active))
+	for key, spec := range active {
+		svc, err := buildAppServerService(key, spec)
+		if err != nil {
+			return err
+		}
+		services = append(services, svc)
+	}
+	w.demand.RestoreAppRoutes(services)
+	return nil
+}
+
+const appSetupLabelPrefix = "app-setup "
+
+func newSetupOwnerMarker(setupLabel string) (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("app: mint setup worker owner token: %w", err)
+	}
+	return setupLabel + "\n" + hex.EncodeToString(raw[:]), nil
+}
+
+func removeWorkerOwnerMarker(sessionsDir, id string) {
+	root, err := os.OpenRoot(sessionsDir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	_ = root.Remove(paths.Owner(id))
+}
+
+func (w managedAppWorkers) RunSetup(ctx context.Context, label, command, cwd string, env []string) (string, error) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	var token [16]byte
-	if _, err := rand.Read(token[:]); err != nil {
-		return "", fmt.Errorf("app: create owner token: %w", err)
-	}
-	marker := label + "\n" + hex.EncodeToString(token[:])
-	if _, _, err := apps.ParseWorkerOwner(marker); err != nil {
-		return "", fmt.Errorf("app: validate owner: %w", err)
-	}
-	return w.lifecycle.startOwnedLabelled(ctx, label, labelledCommand(shell, command), cwd, env, marker)
-}
-
-func (w appWorkers) Owner(ctx context.Context, id string) (string, error) {
-	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("app: read worker %s owner: %w", id, err)
-	}
-	root, err := os.OpenRoot(w.lifecycle.sessionsDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", apps.ErrNoOwner
-	}
+	setupLabel := appSetupLabelPrefix + label
+	ownerMarker, err := newSetupOwnerMarker(setupLabel)
 	if err != nil {
-		return "", fmt.Errorf("app: open sessions: %w", err)
+		return "", err
 	}
-	defer func() { _ = root.Close() }()
-	data, err := root.ReadFile(paths.Owner(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", apps.ErrNoOwner
-	}
+	id, err := w.lifecycle.startOwnedLabelled(ctx, setupLabel, labelledCommand(shell, command), cwd, env, ownerMarker)
 	if err != nil {
-		return "", fmt.Errorf("app: read worker %s owner: %w", id, err)
+		return "", fmt.Errorf("app: start setup worker: %w", err)
 	}
-	marker := string(data)
-	if _, _, err := apps.ParseWorkerOwner(marker); err != nil {
-		return "", fmt.Errorf("app: validate worker %s owner: %w", id, err)
-	}
-	return marker, nil
-}
-
-func (w appWorkers) Release(ctx context.Context, id, marker string) error {
-	return w.releaseOwner(ctx, id, marker, func(root *os.Root, name string) error { return root.Remove(name) }, syncAppOwnerDir)
-}
-
-func (w appWorkers) releaseOwner(ctx context.Context, id, marker string, unlink func(*os.Root, string) error, syncDir func(*os.Root) error) error {
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("app: release worker %s owner: %w", id, err)
-	}
-	root, err := os.OpenRoot(w.lifecycle.sessionsDir)
-	if err != nil {
-		return fmt.Errorf("app: open sessions for release: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-	dir, err := root.OpenRoot(id)
-	if errors.Is(err, os.ErrNotExist) {
-		return syncDir(root)
-	}
-	if err != nil {
-		return fmt.Errorf("app: open worker %s for release: %w", id, err)
-	}
-	defer func() { _ = dir.Close() }()
-	data, err := dir.ReadFile(".owner")
-	if errors.Is(err, os.ErrNotExist) {
-		return syncDir(dir)
-	}
-	if err != nil {
-		return fmt.Errorf("app: read worker %s for release: %w", id, err)
-	}
-	if string(data) != marker {
-		return nil
-	}
-	if err := unlink(dir, ".owner"); err != nil {
-		return fmt.Errorf("app: unlink worker %s owner: %w", id, err)
-	}
-	return syncDir(dir)
-}
-
-func syncAppOwnerDir(root *os.Root) error {
-	dir, err := root.Open(".")
-	if err != nil {
-		return fmt.Errorf("app: open owner sync directory: %w", err)
-	}
-	return errors.Join(dir.Sync(), dir.Close())
-}
-
-func (w appWorkers) Stop(ctx context.Context, id string) error {
-	return w.lifecycle.stopSession(ctx, id)
-}
-
-func (w appWorkers) Find(ctx context.Context, label string) (string, bool, error) {
-	found, ok, err := w.lifecycle.findLabelled(ctx, label)
-	return found.ID, ok, err
-}
-
-func (w appWorkers) Forget(ctx context.Context, label string) {
-	w.lifecycle.forgetLabelled(ctx, label, "")
-}
-
-func (w appWorkers) Processes(_ context.Context, id string) ([]int, error) {
-	meta, err := worker.ReadMeta(filepath.Join(w.lifecycle.sessionsDir, id))
-	if err != nil {
-		return nil, fmt.Errorf("session %s: read metadata: %w", id, err)
-	}
-	if meta.ID != id || meta.PID <= 0 {
-		return nil, fmt.Errorf("session %s: no command process recorded", id)
-	}
-	processes, err := worker.SessionProcesses(id, meta.PID)
-	if errors.Is(err, worker.ErrCommandGone) {
-		return nil, fmt.Errorf("session %s: %w", id, apps.ErrSessionEnded)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("list app processes: %w", err)
-	}
-	return processes, nil
-}
-
-// Output is the bounded tail an owner sees when an app's setup fails.
-func (w appWorkers) Output(ctx context.Context, id string) string {
-	return w.lifecycle.outputTail(ctx, id)
-}
-
-func (w appWorkers) Wait(ctx context.Context, id string) (int, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer func() {
+		w.lifecycle.forgetLabelled(context.WithoutCancel(ctx), setupLabel, "")
+		removeWorkerOwnerMarker(w.lifecycle.sessionsDir, id)
+	}()
+	waitCtx, cancel := context.WithTimeout(ctx, appSetupTimeout)
 	defer cancel()
+	code, waitErr := waitForSessionExit(waitCtx, w.lifecycle, id)
+	tailCtx, cancelTail := context.WithTimeout(context.WithoutCancel(ctx), demandOutputTimeout)
+	tail := w.lifecycle.outputTail(tailCtx, id)
+	cancelTail()
+	if waitErr != nil {
+		stopCtx, cancelStop := context.WithTimeout(context.WithoutCancel(ctx), demandStopTimeout)
+		_ = w.lifecycle.stopSession(stopCtx, id)
+		cancelStop()
+		return tail, waitErr
+	}
+	if code != 0 {
+		return tail, fmt.Errorf("setup exited with status %d", code)
+	}
+	return tail, nil
+}
+
+func waitForSessionExit(ctx context.Context, lc *lifecycle, id string) (int, error) {
 	ticker := time.NewTicker(servedStopPoll)
 	defer ticker.Stop()
 	for {
-		if exit, ended := w.lifecycle.sessionExit(id); ended {
+		if exit, ended := lc.sessionExit(id); ended {
 			if exit == nil {
 				return -1, errors.New("app: setup worker ended without an exit status")
 			}
 			return *exit, nil
 		}
 		select {
-		case <-waitCtx.Done():
-			return -1, fmt.Errorf("app: wait for setup: %w", waitCtx.Err())
+		case <-ctx.Done():
+			return -1, fmt.Errorf("app: wait for setup: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
+}
+
+func buildAppServerService(label string, spec apps.ServerSpec) (meshserve.Service, error) {
+	svc, err := meshserve.NormalizeRuntime(meshserve.Service{
+		Name:   meshserve.AppRouteName(label),
+		Kind:   meshserve.Proxy,
+		Target: strconv.Itoa(spec.Port),
+		Demand: &meshserve.Demand{
+			Command:      spec.Command,
+			Cwd:          spec.Cwd,
+			Env:          spec.Env,
+			ReadyTimeout: appReadyTimeout,
+			KeepRunning:  true,
+		},
+	})
+	if err != nil {
+		return meshserve.Service{}, fmt.Errorf("daemon: normalize app server route %s: %w", label, err)
+	}
+	return svc, nil
+}
+
+func runLegacyAppCutover(ctx context.Context, store *storage.Store, lc *lifecycle, ownerID string, now time.Time) error {
+	importOpts := storage.LegacyAppImportOptions{
+		LocalOwner: ownerID,
+		Domains:    domainpolicy.Domains(),
+		Now:        now,
+	}
+	legacyWorkers, alreadyImported, err := store.ValidateLegacyAppImport(ctx, importOpts)
+	if err != nil {
+		return fmt.Errorf("daemon: validate legacy app cutover: %w", err)
+	}
+	if alreadyImported {
+		return nil
+	}
+	for _, w := range legacyWorkers {
+		if w.Ended || w.ID == "" {
+			continue
+		}
+		if err := stopVerifiedLegacyAppWorker(ctx, lc, w); err != nil {
+			return fmt.Errorf("daemon: stop legacy app worker %s: %w", w.ID, err)
+		}
+	}
+	if _, err := store.ImportLegacyAppState(ctx, importOpts); err != nil {
+		return fmt.Errorf("daemon: import legacy app state: %w", err)
+	}
+	return nil
+}
+
+func appServiceGuard(holder *apps.Holder) func(context.Context, meshserve.Service) (func(), error) {
+	return func(ctx context.Context, service meshserve.Service) (func(), error) {
+		ports := servicePorts(service)
+		root := ""
+		if service.Kind == meshserve.Static || service.Kind == meshserve.Files {
+			root = service.Target
+		}
+		return holder.GuardService(ctx, ports, root)
+	}
+}
+
+func proxyServicePort(target string) (int, bool) {
+	if port, err := strconv.Atoi(target); err == nil && port > 0 {
+		return port, true
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return 0, false
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	return port, err == nil && port > 0
+}
+
+func servicePorts(service meshserve.Service) []int {
+	var ports []int
+	if service.Kind == meshserve.Proxy {
+		if port, ok := proxyServicePort(service.Target); ok {
+			ports = append(ports, port)
+		}
+	}
+	for _, listen := range service.Listens {
+		if listen.Public > 0 {
+			ports = append(ports, int(listen.Public))
+		}
+		if listen.Upstream > 0 {
+			ports = append(ports, int(listen.Upstream))
+		}
+	}
+	return ports
+}
+
+func stopVerifiedLegacyAppWorker(ctx context.Context, lc *lifecycle, claim storage.LegacyAppWorker) error {
+	if claim.ID == "" || claim.Label == "" || claim.Token == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(lc.sessionsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open sessions dir: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	raw, err := root.ReadFile(paths.Owner(claim.ID))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read legacy owner marker: %w", err)
+	}
+	markerLabel, markerToken, err := apps.ParseWorkerOwner(string(raw))
+	if err != nil {
+		// Never stop a session that does not carry a verified legacy app owner marker.
+		return nil
+	}
+	if markerLabel != claim.Label || subtle.ConstantTimeCompare([]byte(markerToken), []byte(claim.Token)) != 1 {
+		// Marker label or durable token does not match the exact claim; leave worker and marker untouched.
+		return nil
+	}
+	if meta, metaErr := worker.ReadMeta(filepath.Join(lc.sessionsDir, claim.ID)); metaErr == nil {
+		if meta.Label != "" && meta.Label != claim.Label {
+			return nil
+		}
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, demandStopTimeout)
+	defer cancel()
+	if err := lc.stopSession(stopCtx, claim.ID); err != nil {
+		return err
+	}
+	_ = root.Remove(paths.Owner(claim.ID))
+	return nil
+}
+
+// stopVerifiedInterruptedSetupWorkers stops running setup workers left behind
+// by a crashed daemon only when their durable owner marker, session label, and
+// staging working directory all positively prove ownership by this app runtime.
+func stopVerifiedInterruptedSetupWorkers(ctx context.Context, lc *lifecycle, dataRoot string) error {
+	if lc == nil || lc.sessionsDir == "" || dataRoot == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(lc.sessionsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("daemon: open sessions dir for setup recovery: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := os.ReadDir(lc.sessionsDir)
+	if err != nil {
+		return fmt.Errorf("daemon: list sessions for setup recovery: %w", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if err := stopVerifiedSetupWorker(ctx, lc, root, dataRoot, entry.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stopVerifiedSetupWorker(ctx context.Context, lc *lifecycle, root *os.Root, dataRoot, id string) error {
+	raw, err := root.ReadFile(paths.Owner(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("daemon: read setup worker owner marker %s: %w", id, err)
+	}
+	markerLabel, _, err := apps.ParseWorkerOwner(string(raw))
+	if err != nil || !strings.HasPrefix(markerLabel, appSetupLabelPrefix) {
+		return nil
+	}
+	meta, err := worker.ReadMeta(filepath.Join(lc.sessionsDir, id))
+	if err != nil || meta.ID != id || meta.Label != markerLabel {
+		return nil
+	}
+	if !isAppStagingCwd(dataRoot, meta.Cwd) {
+		return nil
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, demandStopTimeout)
+	defer cancel()
+	if err := lc.stopSession(stopCtx, id); err != nil {
+		return fmt.Errorf("daemon: stop interrupted setup worker %s: %w", id, err)
+	}
+	_ = root.Remove(paths.Owner(id))
+	lc.forgetLabelled(ctx, markerLabel, "")
+	return nil
+}
+
+func isAppStagingCwd(dataRoot, cwd string) bool {
+	if cwd == "" || dataRoot == "" {
+		return false
+	}
+	uploadsDir := canonicalPath(filepath.Join(dataRoot, "uploads"))
+	target := canonicalPath(cwd)
+	rel, err := filepath.Rel(uploadsDir, target)
+	if err != nil || rel == "." || strings.Contains(rel, string(os.PathSeparator)) {
+		return false
+	}
+	return strings.HasPrefix(rel, "staging-")
+}
+
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
+}
+
+func restoreActiveAppServerRoutes(ctx context.Context, store *storage.Store, demand *demandManager) error {
+	rows, err := store.ListApps(ctx)
+	if err != nil {
+		return fmt.Errorf("daemon: list active app server routes: %w", err)
+	}
+	var services []meshserve.Service
+	for _, row := range rows {
+		if row.Status != "active" || row.Kind != "server" {
+			continue
+		}
+		var ws struct {
+			Root      string   `json:"root"`
+			RouteSlot string   `json:"routeSlot"`
+			Command   string   `json:"command"`
+			Port      int      `json:"port"`
+			Env       []string `json:"env"`
+		}
+		if err := json.Unmarshal(row.WorkspaceJSON, &ws); err != nil || ws.Command == "" || ws.Port < 1024 || ws.Root == "" {
+			continue
+		}
+		routeKey := row.Label
+		if ws.RouteSlot != "" {
+			routeKey = row.Label + ":" + ws.RouteSlot
+		}
+		svc, err := buildAppServerService(routeKey, apps.ServerSpec{
+			Command: ws.Command,
+			Cwd:     ws.Root,
+			Port:    ws.Port,
+			Env:     apps.ServerEnvironment(ws.Port, ws.Root, ws.Env),
+		})
+		if err != nil {
+			continue
+		}
+		services = append(services, svc)
+	}
+	demand.RestoreAppRoutes(services)
+	return nil
 }
 
 func appDataRoot(configured, stateDir string) string {
@@ -248,177 +483,78 @@ func appDataRoot(configured, stateDir string) string {
 }
 
 func checkAppHosting(registry *meshserve.Registry) func(int, string) error {
-	return func(port int, root string) error {
-		return checkAppServiceSnapshot(registry.Services(), port, root)
+	return func(port int, dataRoot string) error {
+		for _, service := range registry.Services() {
+			if port != 0 && serviceUsesPort(service, port) {
+				return fmt.Errorf("app: port %d is already used by served route %s", port, service.Route())
+			}
+			if dataRoot != "" && serviceOverlapsRoot(service, dataRoot) {
+				return fmt.Errorf("app: data root overlaps served route %s", service.Route())
+			}
+		}
+		return nil
 	}
 }
 
-func checkAppServiceSnapshot(services []meshserve.Service, port int, root string) error {
-	managedRoot, err := canonicalAppPath(root)
-	if err != nil {
-		return err
-	}
-	for _, service := range services {
-		if err := checkAppServiceExposure(service, port, managedRoot); err != nil {
-			return err
+func serviceUsesPort(service meshserve.Service, port int) bool {
+	if service.Kind == meshserve.Proxy {
+		if parsedPort, ok := proxyServicePort(service.Target); ok && parsedPort == port {
+			return true
 		}
 	}
-	return nil
-}
-
-func checkAppServiceExposure(service meshserve.Service, port int, managedRoot string) error {
-	ports, root, err := appServiceAccess(service)
-	if err != nil {
-		return err
-	}
-	for _, used := range ports {
-		if port != 0 && used == port {
-			return errors.New("app: requested port is already exposed by an ordinary service")
-		}
-	}
-	if root != "" && (appPathWithin(root, managedRoot) || appPathWithin(managedRoot, root)) {
-		return errors.New("app: managed app directories overlap an ordinary file service")
-	}
-	return nil
-}
-
-func appServiceGuard(origin *apps.Origin) func(context.Context, meshserve.Service) (func(), error) {
-	return func(ctx context.Context, service meshserve.Service) (func(), error) {
-		ports, root, err := appServiceAccess(service)
-		if err != nil {
-			return nil, err
-		}
-		return origin.GuardService(ctx, ports, root)
-	}
-}
-
-func appServiceAccess(service meshserve.Service) ([]int, string, error) {
-	if service.Kind == meshserve.Static || service.Kind == meshserve.Files {
-		root, err := canonicalAppPath(service.Target)
-		return nil, root, err
-	}
-	if service.Kind != meshserve.Proxy {
-		return nil, "", errors.New("app: unknown ordinary service kind")
-	}
-	port, err := strconv.Atoi(service.Target)
-	if err != nil {
-		return nil, "", fmt.Errorf("app: invalid ordinary service port: %w", err)
-	}
-	ports := []int{port}
 	for _, listen := range service.Listens {
-		ports = append(ports, int(listen.Public), int(listen.Upstream))
+		if int(listen.Public) == port || int(listen.Upstream) == port {
+			return true
+		}
 	}
-	return ports, "", nil
+	return false
 }
 
-func canonicalAppPath(path string) (string, error) {
-	absolute, err := filepath.Abs(path)
+func serviceOverlapsRoot(service meshserve.Service, dataRoot string) bool {
+	if service.Kind != meshserve.Static && service.Kind != meshserve.Files {
+		return false
+	}
+	root, err := filepath.Abs(dataRoot)
 	if err != nil {
-		return "", err
+		return false
 	}
-	var missing []string
-	for {
-		resolved, err := filepath.EvalSymlinks(absolute)
-		if err == nil {
-			return filepath.Join(append([]string{resolved}, missing...)...), nil
-		}
-		if !os.IsNotExist(err) {
-			return "", fmt.Errorf("app: resolve workload path: %w", err)
-		}
-		parent := filepath.Dir(absolute)
-		if parent == absolute {
-			return "", fmt.Errorf("app: resolve workload path: %w", err)
-		}
-		missing = append([]string{filepath.Base(absolute)}, missing...)
-		absolute = parent
+	target, err := filepath.Abs(service.Target)
+	if err != nil {
+		return false
 	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	if resolved, err := filepath.EvalSymlinks(target); err == nil {
+		target = resolved
+	}
+	return pathWithinDaemon(root, target) || pathWithinDaemon(target, root)
 }
 
-func appPathWithin(parent, child string) bool {
-	relative, err := filepath.Rel(parent, child)
-	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+func pathWithinDaemon(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func appOriginHandler(origin *apps.Origin, fallback http.Handler) http.Handler {
-	if origin == nil {
-		return fallback
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !origin.ServeHTTP(w, r) {
-			fallback.ServeHTTP(w, r)
-		}
-	})
-}
-
-func appResolver(origins []apps.Peer, resolve func(context.Context, apps.Peer) (netip.AddrPort, error), pin func(context.Context, netip.AddrPort, apps.Peer) error) func(context.Context, string) (netip.AddrPort, error) {
-	byID := make(map[string]apps.Peer, len(origins))
-	for _, origin := range origins {
-		byID[origin.Identity] = origin
-	}
-	return func(ctx context.Context, identity string) (netip.AddrPort, error) {
-		origin, ok := byID[identity]
-		if !ok {
-			return netip.AddrPort{}, errors.New("app: origin identity is not configured")
-		}
-		bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		endpoint, err := resolve(bounded, origin)
-		if err != nil {
-			return netip.AddrPort{}, err
-		}
-		if err := apps.ValidateOriginEndpoint(endpoint, origin.ControlPort); err != nil {
-			return netip.AddrPort{}, fmt.Errorf("app: resolve origin endpoint: %w", err)
-		}
-		if err := pin(bounded, endpoint, origin); err != nil {
-			return netip.AddrPort{}, err
-		}
-		return endpoint, nil
-	}
-}
-
-// appSyncInterval is how often the origin renews leases, well inside LeaseTTL.
-// It is a variable only so integration builds can shorten it with the lease.
-var appSyncInterval = 20 * time.Second
-
-func runAppMaintenance(ctx context.Context, ready <-chan struct{}, origin *apps.Origin, registry *apps.Registry, reporter *errorReporter) {
-	if origin == nil && registry == nil {
+func runAppMaintenance(ctx context.Context, ready <-chan struct{}, holder *apps.Holder, reporter *errorReporter) {
+	if holder == nil {
 		return
 	}
 	select {
+	case <-ready:
 	case <-ctx.Done():
 		return
-	case <-ready:
 	}
-	syncApps(ctx, origin, registry, reporter)
-	ticker := time.NewTicker(appSyncInterval)
+	ticker := time.NewTicker(appSweepInterval)
 	defer ticker.Stop()
-	expiryTicker := time.NewTicker(time.Minute)
-	defer expiryTicker.Stop()
 	for {
+		if err := holder.Sweep(ctx); err != nil && ctx.Err() == nil {
+			reporter.report(fmt.Errorf("daemon: sweep temporary apps: %w", err))
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			syncApps(ctx, origin, nil, reporter)
-		case <-expiryTicker.C:
-			syncApps(ctx, nil, registry, reporter)
-		}
-	}
-}
-
-func syncApps(ctx context.Context, origin *apps.Origin, registry *apps.Registry, reporter *errorReporter) {
-	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if registry != nil {
-		if err := registry.Sweep(bounded); err != nil && ctx.Err() == nil {
-			reporter.report(fmt.Errorf("daemon: expire temporary apps: %w", err))
-		}
-	}
-	// Sync budgets each of its steps itself; the shared deadline would leave its
-	// safety stops a cancelled context after a slow lease exchange.
-	if origin != nil {
-		if err := origin.Sync(ctx); err != nil && ctx.Err() == nil {
-			reporter.report(fmt.Errorf("daemon: reconcile private temporary apps: %w", err))
 		}
 	}
 }

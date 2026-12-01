@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -35,10 +34,8 @@ const (
 
 	staleSocketProbeTimeout       = 200 * time.Millisecond
 	httpReadHeaderTimeout         = 5 * time.Second
-	appRegistryReadTimeout        = 30 * time.Second
 	httpShutdownTimeout           = 2 * time.Second
-	maximumAppRegistryConnections = 512
-	maximumAppRegistryHeaderBytes = 64 << 10
+	maximumPrivateHTTPSHeaderSize = 64 << 10
 	connectionRefusalTimeout      = 100 * time.Millisecond
 
 	// These budgets are independent; the Tailnet budget spans every bound address.
@@ -75,15 +72,13 @@ type ListenerConfig struct {
 	PrivateName                func() string
 	PrivateNames               func() []string
 	PrivateServiceHost         func(string) bool
+	PrivateAppHost             func(string) bool
 	TailnetPort                uint16
 	WebSocketPath              string
 	HTTPHandler                http.Handler
 	HTTPSPort                  uint16
 	HTTPSProxyProtocol         bool
 	TLSConfig                  *tls.Config
-	AppRegistryListenAddress   string
-	AppRegistryHTTPHandler     http.Handler
-	AppRegistryTLSConfig       *tls.Config
 	RequireAllTailnetListeners bool
 	ReportError                func(error)
 }
@@ -103,10 +98,6 @@ type listenerConfig struct {
 	httpsProxyProtocol         bool
 	tlsConfig                  *tls.Config
 	proxyForwarderUIDs         []uint32
-	appRegistryListenAddress   string
-	appRegistryHTTPHandler     http.Handler
-	appRegistryTLSConfig       *tls.Config
-	appRegistryReadTimeout     time.Duration
 	requireAllTailnetListeners bool
 	shutdownTimeout            time.Duration
 	reporter                   *errorReporter
@@ -175,29 +166,10 @@ func serveListeners(ctx context.Context, cancel context.CancelFunc, normalized l
 			return errors.Join(fmt.Errorf("daemon: bind HTTPS loopback listener: %w", err), errors.Join(closeErrors...))
 		}
 	}
-	var appRegistryListener net.Listener
-	if normalized.appRegistryListenAddress != "" {
-		appRegistryListener, err = normalized.listen("tcp", normalized.appRegistryListenAddress)
-		if err != nil {
-			closeErrors := []error{unixListener.Close()}
-			for _, listener := range tailnetListeners {
-				closeErrors = append(closeErrors, listener.Close())
-			}
-			if httpsListener != nil {
-				closeErrors = append(closeErrors, httpsListener.Close())
-			}
-			return errors.Join(fmt.Errorf("daemon: bind private app registry listener: %w", err), errors.Join(closeErrors...))
-		}
-	}
-	return serveBoundListeners(ctx, cancel, normalized, handler, unixListener, tailnetListeners, httpsListener, appRegistryListener)
+	return serveBoundListeners(ctx, cancel, normalized, handler, unixListener, tailnetListeners, httpsListener)
 }
 
-// Listener teardown stops app producers before this flush; early failures
-// also flush before the general reporter is retired.
 func closeListenerDiagnostics(config listenerConfig) {
-	if registry, ok := config.appRegistryHTTPHandler.(interface{ Close() }); ok {
-		registry.Close()
-	}
 	config.reporter.shutdown()
 }
 
@@ -209,17 +181,10 @@ func serveBoundListeners(
 	unixListener net.Listener,
 	tailnetListeners []net.Listener,
 	httpsListener net.Listener,
-	appRegistryListener net.Listener,
 ) error {
 	defer closeListenerDiagnostics(normalized)
 	ctx = transporttrace.ProcessContext(ctx)
 	defer transporttrace.Finish(ctx)
-	var boundedAppRegistry *boundedAppRegistryListener
-	if appRegistryListener != nil {
-		boundedAppRegistry = newBoundedAppRegistryListener(appRegistryListener, maximumAppRegistryConnections)
-		appRegistryListener = boundedAppRegistry
-		boundedAppRegistry.proxyUIDs = append([]uint32{}, normalized.proxyForwarderUIDs...)
-	}
 	// Failed discovery binds must not establish non-loopback IP authorities.
 	normalized.httpHosts.tailnetAddrs = boundHTTPAddresses(tailnetListeners)
 	connections := newConnectionGroup(handler)
@@ -235,27 +200,11 @@ func serveBoundListeners(
 		httpsServer = &http.Server{
 			Handler:           serviceOnlyHTTPSHandler(normalized),
 			ReadHeaderTimeout: httpReadHeaderTimeout,
+			MaxHeaderBytes:    maximumPrivateHTTPSHeaderSize,
 			BaseContext:       func(net.Listener) context.Context { return ctx },
 			TLSConfig:         normalized.tlsConfig,
 		}
 		trackNewHTTPConnections(httpsServer)
-	}
-	var appRegistryServer *http.Server
-	if appRegistryListener != nil {
-		readTimeout := normalized.appRegistryReadTimeout
-		if readTimeout == 0 {
-			readTimeout = appRegistryReadTimeout
-		}
-		appRegistryServer = &http.Server{
-			Handler: guardAppRegistryBody(normalized.appRegistryHTTPHandler, readTimeout), ReadHeaderTimeout: httpReadHeaderTimeout,
-			ConnState: boundedAppRegistry.connState, ConnContext: appRegistryConnectionContext, IdleTimeout: readTimeout, MaxHeaderBytes: maximumAppRegistryHeaderBytes,
-			BaseContext: func(net.Listener) context.Context { return ctx }, TLSConfig: normalized.appRegistryTLSConfig,
-			ErrorLog: log.New(io.Discard, "", 0),
-		}
-		// Safari can render a 421 instead of retrying a coalesced connection.
-		appRegistryServer.Protocols = new(http.Protocols)
-		appRegistryServer.Protocols.SetHTTP1(true)
-		trackNewHTTPConnections(appRegistryServer)
 	}
 	var listenerWG sync.WaitGroup
 	fatal := make(chan error, 1)
@@ -283,17 +232,6 @@ func serveBoundListeners(
 			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && ctx.Err() == nil {
 				select {
 				case fatal <- fmt.Errorf("daemon: serve HTTPS on %s: %w", httpsListener.Addr(), serveErr):
-				default:
-				}
-			}
-		})
-	}
-	if appRegistryServer != nil {
-		listenerWG.Go(func() {
-			serveErr := appRegistryServer.ServeTLS(appRegistryListener, "", "")
-			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && ctx.Err() == nil {
-				select {
-				case fatal <- fmt.Errorf("daemon: serve private app registry on %s: %w", appRegistryListener.Addr(), serveErr):
 				default:
 				}
 			}
@@ -351,12 +289,6 @@ func serveBoundListeners(
 			closeErr = errors.Join(closeErr, fmt.Errorf("daemon: close HTTPS server: %w", err))
 		}
 	}
-	if appRegistryServer != nil {
-		if err := shutdownHTTPServer(appRegistryServer, normalized.shutdownTimeout); err != nil {
-			closeErr = errors.Join(closeErr, fmt.Errorf("daemon: close private app registry server: %w", err))
-		}
-		closeErr = errors.Join(closeErr, boundedAppRegistry.closeActive())
-	}
 	listenerWG.Wait()
 	connections.wait()
 	tailnetConnections.wait()
@@ -366,7 +298,7 @@ func serveBoundListeners(
 }
 
 func validateProxyForwarders(cfg ListenerConfig) ([]uint32, error) {
-	if cfg.AppRegistryListenAddress == "" && !cfg.HTTPSProxyProtocol {
+	if !cfg.HTTPSProxyProtocol {
 		return nil, nil
 	}
 	uids, err := tailnet.ProxyForwarderUIDs()
@@ -419,9 +351,6 @@ func validateListenerConfig(ctx context.Context, cfg ListenerConfig, handler tra
 		httpHandler:                cfg.HTTPHandler,
 		httpsPort:                  cfg.HTTPSPort,
 		httpsProxyProtocol:         cfg.HTTPSProxyProtocol,
-		appRegistryListenAddress:   cfg.AppRegistryListenAddress,
-		appRegistryHTTPHandler:     cfg.AppRegistryHTTPHandler,
-		appRegistryReadTimeout:     appRegistryReadTimeout,
 		requireAllTailnetListeners: cfg.RequireAllTailnetListeners,
 		shutdownTimeout:            httpShutdownTimeout,
 		reporter:                   newErrorReporter(cfg.ReportError),
@@ -430,6 +359,7 @@ func validateListenerConfig(ctx context.Context, cfg ListenerConfig, handler tra
 			privateName:        cfg.PrivateName,
 			privateNames:       cfg.PrivateNames,
 			privateServiceHost: cfg.PrivateServiceHost,
+			privateAppHost:     cfg.PrivateAppHost,
 		},
 	}
 	normalized.proxyForwarderUIDs, err = validateProxyForwarders(cfg)
@@ -438,10 +368,6 @@ func validateListenerConfig(ctx context.Context, cfg ListenerConfig, handler tra
 	}
 	if cfg.HTTPSPort == 0 && cfg.TLSConfig != nil {
 		return listenerConfig{}, errors.New("daemon: TLS config requires a non-zero HTTPS port")
-	}
-	normalized.appRegistryTLSConfig, err = validateAppRegistryTLS(cfg)
-	if err != nil {
-		return listenerConfig{}, err
 	}
 	if cfg.HTTPSPort != 0 {
 		if cfg.HTTPHandler == nil {
@@ -502,7 +428,7 @@ func serviceOnlyHTTPSHandler(cfg listenerConfig) http.Handler {
 		r = r.Clone(r.Context())
 		r.Header.Del("X-Forwarded-For")
 		r.Header.Del("X-Forwarded-Proto")
-		if r.URL.EscapedPath() == cfg.webSocketPath || r.URL.Path == cfg.webSocketPath {
+		if (r.URL.EscapedPath() == cfg.webSocketPath || r.URL.Path == cfg.webSocketPath) && !cfg.httpHosts.isPrivateAppHost(r) {
 			http.NotFound(w, r)
 			return
 		}
@@ -968,28 +894,4 @@ func (r *errorReporter) shutdown() {
 		return
 	}
 	r.close.Do(func() { close(r.done) })
-}
-
-func validateAppRegistryTLS(cfg ListenerConfig) (*tls.Config, error) {
-	if cfg.AppRegistryListenAddress == "" {
-		if cfg.AppRegistryHTTPHandler != nil || cfg.AppRegistryTLSConfig != nil {
-			return nil, errors.New("daemon: app registry handler or TLS requires a listen address")
-		}
-		return nil, nil
-	}
-	address, err := netip.ParseAddrPort(cfg.AppRegistryListenAddress)
-	if err != nil || !address.Addr().IsLoopback() || address.Addr().Zone() != "" || address.Port() == 0 || address.String() != cfg.AppRegistryListenAddress {
-		return nil, errors.New("daemon: app registry requires a canonical loopback listen address")
-	}
-	if cfg.AppRegistryHTTPHandler == nil || cfg.AppRegistryTLSConfig == nil || cfg.AppRegistryTLSConfig.GetCertificate == nil {
-		return nil, errors.New("daemon: app registry requires an HTTP handler and TLS GetCertificate")
-	}
-	config := cfg.AppRegistryTLSConfig.Clone()
-	if config.MinVersion == 0 {
-		config.MinVersion = tls.VersionTLS12
-	}
-	if config.MinVersion < tls.VersionTLS12 {
-		return nil, errors.New("daemon: app registry requires TLS 1.2 or newer")
-	}
-	return config, nil
 }

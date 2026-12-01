@@ -31,12 +31,12 @@ func TestPrivateHTTPRejectsRebindingHost(t *testing.T) {
 			var handler http.Handler
 			if surface == "tailnet HTTP" {
 				handler = newWebSocketServer(context.Background(), listenerConfig{
-					webSocketPath: "/mesh", httpHandler: appOriginHandler(nil, registry),
+					webSocketPath: "/mesh", httpHandler: registry,
 					tailnetAddrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}, tailnetPort: 7337,
 				}, newConnectionGroup(echoOneFrame)).Handler
 			} else {
 				handler = serviceOnlyHTTPSHandler(listenerConfig{
-					webSocketPath: "/mesh", httpHandler: appOriginHandler(nil, registry), httpsPort: 7337, httpsProxyProtocol: true,
+					webSocketPath: "/mesh", httpHandler: registry, httpsPort: 7337, httpsProxyProtocol: true,
 				})
 			}
 			if surface == "loopback HTTPS" {
@@ -239,7 +239,7 @@ func TestPrivateHTTPRejectsBeforeProxyAndDemand(t *testing.T) {
 	gate := &hostPolicyDemandGate{}
 	registry.SetDemandGate(gate, nil)
 	cfg := listenerConfig{
-		webSocketPath: "/mesh", httpHandler: appOriginHandler(nil, registry), tailnetPort: 7337, httpsPort: 7337, httpsProxyProtocol: true,
+		webSocketPath: "/mesh", httpHandler: registry, tailnetPort: 7337, httpsPort: 7337, httpsProxyProtocol: true,
 		httpHosts: httpHostPolicy{tailnetAddrs: []netip.Addr{netip.MustParseAddr("127.0.0.1")}},
 	}
 	for _, handler := range []http.Handler{
@@ -419,7 +419,7 @@ func TestServePrivateHTTPUsesListenerAuthorities(t *testing.T) {
 			webSocketPath: "/mesh", reporter: newErrorReporter(nil), shutdownTimeout: runtimeTestTimeout,
 			httpHosts:   httpHostPolicy{tailnetAddrs: []netip.Addr{netip.MustParseAddr("100.64.0.1"), netip.MustParseAddr("100.64.0.2")}},
 			httpHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
-		}, echoOneFrame, unixListener, []net.Listener{hostPolicyListener{Listener: tailnetListener, address: &address}}, nil, nil)
+		}, echoOneFrame, unixListener, []net.Listener{hostPolicyListener{Listener: tailnetListener, address: &address}}, nil)
 	}()
 	t.Cleanup(func() {
 		cancel()

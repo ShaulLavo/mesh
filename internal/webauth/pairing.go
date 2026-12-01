@@ -266,10 +266,16 @@ func (s *Service) Inspect(ctx context.Context, code string) (PairingInfo, error)
 }
 
 func (s *Service) Approve(ctx context.Context, code, owner string) error {
+	return s.ApproveWithCommit(ctx, code, owner, nil)
+}
+
+// ApproveWithCommit approves a pending browser pairing and commits browser auth
+// state through commit (when non-nil) inside the caller's atomic transaction.
+func (s *Service) ApproveWithCommit(ctx context.Context, code, owner string, commit CommitFunc) error {
 	if !validOwner(owner) {
 		return ErrUnauthorized
 	}
-	return s.change(ctx, func(d *state, now time.Time) error {
+	return s.changeWithCommit(ctx, func(d *state, now time.Time) error {
 		if !now.Before(d.ApprovalWindow.Add(time.Minute)) {
 			d.ApprovalWindow = now
 			d.ApprovalAttempts = 0
@@ -288,7 +294,7 @@ func (s *Service) Approve(ctx context.Context, code, owner string) error {
 		p.Owner = owner
 		d.Pairs[key] = p
 		return nil
-	})
+	}, commit)
 }
 func findPair(d *state, codeHash string) (string, pairRecord, bool) {
 	for key, p := range d.Pairs {
@@ -416,10 +422,16 @@ func (s *Service) List(ctx context.Context, owner string) ([]BrowserInfo, error)
 	return result, nil
 }
 func (s *Service) Revoke(ctx context.Context, owner, id string) error {
+	return s.RevokeWithCommit(ctx, owner, id, nil)
+}
+
+// RevokeWithCommit revokes one owner's grant on browser id and commits browser
+// auth state through commit (when non-nil) inside the caller's atomic transaction.
+func (s *Service) RevokeWithCommit(ctx context.Context, owner, id string, commit CommitFunc) error {
 	if !validOwner(owner) {
 		return ErrUnauthorized
 	}
-	return s.change(ctx, func(d *state, now time.Time) error {
+	return s.changeWithCommit(ctx, func(d *state, now time.Time) error {
 		b, err := browserByID(d, id, now)
 		if err != nil || !b.Owns(owner) {
 			return ErrUnauthorized
@@ -429,7 +441,7 @@ func (s *Service) Revoke(ctx context.Context, owner, id string) error {
 		removeViews(d.Views, id, owner)
 		removePending(d, id, owner)
 		return nil
-	})
+	}, commit)
 }
 func removeOwner(d *state, id, owner string) {
 	for key, b := range d.Browsers {

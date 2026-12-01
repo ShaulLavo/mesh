@@ -159,7 +159,7 @@ func newScopedFixture(ctx context.Context, t *testing.T, loose bool) *scopedFixt
 		f.launches.Add(1)
 		return worker.Launched{}, errors.New("unexpected launch")
 	}, PrivateName: func() string { f.privateReads.Add(1); return disclosureSentinel }})
-	f.server, err = newClientServer(lifecycle, &f.workers, serviceController, &f.owners)
+	f.server, err = newClientServer(lifecycle, &f.workers, serviceController)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestScopedRawMalformedFieldsNeverReachCatalog(t *testing.T) {
 }
 func TestMissingAcceptedContextCannotReachGenericDispatch(t *testing.T) {
 	lifecycle := mustServerTestLifecycle(t, &serverTestCatalog{}, failingServerTestConnector())
-	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{}, disabledCertificateController{})
+	server, err := newClientServer(lifecycle, failingServerTestConnector(), noServiceControl{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,33 +454,17 @@ func TestMissingAcceptedContextCannotReachGenericDispatch(t *testing.T) {
 	}
 }
 
-func TestScopedCarrierCannotUseIndependentValidSignatures(t *testing.T) {
+func TestScopedCarrierCannotUseLocalAppRequests(t *testing.T) {
 	f := newScopedFixture(t.Context(), t, false)
-	actor, key, err := identity.LoadOrCreate(t.TempDir())
+	appData, err := json.Marshal(apps.Request{Action: "list"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	edge := &testAppEdge{}
-	f.server.apps = &appController{registry: edge}
-	signed, err := apps.Sign("mesh-app/request/v1", f.target, 1, apps.Request{Action: "list"}, key, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := signed.Verify("mesh-app/request/v1", f.target, actor.ID, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	appData, err := json.Marshal(signed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := (protocol.Control{Type: protocol.TypeAppRegistry, RequestID: "signed-app", App: appData}).Encode()
+	raw, err := (protocol.Control{Type: protocol.TypeAppRequest, RequestID: "app-list", App: appData}).Encode()
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertScopedDenied(t, f, protocol.Frame{Kind: protocol.KindControl, Payload: raw})
-	if edge.calls != 0 {
-		t.Fatal("independent app-owner signature promoted scoped carrier")
-	}
 }
 
 func TestScopedQueuedReadRechecksBeforeCatalogAdmission(t *testing.T) {

@@ -45,6 +45,9 @@ type Store struct {
 	path     string
 	advisory bool
 
+	appWriterMu   sync.Mutex
+	appCommitHook func(context.Context, *sql.Tx) error
+
 	closeOnce sync.Once
 	closeErr  error
 }

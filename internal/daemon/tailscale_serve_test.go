@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaul/mesh/internal/dnsname"
-	"github.com/shaul/mesh/internal/identity"
+	"github.com/shaul/mesh/internal/domainpolicy"
+	"github.com/shaul/mesh/internal/privatetls"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/tailnet"
 	"github.com/shaul/mesh/internal/transport"
@@ -134,9 +134,10 @@ func TestRunConfiguresTailscaleServeAfterLocalListenersAreReady(t *testing.T) {
 	stateDir := fixture.stateDir
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
 	controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
-	signerID := installRunTestPrivateName(t, stateDir, httpsPort)
+	tlsMgr := installRunTestPrivateName(t, stateDir)
 	configured := make(chan error, 1)
 	options := defaultRunOptions()
+	options.tlsManager = tlsMgr
 	options.listen = useTCPListeners(controlListener, httpsListener)
 	options.reconcileInterval = time.Hour
 	options.discoverSelf = func(context.Context) (tailnet.Peer, error) {
@@ -180,7 +181,7 @@ func TestRunConfiguresTailscaleServeAfterLocalListenersAreReady(t *testing.T) {
 
 	fixture.start(t, func(ctx context.Context) error {
 		return run(ctx, Config{
-			StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, CertificateRenewerID: signerID, TailscaleServe: true,
+			StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, TailscaleServe: true,
 		}, options)
 	})
 	select {
@@ -213,9 +214,9 @@ func TestRunFailsWhenTailscaleServeVerificationFails(t *testing.T) {
 	stateDir := compactSocketTempDir(t)
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
 	controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
-	signerID := installRunTestPrivateName(t, stateDir, httpsPort)
 	verifyErr := errors.New("TCP/443 is not configured")
 	options := defaultRunOptions()
+	options.tlsManager = installRunTestPrivateName(t, stateDir)
 	options.listen = useTCPListeners(controlListener, httpsListener)
 	options.reconcileInterval = time.Hour
 	options.discoverSelf = func(context.Context) (tailnet.Peer, error) {
@@ -236,7 +237,7 @@ func TestRunFailsWhenTailscaleServeVerificationFails(t *testing.T) {
 		return verifyErr
 	}
 	err := run(context.Background(), Config{
-		StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, CertificateRenewerID: signerID, TailscaleServe: true,
+		StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, TailscaleServe: true,
 	}, options)
 	wantCommand := fmt.Sprintf("tailscale serve --bg --yes --tcp=443 tcp://127.0.0.1:%d", httpsPort)
 	if !errors.Is(err, verifyErr) || !strings.Contains(err.Error(), wantCommand) {
@@ -251,8 +252,8 @@ func TestRunFailsWhenTailscaleServeConfigurationFails(t *testing.T) {
 	stateDir := compactSocketTempDir(t)
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
 	controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
-	signerID := installRunTestPrivateName(t, stateDir, httpsPort)
 	options := defaultRunOptions()
+	options.tlsManager = installRunTestPrivateName(t, stateDir)
 	options.listen = useTCPListeners(controlListener, httpsListener)
 	options.reconcileInterval = time.Hour
 	options.discoverSelf = func(context.Context) (tailnet.Peer, error) {
@@ -272,7 +273,7 @@ func TestRunFailsWhenTailscaleServeConfigurationFails(t *testing.T) {
 		return []byte("run tailscale set --operator first"), errors.New("exit status 1")
 	}
 	err := run(context.Background(), Config{
-		StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, CertificateRenewerID: signerID, TailscaleServe: true,
+		StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, TailscaleServe: true,
 	}, options)
 	if err == nil || !strings.Contains(err.Error(), "tailscale set --operator") {
 		t.Fatalf("daemon Tailscale Serve failure = %v", err)
@@ -283,27 +284,17 @@ func TestRunFailsWhenTailscaleServeConfigurationFails(t *testing.T) {
 }
 
 func TestRunAcceptsVerifiedOperatorManagedTailscaleServeForward(t *testing.T) {
-	t.Run("direct", func(t *testing.T) { checkOperatorManagedServeForward(t, 0) })
-	t.Run("gateway", func(t *testing.T) { checkOperatorManagedServeForward(t, 8446) })
-}
-
-func checkOperatorManagedServeForward(t *testing.T, gatewayPort uint16) {
-	t.Helper()
 	stateDir := compactSocketTempDir(t)
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
-	signerID := installRunTestPrivateName(t, stateDir, httpsPort)
-	forwardPort := gatewayPort
-	if forwardPort == 0 {
-		forwardPort = httpsPort
-	}
 	options := defaultRunOptions()
+	options.tlsManager = installRunTestPrivateName(t, stateDir)
 	options.listen = useTCPListeners(httpsListener)
 	options.reconcileInterval = time.Hour
 	var verified atomic.Bool
 	options.verifyServeForward = func(_ context.Context, port uint16) error {
 		verified.Store(true)
-		if port != forwardPort {
-			return fmt.Errorf("verified port %d, want %d", port, forwardPort)
+		if port != httpsPort {
+			return fmt.Errorf("verified port %d, want %d", port, httpsPort)
 		}
 		return nil
 	}
@@ -313,7 +304,7 @@ func checkOperatorManagedServeForward(t *testing.T, gatewayPort uint16) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, Config{StateDir: stateDir, HTTPSPort: httpsPort, TailscaleServePort: gatewayPort, CertificateRenewerID: signerID}, options)
+		done <- run(ctx, Config{StateDir: stateDir, HTTPSPort: httpsPort}, options)
 	}()
 	deadline := time.Now().Add(runtimeTestTimeout)
 	for {
@@ -429,10 +420,11 @@ func TestRunTailscaleServeRequiresEveryControlAddressToBind(t *testing.T) {
 	}
 	defer blocked.Close()                                     //nolint:errcheck // test cleanup
 	controlPort := uint16(blocked.Addr().(*net.TCPAddr).Port) //nolint:gosec // net.TCPAddr ports are bounded to uint16
-	signerID, _ := composedIdentity(t)
 	called := false
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
+	stateDir := compactSocketTempDir(t)
 	options := defaultRunOptions()
+	options.tlsManager = installRunTestPrivateName(t, stateDir)
 	options.listen = useTCPListeners(httpsListener)
 	options.discoverSelf = func(context.Context) (tailnet.Peer, error) {
 		return tailnet.Peer{Addrs: []string{"127.0.0.1", "::1"}}, nil
@@ -444,8 +436,8 @@ func TestRunTailscaleServeRequiresEveryControlAddressToBind(t *testing.T) {
 		return nil, nil
 	}
 	err = run(context.Background(), Config{
-		StateDir: compactSocketTempDir(t), TailnetPort: controlPort, HTTPSPort: httpsPort,
-		CertificateRenewerID: signerID, TailscaleServe: true,
+		StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort,
+		TailscaleServe: true,
 	}, options)
 	if err == nil || !strings.Contains(err.Error(), "127.0.0.1") || !strings.Contains(err.Error(), "bind Tailnet") {
 		t.Fatalf("partial control bind error = %v", err)
@@ -459,9 +451,9 @@ func TestRunAllowsEqualHTTPSAndControlPortsOnSeparateAddresses(t *testing.T) {
 	fixture := newDaemonRunFixture(t)
 	httpsListener, port := newTCPListener(t, "127.0.0.1:0")
 	controlListener, _ := newTCPListener(t, fmt.Sprintf("[::1]:%d", port))
-	signerID, _ := composedIdentity(t)
 	ready := make(chan struct{}, 1)
 	options := defaultRunOptions()
+	options.tlsManager = installRunTestPrivateName(t, fixture.stateDir)
 	options.listen = useTCPListeners(controlListener, httpsListener)
 	options.reconcileInterval = time.Hour
 	options.discoverSelf = func(context.Context) (tailnet.Peer, error) {
@@ -476,7 +468,7 @@ func TestRunAllowsEqualHTTPSAndControlPortsOnSeparateAddresses(t *testing.T) {
 	fixture.start(t, func(ctx context.Context) error {
 		return run(ctx, Config{
 			StateDir: fixture.stateDir, TailnetPort: port, HTTPSPort: port,
-			CertificateRenewerID: signerID, TailscaleServe: true,
+			TailscaleServe: true,
 		}, options)
 	})
 	select {
@@ -509,13 +501,13 @@ func TestRunRestartsOnTailnetAddressChangeAndPreservesWorkerState(t *testing.T) 
 
 	controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
-	signerID, _ := composedIdentity(t)
 	config := Config{
 		StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort,
-		CertificateRenewerID: signerID, TailscaleServe: true,
+		TailscaleServe: true,
 	}
 	var discoveryCalls atomic.Int32
 	firstOptions := defaultRunOptions()
+	firstOptions.tlsManager = installRunTestPrivateName(t, stateDir)
 	firstOptions.listen = useTCPListeners(controlListener, httpsListener)
 	firstOptions.now = func() time.Time { return exitedAt }
 	firstOptions.reconcileInterval = time.Hour
@@ -552,6 +544,7 @@ func TestRunRestartsOnTailnetAddressChangeAndPreservesWorkerState(t *testing.T) 
 	config.TailnetPort = secondPort
 	config.HTTPSPort = secondHTTPSPort
 	secondOptions := defaultRunOptions()
+	secondOptions.tlsManager = installRunTestPrivateName(t, stateDir)
 	secondOptions.listen = useTCPListeners(secondControl, secondHTTPS)
 	secondOptions.now = func() time.Time { return exitedAt }
 	secondOptions.reconcileInterval = time.Hour
@@ -591,37 +584,36 @@ func TestRunRestartsOnTailnetAddressChangeAndPreservesWorkerState(t *testing.T) 
 	}
 }
 
-func installRunTestPrivateName(t *testing.T, stateDir string, httpsPort uint16) string {
+func installRunTestPrivateName(t *testing.T, stateDir string) *privatetls.Manager {
 	t.Helper()
-	target, _, err := identity.LoadOrCreate(stateDir)
-	if err != nil {
+	tokenFile := filepath.Join(t.TempDir(), "cf.token")
+	if err := os.WriteFile(tokenFile, []byte("test-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	signerID, signer := composedIdentity(t)
-	runtime, err := configureCertificates(certificateRuntimeConfig{
-		StateDir: stateDir, TargetID: target.ID, OriginHTTPSPort: httpsPort, OriginRenewerID: signerID,
+	wildcard := "*.mesh." + domainpolicy.Primary()
+	var cachePEM func(context.Context, []byte, []byte) (string, error)
+	mgr, err := privatetls.NewManager(privatetls.ManagerOptions{
+		StateDir: stateDir,
+		Config: privatetls.Config{
+			Environment:  privatetls.EnvironmentLive,
+			Email:        "test@mesh.test",
+			AcceptTerms:  true,
+			SANs:         []string{wildcard},
+			PrivateNames: []string{"pc.mesh." + domainpolicy.Primary()},
+			Zones:        []privatetls.ZoneConfig{{Domain: domainpolicy.Primary(), TokenFile: tokenFile}},
+		},
+		OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, ok := runtime.Controller.(*certificateController)
-	if !ok {
-		t.Fatalf("certificate controller = %T", runtime.Controller)
-	}
 	now := time.Now().UTC()
-	certificate, privateKey := daemonTestCertificate(t, 991, now)
-	bundle, err := dnsname.ValidateBundle(certificate, privateKey, dnsname.WildcardName(), now)
-	if err != nil {
+	certificate, privateKey := daemonTestNamedCertificate(t, 991, now, wildcard)
+	if _, err := cachePEM(context.Background(), certificate, privateKey); err != nil {
+		mgr.Close()
 		t.Fatal(err)
 	}
-	signed, err := dnsname.SignBundle(bundle, target.ID, dnsname.ProfilePrivateOrigin, dnsname.EnvironmentLive, "pc.mesh.mesh.test", signer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := controller.installers[dnsname.ProfilePrivateOrigin].Install(signed); err != nil {
-		t.Fatal(err)
-	}
-	return signerID
+	return mgr
 }
 
 func probeWebSocketPrivateName(ctx context.Context, port uint16, opts transport.DialOptions) (string, error) {

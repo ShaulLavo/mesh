@@ -1,7 +1,19 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package worker
 
-// SessionProcesses has no answer where Mesh cannot attribute a socket to a
-// process; callers there check listeners by address alone.
-func SessionProcesses(string, int) ([]int, error) { return nil, nil }
+import (
+	"fmt"
+
+	"github.com/shaul/mesh/internal/sockdiag"
+)
+
+func captureProcessBirth(int) *ProcessBirth { return nil }
+
+func SessionProcesses(id string, _ int) ([]int, error) {
+	return nil, fmt.Errorf("session %s: %w", id, sockdiag.ErrIncompleteObservation)
+}
+
+func SessionProcessesWithBirth(id string, _ int, _ *ProcessBirth) ([]int, error) {
+	return nil, fmt.Errorf("session %s: %w", id, sockdiag.ErrIncompleteObservation)
+}

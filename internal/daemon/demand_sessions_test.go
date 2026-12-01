@@ -187,6 +187,7 @@ func TestDemandStopsAnUnpublishedWorkerThroughItsSocket(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	manager := newDemandManager(ctx, lifecycle, func(error) {})
+	manager.verifyListeners = nil
 	manager.poll = 5 * time.Millisecond
 	manager.bind = func(uint16) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
 	var upstream atomic.Bool

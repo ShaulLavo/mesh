@@ -1,16 +1,24 @@
 package serve
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/shaul/mesh/internal/sockdiag"
 )
 
 type directoryPage struct {
@@ -25,7 +33,7 @@ type directoryEntry struct {
 
 // Handler returns the HTTP handler for service mounted at prefix.
 func Handler(service Service, prefix string) (http.Handler, error) {
-	normalized, err := normalizeService(service)
+	normalized, err := normalizeService(service, false)
 	if err != nil {
 		return nil, err
 	}
@@ -258,8 +266,121 @@ func mountedURL(prefix, logicalPath string, directory bool) string {
 	return result
 }
 
+const upstreamSchemeHTTP = "http"
+
 func proxyHandler(port, prefix string, isolate bool) http.Handler {
-	target := &url.URL{Scheme: "http", Host: upstreamAddress(port)}
+	target := &url.URL{Scheme: upstreamSchemeHTTP, Host: upstreamAddress(port)}
+	proxy := buildReverseProxy(target, prefix, isolate, nil)
+	return wrapProxyPrefix(prefix, func(w http.ResponseWriter, proxied *http.Request) {
+		proxy.ServeHTTP(w, proxied)
+	})
+}
+
+type attributedTransportKey struct {
+	addr     netip.AddrPort
+	identity uint64
+}
+
+type attributedTransportPool struct {
+	mu    sync.Mutex
+	items map[attributedTransportKey]*http.Transport
+}
+
+func newAttributedTransportPool() *attributedTransportPool {
+	return &attributedTransportPool{items: make(map[attributedTransportKey]*http.Transport)}
+}
+
+func (p *attributedTransportPool) forListener(listener sockdiag.AttributedListener) *http.Transport {
+	key := attributedTransportKey{addr: listener.Address, identity: listener.Identity}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if tr := p.items[key]; tr != nil {
+		return tr
+	}
+	for existingKey, existing := range p.items {
+		if existingKey.addr == listener.Address && existingKey.identity != listener.Identity {
+			existing.CloseIdleConnections()
+			delete(p.items, existingKey)
+		}
+	}
+	pinnedAddr := listener.Address.String()
+	dialer := &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp", pinnedAddr)
+		},
+		MaxIdleConns:          16,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
+	p.items[key] = tr
+	return tr
+}
+
+func (p *attributedTransportPool) dropPort(port uint16) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for key, tr := range p.items {
+		if key.addr.Port() == port {
+			tr.CloseIdleConnections()
+			delete(p.items, key)
+		}
+	}
+}
+
+// NewVerifiedProxyHandler builds an HTTP proxy handler for a managed route
+// whose upstream transport and connection reuse are bound to the verified
+// loopback sockdiag.AttributedListener identity returned by resolve.
+func NewVerifiedProxyHandler(
+	routeName string,
+	port uint16,
+	prefix string,
+	isolate bool,
+	resolve func(context.Context, string, uint16) (sockdiag.AttributedListener, bool, error),
+) (http.Handler, error) {
+	if err := validatePrefix(prefix); err != nil {
+		return nil, err
+	}
+	return verifiedProxyHandler(routeName, port, prefix, isolate, resolve, newAttributedTransportPool()), nil
+}
+
+func verifiedProxyHandler(
+	routeName string,
+	port uint16,
+	prefix string,
+	isolate bool,
+	resolve func(context.Context, string, uint16) (sockdiag.AttributedListener, bool, error),
+	pool *attributedTransportPool,
+) http.Handler {
+	fallback := buildReverseProxy(&url.URL{Scheme: upstreamSchemeHTTP, Host: upstreamAddress(strconv.Itoa(int(port)))}, prefix, isolate, nil)
+	return wrapProxyPrefix(prefix, func(w http.ResponseWriter, proxied *http.Request) {
+		listener, attributed, err := resolve(proxied.Context(), routeName, port)
+		if !attributed {
+			fallback.ServeHTTP(w, proxied)
+			return
+		}
+		if err != nil || !validAttributedLoopback(listener, port) {
+			pool.dropPort(port)
+			http.Error(w, "bad gateway", http.StatusBadGateway)
+			return
+		}
+		target := &url.URL{Scheme: upstreamSchemeHTTP, Host: listener.Address.String()}
+		proxy := buildReverseProxy(target, prefix, isolate, pool.forListener(listener))
+		proxy.ServeHTTP(w, proxied)
+	})
+}
+
+func validAttributedLoopback(listener sockdiag.AttributedListener, port uint16) bool {
+	if !listener.Own || listener.Identity == 0 || !listener.Address.IsValid() || listener.Address.Port() != port {
+		return false
+	}
+	ip := listener.Address.Addr().Unmap()
+	return ip == netip.MustParseAddr("127.0.0.1") || ip == netip.IPv6Loopback()
+}
+
+func buildReverseProxy(target *url.URL, prefix string, isolate bool, transport http.RoundTripper) *httputil.ReverseProxy {
 	var modifyResponse func(*http.Response) error
 	if isolate {
 		modifyResponse = func(response *http.Response) error {
@@ -267,7 +388,8 @@ func proxyHandler(port, prefix string, isolate bool) http.Handler {
 			return nil
 		}
 	}
-	proxy := &httputil.ReverseProxy{
+	return &httputil.ReverseProxy{
+		Transport:      transport,
 		ModifyResponse: modifyResponse,
 		Rewrite: func(request *httputil.ProxyRequest) {
 			request.SetURL(target)
@@ -282,6 +404,9 @@ func proxyHandler(port, prefix string, isolate bool) http.Handler {
 			http.Error(w, "bad gateway", http.StatusBadGateway)
 		},
 	}
+}
+
+func wrapProxyPrefix(prefix string, serve func(http.ResponseWriter, *http.Request)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		// A request for the bare mount point gets the trailing slash first,
 		// exactly as a static directory does. Otherwise the backend answers a
@@ -304,7 +429,7 @@ func proxyHandler(port, prefix string, isolate bool) http.Handler {
 		proxied := request.Clone(request.Context())
 		proxied.URL.Path = decoded
 		proxied.URL.RawPath = relative
-		proxy.ServeHTTP(w, proxied)
+		serve(w, proxied)
 	})
 }
 

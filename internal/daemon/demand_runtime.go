@@ -460,16 +460,14 @@ func (r *demandRoute) awaitRuntimeReady(service meshserve.Service, ref session.R
 	}
 	deadline := record.Attempt.Deadline
 	wallDeadline := time.Now().Add(min(max(deadline.Sub(r.manager.now()), 0), service.Demand.ReadyTimeout))
+	ports := service.UpstreamPorts()
+	numPorts := parseNumericPorts(ports)
+	attr, hasAttr := r.manager.sessions.(attributedDemandSessions)
+	requireAttribution := hasAttr && service.Kind == meshserve.Proxy && len(numPorts) > 0 && r.manager.verifyListeners != nil
 	for {
-		observation := r.manager.persistence.sessions.ownedFate(ref)
-		if observation.fate == sessionEnded {
-			return r.terminalRuntimeFailure(service, ref, observation)
-		}
-		if !r.manager.now().Before(deadline) || !time.Now().Before(wallDeadline) {
-			return r.runtimeReadinessFailure(ctx, ref, service)
-		}
-		if observation.fate == sessionLive && r.manager.allAccept(ctx, service.UpstreamPorts()) {
-			return nil
+		done, err := r.pollRuntimeReadiness(ctx, service, ref, deadline, wallDeadline, ports, numPorts, attr, requireAttribution)
+		if done || err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -479,6 +477,34 @@ func (r *demandRoute) awaitRuntimeReady(service meshserve.Service, ref session.R
 	}
 }
 
+func (r *demandRoute) pollRuntimeReadiness(
+	ctx context.Context,
+	service meshserve.Service,
+	ref session.Reservation,
+	deadline, wallDeadline time.Time,
+	ports []string,
+	numPorts []uint16,
+	attr attributedDemandSessions,
+	requireAttribution bool,
+) (bool, error) {
+	observation := r.manager.persistence.sessions.ownedFate(ref)
+	if observation.fate == sessionEnded {
+		return true, r.terminalRuntimeFailure(service, ref, observation)
+	}
+	if !r.manager.now().Before(deadline) || !time.Now().Before(wallDeadline) {
+		reason := fmt.Sprintf("%s did not accept before its original readiness deadline", portList(ports))
+		return true, r.runtimeReadinessFailure(ctx, ref, service, reason)
+	}
+	if observation.fate != sessionLive {
+		return false, nil
+	}
+	ready, fatal := r.manager.probeReadyOnce(ctx, service, ref.ID, ports, numPorts, attr, requireAttribution)
+	if fatal != nil {
+		return true, r.runtimeReadinessFailure(ctx, ref, service, fatal.Error())
+	}
+	return ready, nil
+}
+
 func (r *demandRoute) terminalRuntimeFailure(service meshserve.Service, ref session.Reservation, observation ownedObservation) error {
 	if err := r.consumeRuntime(ref, observation, true); err != nil {
 		return err
@@ -486,7 +512,7 @@ func (r *demandRoute) terminalRuntimeFailure(service meshserve.Service, ref sess
 	return r.manager.startFailure(r.manager.ctx, service, ref.ID, exitDescription(observation.code), false)
 }
 
-func (r *demandRoute) runtimeReadinessFailure(ctx context.Context, ref session.Reservation, service meshserve.Service) error {
+func (r *demandRoute) runtimeReadinessFailure(ctx context.Context, ref session.Reservation, service meshserve.Service, reason string) error {
 	err := r.changeRuntime(func(record *storage.ServiceRuntime) error {
 		if record.Attempt == nil || record.Attempt.Reference != ref {
 			return fmt.Errorf("daemon: stale readiness result")
@@ -500,7 +526,6 @@ func (r *demandRoute) runtimeReadinessFailure(ctx context.Context, ref session.R
 	stopCtx, cancel := context.WithTimeout(ctx, demandStopTimeout)
 	stopErr := r.stopRuntime(stopCtx, causeReadiness)
 	cancel()
-	reason := fmt.Sprintf("%s did not accept before its original readiness deadline", portList(service.UpstreamPorts()))
 	reason, ended := readinessCleanupReason(reason, stopErr)
 	diagnostic := r.manager.startFailure(ctx, service, ref.ID, reason, false)
 	return demandFailure{summary: reason, message: diagnostic.Error(), ended: ended}
@@ -767,6 +792,9 @@ func (m *demandManager) syncRuntimeBindings(services []meshserve.Service) {
 		wanted[service.Name] = service
 	}
 	for name, record := range p.records {
+		if _, isApp := meshserve.ParseAppRouteName(name); isApp {
+			continue
+		}
 		service, exists := wanted[name]
 		var definition *meshserve.Service
 		if exists {
@@ -818,6 +846,9 @@ func (m *demandManager) restoreRetiringRuntime() {
 		return
 	}
 	for name, record := range p.records {
+		if _, isApp := meshserve.ParseAppRouteName(name); isApp {
+			continue
+		}
 		if m.routes[name] != nil || m.retiring[name] != nil {
 			continue
 		}

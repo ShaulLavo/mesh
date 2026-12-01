@@ -72,7 +72,7 @@ func TestPrivateProxyListenerPreservesClientAndFailsClosed(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan error, 1)
-			go func() { done <- serveBoundListeners(ctx, cancel, normalized, handler, control, nil, listener, nil) }()
+			go func() { done <- serveBoundListeners(ctx, cancel, normalized, handler, control, nil, listener) }()
 			t.Cleanup(func() {
 				cancel()
 				if err := waitRuntime(t, done); err != nil {

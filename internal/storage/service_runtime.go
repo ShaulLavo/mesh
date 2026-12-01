@@ -214,7 +214,7 @@ func decodeServiceRuntime(row dbsqlc.ServiceRuntime) (ServiceRuntime, error) {
 }
 
 func validateServiceRuntime(record ServiceRuntime) error {
-	if err := meshserve.ValidateName(record.Name); err != nil {
+	if err := meshserve.ValidateRuntimeName(record.Name); err != nil {
 		return fmt.Errorf("storage: runtime name: %w", err)
 	}
 	if len(record.Generation) != 32 || record.Version < 1 || record.Failures < 0 || record.Failures > 10 || record.Restarts < 0 {
@@ -237,7 +237,7 @@ func validateServiceAttempt(record ServiceRuntime) error {
 	if a.Reference.BootID == "" || a.Reference.Purpose != session.Managed {
 		return fmt.Errorf("storage: runtime requires a known managed reference")
 	}
-	normalized, err := meshserve.Normalize(a.Launched)
+	normalized, err := meshserve.NormalizeRuntime(a.Launched)
 	if err != nil {
 		return fmt.Errorf("storage: runtime recipe: %w", err)
 	}

@@ -15,6 +15,7 @@ type httpHostPolicy struct {
 	privateName        func() string
 	privateNames       func() []string
 	privateServiceHost func(string) bool
+	privateAppHost     func(string) bool
 }
 
 func privateHTTPHandler(handler http.Handler, policy httpHostPolicy) http.Handler {
@@ -54,7 +55,18 @@ func (p httpHostPolicy) accepts(request *http.Request) bool {
 	if p.privateServiceHost != nil && p.privateServiceHost(host) {
 		return true
 	}
+	if p.privateAppHost != nil && p.privateAppHost(host) {
+		return true
+	}
 	return false
+}
+
+func (p httpHostPolicy) isPrivateAppHost(request *http.Request) bool {
+	if p.privateAppHost == nil {
+		return false
+	}
+	host, ok := meshserve.CanonicalHost(request.Host)
+	return ok && p.privateAppHost(host)
 }
 
 func boundHTTPAddresses(listeners []net.Listener) []netip.Addr {

@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shaul/mesh/internal/sockdiag"
 )
 
 const (
@@ -66,6 +68,12 @@ type DemandGate interface {
 	Enter(ctx context.Context, name string) (release func(), err error)
 }
 
+// VerifiedUpstreamResolver positively verifies the loopback socket and kernel
+// listener identity of a managed route before upstream proxying or connection reuse.
+type VerifiedUpstreamResolver interface {
+	VerifyUpstream(ctx context.Context, name string, port uint16) (sockdiag.AttributedListener, error)
+}
+
 // Equal reports whether two services have the same definition.
 func (s Service) Equal(other Service) bool {
 	return s.DisplayName == other.DisplayName && s.Name == other.Name && s.Kind == other.Kind && s.Target == other.Target &&
@@ -86,6 +94,13 @@ func (d *Demand) Equal(other *Demand) bool {
 // Label names the session an on-demand route starts. The daemon finds a
 // running session again by it after a restart.
 func (s Service) Label() string {
+	if label, ok := ParseAppRouteName(s.Name); ok {
+		rest := strings.TrimPrefix(s.Name, AppRoutePrefix)
+		if _, slot, hasSlot := strings.Cut(rest, ":"); hasSlot {
+			return "app " + label + " " + slot
+		}
+		return "app " + label
+	}
 	return "serve " + s.Route()
 }
 

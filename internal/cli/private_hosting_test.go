@@ -31,13 +31,13 @@ func TestHostingCommandSurfaceIsPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"edge", "public-edge-target"} {
+	for _, name := range []string{"edge", "public-edge-target", "app-registry-config", "app-registry-target", "certificate-renewer-id", "private-names-config", "tailscale-serve-port"} {
 		if daemon.Flags().Lookup(name) != nil {
 			t.Fatalf("daemon still exposes %s", name)
 		}
 	}
-	if daemon.Flags().Lookup("app-registry-config") == nil || daemon.Flags().Lookup("app-registry-target") == nil {
-		t.Fatal("private registry config flags missing")
+	if daemon.Flags().Lookup("apps") == nil || daemon.Flags().Lookup("tls-config") == nil {
+		t.Fatal("unified private apps/TLS daemon flags missing")
 	}
 	un, _, err := root.Find([]string{"unserve"})
 	if err != nil {

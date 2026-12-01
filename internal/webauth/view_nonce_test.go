@@ -25,7 +25,7 @@ func TestViewNonceBindingAndAdditiveRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restarted, err := New(store, s.now)
+	restarted, err := NewWithSaver(context.Background(), store, s.now, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

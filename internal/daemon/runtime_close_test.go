@@ -61,7 +61,7 @@ func testServeClientClose(t *testing.T, clientError, acceptError, listenerError 
 			<-closed
 			close(stopped)
 			return nil
-		}, listener, nil, nil, nil)
+		}, listener, nil, nil)
 	}()
 	t.Cleanup(func() {
 		cancel()
