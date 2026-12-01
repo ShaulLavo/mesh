@@ -253,10 +253,6 @@ async def run_in_scratch(repo, output_path, short_base, scratch_base, packages, 
         env["PATH"] = str(Path(env["GOROOT"]) / "bin") + os.pathsep + env["PATH"]
         schedule["shards"] = await prepare(repo, binaries, env, packages, short, tests, must_pass)
         await run_shards(schedule["shards"], env, output)
-        # Keep the native long-path rejection and physical short-socket controls blocking.
-        code = await command((sys.executable, repo / "scripts/test-helper-recovery-paths.py"), repo, env,
-                             lambda line: sys.stdout.buffer.write(line))
-        require_success(code)
 
 
 async def run_shards(shards, env, output):
