@@ -263,7 +263,7 @@ func (h *Holder) recoveryLoop() {
 
 func (h *Holder) performReload() {
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || (h.current != nil && h.current.available.Load()) {
 		h.mu.Unlock()
 		return
 	}
@@ -288,18 +288,7 @@ func (h *Holder) performReload() {
 		}
 		fresh, err := h.loadRuntime(h.ctx)
 		if err == nil {
-			h.mu.Lock()
-			if h.closed {
-				h.mu.Unlock()
-				fresh.markUnavailable()
-				fresh.drainAndClose()
-				close(readyCh)
-				return
-			}
-			h.current = fresh
-			h.gen++
-			close(readyCh)
-			h.mu.Unlock()
+			h.publishReloadedRuntime(fresh, readyCh)
 			return
 		}
 		h.cfg.ReportError(fmt.Errorf("app: reload runtime from SQLite (attempt %d): %w", attempt, err))
@@ -312,6 +301,21 @@ func (h *Holder) performReload() {
 		case <-timer.C:
 		}
 	}
+}
+
+func (h *Holder) publishReloadedRuntime(fresh *Runtime, readyCh chan struct{}) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		fresh.markUnavailable()
+		fresh.drainAndClose()
+		close(readyCh)
+		return
+	}
+	h.current = fresh
+	h.gen++
+	close(readyCh)
+	h.mu.Unlock()
 }
 
 // availableFlag is embedded on Runtime so ambiguous-commit checks stay lock-free.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -625,6 +626,44 @@ func (m *demandManager) RemoveAppRoute(ctx context.Context, name string) error {
 	return nil
 }
 
+// VerifyUpstream positively verifies the live loopback listener and kernel
+// socket identity for any managed on-demand route (named or app:*).
+func (m *demandManager) VerifyUpstream(ctx context.Context, name string, port uint16) (sockdiag.AttributedListener, error) {
+	route := m.route(name)
+	if route == nil {
+		return sockdiag.AttributedListener{}, fmt.Errorf("daemon: route %s is not registered", name)
+	}
+	route.mu.Lock()
+	sessionID := route.sessionID
+	route.mu.Unlock()
+	if sessionID == "" {
+		return sockdiag.AttributedListener{}, fmt.Errorf("daemon: route %s has no active worker", name)
+	}
+	attr, ok := m.sessions.(attributedDemandSessions)
+	if !ok {
+		return sockdiag.AttributedListener{
+			Address:  netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), port),
+			Own:      true,
+			Identity: 1,
+		}, nil
+	}
+	if m.verifyListeners == nil {
+		return sockdiag.AttributedListener{}, errors.New("daemon: positive socket attribution is unavailable")
+	}
+	verified, err := m.verifyListeners(ctx, func() ([]int, error) {
+		return attr.sessionProcesses(ctx, sessionID)
+	}, []uint16{port})
+	if err != nil {
+		return sockdiag.AttributedListener{}, err
+	}
+	listener, ok := verified[port]
+	if !ok {
+		return sockdiag.AttributedListener{}, fmt.Errorf("daemon: route %s not listening on port %d", name, port)
+	}
+	m.recordVerifiedListeners(name, sessionID, verified)
+	return listener, nil
+}
+
 // VerifyAppRoute re-verifies positive loopback socket attribution and kernel
 // socket identity for an internal app:<label> managed worker.
 func (m *demandManager) VerifyAppRoute(ctx context.Context, name string, port uint16) (sockdiag.AttributedListener, error) {
@@ -670,8 +709,8 @@ func (m *demandManager) RestoreAppRoutes(services []meshserve.Service) {
 		m.mu.Unlock()
 		return
 	}
-	definitions := m.syncAppRoutesLocked(services)
-	retiring := m.retireOrphanedAppRoutesLocked()
+	definitions, removed := m.syncAppRoutesLocked(services)
+	retiring := slices.Concat(removed, m.retireOrphanedAppRoutesLocked())
 	m.publishLocked()
 	m.mu.Unlock()
 	for _, def := range definitions {
@@ -682,23 +721,57 @@ func (m *demandManager) RestoreAppRoutes(services []meshserve.Service) {
 	}
 }
 
-func (m *demandManager) syncAppRoutesLocked(services []meshserve.Service) []demandDefinition {
+func (m *demandManager) syncAppRoutesLocked(services []meshserve.Service) ([]demandDefinition, []*demandRoute) {
+	wanted := make(map[string]meshserve.Service, len(services))
+	for _, svc := range services {
+		if _, ok := meshserve.ParseAppRouteName(svc.Name); ok {
+			wanted[svc.Name] = svc
+		}
+	}
+	removed := m.retireUnwantedAppRoutesLocked(wanted)
 	var definitions []demandDefinition
 	for _, svc := range services {
-		if _, ok := meshserve.ParseAppRouteName(svc.Name); !ok {
+		if _, ok := wanted[svc.Name]; !ok {
 			continue
 		}
-		route := m.routes[svc.Name]
-		fresh := route == nil
-		if fresh {
-			route = newDemandRoute(m, svc, false)
-		} else {
-			route = route.bindDefinition(svc, false)
-		}
-		m.routes[svc.Name] = route
-		definitions = append(definitions, demandDefinition{route: route, service: svc, fresh: fresh})
+		def := m.upsertAppRouteDefinitionLocked(svc)
+		definitions = append(definitions, def)
 	}
-	return definitions
+	return definitions, removed
+}
+
+func (m *demandManager) retireUnwantedAppRoutesLocked(wanted map[string]meshserve.Service) []*demandRoute {
+	var removed []*demandRoute
+	for name, route := range m.routes {
+		if _, isApp := meshserve.ParseAppRouteName(name); !isApp {
+			continue
+		}
+		if _, keep := wanted[name]; keep {
+			continue
+		}
+		delete(m.routes, name)
+		delete(m.verified, name)
+		m.retiring[name] = route
+		removed = append(removed, route)
+	}
+	return removed
+}
+
+func (m *demandManager) upsertAppRouteDefinitionLocked(svc meshserve.Service) demandDefinition {
+	route := m.routes[svc.Name]
+	readded := route == nil
+	if readded {
+		route = m.retiring[svc.Name]
+		delete(m.retiring, svc.Name)
+	}
+	fresh := route == nil
+	if fresh {
+		route = newDemandRoute(m, svc, false)
+	} else {
+		route = route.bindDefinition(svc, readded)
+	}
+	m.routes[svc.Name] = route
+	return demandDefinition{route: route, service: svc, fresh: fresh}
 }
 
 func (m *demandManager) retireOrphanedAppRoutesLocked() []*demandRoute {

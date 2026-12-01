@@ -138,6 +138,14 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if cfg.TailscaleServeProxyProtocol && cfg.HTTPSPort == 0 {
 		return errors.New("daemon: Tailscale PROXY metadata requires private HTTPS")
 	}
+	if cfg.EnableApps {
+		if cfg.HTTPSPort == 0 || (cfg.TLSConfigPath == "" && opts.tlsManager == nil) {
+			return errors.New("daemon: temporary apps require private HTTPS (--https-port and --tls-config)")
+		}
+		if !cfg.TailscaleServeProxyProtocol {
+			return errors.New("daemon: temporary apps require verified Tailnet PROXY ingress (--tailscale-serve-proxy-protocol)")
+		}
+	}
 	if cfg.SSHPort != 0 && opts.serveSSH == nil {
 		return errors.New("daemon: incomplete SSH runtime dependencies")
 	}
@@ -420,6 +428,12 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	appCtrl := &appController{}
 	if appsHolder != nil {
 		appCtrl.holder = appsHolder
+		appCtrl.checkServing = func() error {
+			if cfg.HTTPSPort == 0 || tlsRuntime == nil || tlsRuntime.tlsCfg == nil || !cfg.TailscaleServeProxyProtocol {
+				return errors.New("app: publisher has no configured private HTTPS serving path")
+			}
+			return nil
+		}
 	}
 	server.apps = appCtrl
 	membershipPath := cfg.FleetMembershipPath
@@ -512,6 +526,12 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	listener.ready = func(readyCtx context.Context) error {
 		servePort := cfg.HTTPSPort
 		if cfg.TailscaleServe {
+			certCtx, cancelCert := context.WithTimeout(readyCtx, opts.tailscaleTimeout)
+			certErr := tlsRuntime.WaitLiveCertificatesReady(certCtx)
+			cancelCert()
+			if certErr != nil {
+				return fmt.Errorf("daemon: live certificates must cover configured authorities before switching Tailscale Serve: %w", certErr)
+			}
 			if err := configureTailscaleServe(readyCtx, servePort, cfg.TailscaleServeProxyProtocol, opts.tailscaleTimeout, opts.runCommand); err != nil {
 				return err
 			}
@@ -638,7 +658,11 @@ func initPrivateAppsRuntime(
 		return nil, nil, nil
 	}
 	ownerID := base64.RawURLEncoding.EncodeToString(meshPrivateKey.Public().(ed25519.PublicKey))
+	dataRoot := appDataRoot(cfg.AppDataRoot, stateDir)
 	if err := runLegacyAppCutover(ctx, store, lifecycle, ownerID, opts.now()); err != nil {
+		return nil, nil, err
+	}
+	if err := stopVerifiedInterruptedSetupWorkers(ctx, lifecycle, dataRoot); err != nil {
 		return nil, nil, err
 	}
 	if err := restoreActiveAppServerRoutes(ctx, store, demand); err != nil {
@@ -648,7 +672,7 @@ func initPrivateAppsRuntime(
 	holder, err := apps.NewHolder(ctx, apps.HolderConfig{
 		Store:         store,
 		Key:           meshPrivateKey,
-		DataRoot:      appDataRoot(cfg.AppDataRoot, stateDir),
+		DataRoot:      dataRoot,
 		Workers:       managedAppWorkers{demand: demand, lifecycle: lifecycle},
 		CheckHosting:  checkAppHosting(serviceRegistry),
 		ViewHostReady: tlsRuntime.ViewHostReady,

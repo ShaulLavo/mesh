@@ -128,7 +128,97 @@ func (h *Holder) loadRuntime(ctx context.Context) (*Runtime, error) {
 		}
 	}
 	rt.publishEntryMapLocked()
+	if err := rt.reconcileFromSQLite(ctx, rows); err != nil {
+		rt.available.Store(false)
+		return nil, err
+	}
 	return rt, nil
+}
+
+func (r *Runtime) reconcileFromSQLite(ctx context.Context, rows []storage.AppRow) error {
+	r.reconcileWorkspaces(rows)
+	if r.cfg.Workers == nil {
+		return nil
+	}
+	active := make(map[string]ServerSpec)
+	for _, row := range rows {
+		if row.Status != statusActive || row.Kind != kindServer {
+			continue
+		}
+		ws := decodeWorkspace(row.WorkspaceJSON)
+		if ws.Command == "" || ws.Port < 1024 || ws.Root == "" {
+			continue
+		}
+		key := serverRouteKey(row.Label, ws)
+		active[key] = ServerSpec{
+			Command: ws.Command,
+			Cwd:     ws.Root,
+			Port:    ws.Port,
+			Env:     r.appEnvironment(ws.Port, ws.Root, ws.Env),
+		}
+	}
+	if err := r.cfg.Workers.ReconcileServers(ctx, active); err != nil {
+		return fmt.Errorf("app: reconcile managed servers: %w", err)
+	}
+	return nil
+}
+
+func (r *Runtime) reconcileWorkspaces(rows []storage.AppRow) {
+	if r.cfg.DataRoot == "" {
+		return
+	}
+	appsDir := filepath.Join(r.cfg.DataRoot, "apps")
+	entries, err := os.ReadDir(appsDir)
+	if err != nil {
+		return
+	}
+	keepByLabel := make(map[string]string, len(rows))
+	for _, row := range rows {
+		ws := decodeWorkspace(row.WorkspaceJSON)
+		keepByLabel[row.Label] = ws.Root
+	}
+	for _, entry := range entries {
+		label := entry.Name()
+		if !entry.IsDir() || !ValidID(label) {
+			continue
+		}
+		keepRoot, exists := keepByLabel[label]
+		appDir := filepath.Join(appsDir, label)
+		if !exists {
+			_ = r.removeWorkload(appDir)
+			continue
+		}
+		r.pruneLosingRevisions(appDir, keepRoot)
+	}
+}
+
+func (r *Runtime) pruneLosingRevisions(appDir, keepRoot string) {
+	if keepRoot == "" {
+		return
+	}
+	keepCanon, err := canonicalPath(keepRoot)
+	if err != nil {
+		return
+	}
+	revs, err := os.ReadDir(appDir)
+	if err != nil {
+		return
+	}
+	for _, rev := range revs {
+		candidate := filepath.Join(appDir, rev.Name())
+		candCanon, err := canonicalPath(candidate)
+		if err != nil || candCanon == keepCanon {
+			continue
+		}
+		_ = r.removeWorkload(candidate)
+	}
+}
+
+func serverRouteKey(label string, ws workspaceState) string {
+	if ws.RouteSlot != "" {
+		return label + ":" + ws.RouteSlot
+	}
+	return label
 }
 
 func staticAppHandler(label, root string) http.Handler {
@@ -202,7 +292,16 @@ func (r *Runtime) writeOpts() storage.AppWriteOptions {
 			}
 			return nil
 		},
-		OnAmbiguous: r.markUnavailable,
+		OnAmbiguous: r.onAmbiguousCommit,
+	}
+}
+
+// onAmbiguousCommit fences this runtime and signals Holder reload without
+// acquiring auth, ownerGate, entry, or holder mutexes.
+func (r *Runtime) onAmbiguousCommit() {
+	r.markUnavailable()
+	if r.holder != nil {
+		r.holder.signalReload()
 	}
 }
 
@@ -694,6 +793,9 @@ func (r *Runtime) createFromUploadLocked(
 		Env:      slices.Clone(q.Env),
 		Phase:    phaseReady,
 	}
+	if kind == kindServer {
+		ws.RouteSlot = rev
+	}
 	running, releasePort, err := r.startCreatedServer(ctx, label, kind, targetRoot, &ws)
 	if err != nil {
 		return Result{}, err
@@ -722,7 +824,7 @@ func (r *Runtime) startCreatedServer(ctx context.Context, label, kind, targetRoo
 		_ = r.removeWorkload(filepath.Dir(targetRoot))
 		return ServerRunning{}, nil, err
 	}
-	running, err := r.startManagedServer(ctx, label, *ws)
+	running, err := r.startManagedServer(ctx, serverRouteKey(label, *ws), *ws)
 	if err != nil {
 		releasePort()
 		_ = r.removeWorkload(filepath.Dir(targetRoot))
@@ -775,7 +877,7 @@ func (r *Runtime) commitCreatedApp(
 	upload.StateJSON = encodeUploadState(st)
 	receipt, err := r.makeReceipt(q.RequestToken, bodyDigest, seq, res)
 	if err != nil {
-		r.rollbackFailedCreate(ctx, label, kind, ws.Root, releasePort)
+		r.rollbackFailedCreate(ctx, label, kind, ws, releasePort)
 		return Result{}, err
 	}
 	hostnames := currentHostnamesFor(label)
@@ -783,7 +885,9 @@ func (r *Runtime) commitCreatedApp(
 		return storage.AllocateAppTx(ctx, tx, appRow, hostnames, &upload, receipt)
 	})
 	if err != nil {
-		r.rollbackFailedCreate(ctx, label, kind, ws.Root, releasePort)
+		if !errors.Is(err, storage.ErrAppAmbiguousCommit) {
+			r.rollbackFailedCreate(ctx, label, kind, ws, releasePort)
+		}
 		return Result{}, err
 	}
 	_ = os.Remove(r.uploadPath(q.UploadID))
@@ -791,14 +895,14 @@ func (r *Runtime) commitCreatedApp(
 	return res, nil
 }
 
-func (r *Runtime) rollbackFailedCreate(ctx context.Context, label, kind, targetRoot string, releasePort func()) {
+func (r *Runtime) rollbackFailedCreate(ctx context.Context, label, kind string, ws workspaceState, releasePort func()) {
 	if kind == kindServer && r.cfg.Workers != nil {
-		_ = r.cfg.Workers.StopServer(ctx, label)
+		_ = r.cfg.Workers.StopServer(ctx, serverRouteKey(label, ws))
 	}
 	if releasePort != nil {
 		releasePort()
 	}
-	_ = r.removeWorkload(filepath.Dir(targetRoot))
+	_ = r.removeWorkload(filepath.Dir(ws.Root))
 }
 
 func (r *Runtime) resolveUploadRetry(ctx context.Context, upload storage.AppUploadRow, recipeDigest string) (Result, error) {
@@ -899,7 +1003,10 @@ func (r *Runtime) updateLocked(
 		Env:      slices.Clone(q.Env),
 		Phase:    phaseReady,
 	}
-	running, releaseNewPort, err := r.switchServerRevisionLocked(ctx, q.ID, oldSnap, newKind, newWS, samePort)
+	if newKind == kindServer {
+		newWS.RouteSlot = rev
+	}
+	running, releaseNewPort, err := r.switchServerRevisionLocked(ctx, entry, q.ID, oldSnap, newKind, newWS, samePort)
 	if err != nil {
 		_ = r.removeWorkload(newRoot)
 		return Result{}, err
@@ -987,7 +1094,7 @@ func (r *Runtime) commitUpdatedAppLocked(
 	upload.StateJSON = encodeUploadState(st)
 	receipt, err := r.makeReceipt(q.RequestToken, bodyDigest, seq, res)
 	if err != nil {
-		r.rollbackFailedUpdate(ctx, q.ID, oldSnap, newKind, newWS.Root, samePort, releaseNewPort)
+		r.rollbackFailedUpdate(ctx, entry, q.ID, oldSnap, newKind, newWS, samePort, releaseNewPort)
 		return Result{}, err
 	}
 	err = r.writeTx(ctx, "update app", func(tx *sql.Tx) error {
@@ -1003,7 +1110,9 @@ func (r *Runtime) commitUpdatedAppLocked(
 		return nil
 	})
 	if err != nil {
-		r.rollbackFailedUpdate(ctx, q.ID, oldSnap, newKind, newWS.Root, samePort, releaseNewPort)
+		if !errors.Is(err, storage.ErrAppAmbiguousCommit) {
+			r.rollbackFailedUpdate(ctx, entry, q.ID, oldSnap, newKind, newWS, samePort, releaseNewPort)
+		}
 		return Result{}, err
 	}
 
@@ -1014,6 +1123,7 @@ func (r *Runtime) commitUpdatedAppLocked(
 
 func (r *Runtime) switchServerRevisionLocked(
 	ctx context.Context,
+	entry *appEntry,
 	label string,
 	oldSnap *appSnapshot,
 	newKind string,
@@ -1031,42 +1141,70 @@ func (r *Runtime) switchServerRevisionLocked(
 			return ServerRunning{}, nil, err
 		}
 	}
-	if samePort && r.cfg.Workers != nil {
-		if err := r.cfg.Workers.StopServer(ctx, label); err != nil {
-			return ServerRunning{}, nil, fmt.Errorf("app: settle previous worker on shared port: %w", err)
-		}
+	oldKey := serverRouteKey(label, oldSnap.ws)
+	newKey := serverRouteKey(label, newWS)
+	if err := r.settleSharedPortBeforeStart(ctx, oldKey, samePort); err != nil {
+		return ServerRunning{}, nil, err
 	}
-	running, err := r.startManagedServer(ctx, label, newWS)
+	running, err := r.startManagedServer(ctx, newKey, newWS)
 	if err != nil {
-		if releaseNewPort != nil {
-			releaseNewPort()
-		}
-		if samePort && r.cfg.Workers != nil {
-			_, _ = r.startManagedServer(ctx, label, oldSnap.ws)
-		}
+		r.recoverFailedSwitchLocked(ctx, entry, oldKey, oldSnap, samePort, releaseNewPort)
 		return ServerRunning{}, nil, err
 	}
 	return running, releaseNewPort, nil
 }
 
+func (r *Runtime) settleSharedPortBeforeStart(ctx context.Context, oldKey string, samePort bool) error {
+	if !samePort || r.cfg.Workers == nil {
+		return nil
+	}
+	if err := r.cfg.Workers.StopServer(ctx, oldKey); err != nil {
+		return fmt.Errorf("app: settle previous worker on shared port: %w", err)
+	}
+	return nil
+}
+
+func (r *Runtime) recoverFailedSwitchLocked(
+	ctx context.Context,
+	entry *appEntry,
+	oldKey string,
+	oldSnap *appSnapshot,
+	samePort bool,
+	releaseNewPort func(),
+) {
+	if releaseNewPort != nil {
+		releaseNewPort()
+	}
+	if !samePort || r.cfg.Workers == nil {
+		return
+	}
+	if restored, err := r.startManagedServer(ctx, oldKey, oldSnap.ws); err == nil {
+		r.updateSnapshotUpstream(entry, oldSnap.record.Generation, restored.Upstream)
+	}
+}
+
 func (r *Runtime) rollbackFailedUpdate(
 	ctx context.Context,
+	entry *appEntry,
 	label string,
 	oldSnap *appSnapshot,
-	newKind, newRoot string,
+	newKind string,
+	newWS workspaceState,
 	samePort bool,
 	releaseNewPort func(),
 ) {
 	if newKind == kindServer && r.cfg.Workers != nil {
-		_ = r.cfg.Workers.StopServer(ctx, label)
+		_ = r.cfg.Workers.StopServer(ctx, serverRouteKey(label, newWS))
 	}
 	if releaseNewPort != nil {
 		releaseNewPort()
 	}
 	if samePort && r.cfg.Workers != nil {
-		_, _ = r.startManagedServer(ctx, label, oldSnap.ws)
+		if restored, err := r.startManagedServer(ctx, serverRouteKey(label, oldSnap.ws), oldSnap.ws); err == nil {
+			r.updateSnapshotUpstream(entry, oldSnap.record.Generation, restored.Upstream)
+		}
 	}
-	_ = r.removeWorkload(newRoot)
+	_ = r.removeWorkload(newWS.Root)
 }
 
 func (r *Runtime) finalizeUpdateLocked(
@@ -1078,12 +1216,6 @@ func (r *Runtime) finalizeUpdateLocked(
 	upstream sockdiag.AttributedListener,
 	samePort bool,
 ) {
-	if oldSnap.record.Kind == kindServer && !samePort {
-		if newRow.Kind == kindStatic && r.cfg.Workers != nil {
-			_ = r.cfg.Workers.StopServer(ctx, newRow.Label)
-		}
-		r.releasePort(oldSnap.ws.Port)
-	}
 	var staticHandler http.Handler
 	if newRow.Kind == kindStatic {
 		staticHandler = staticAppHandler(newRow.Label, newWS.Root)
@@ -1101,6 +1233,12 @@ func (r *Runtime) finalizeUpdateLocked(
 	entry.cancelAll()
 	if oldSnap.upstream.Address.IsValid() {
 		r.transports.drop(oldSnap.upstream)
+	}
+	if oldSnap.record.Kind == kindServer && !samePort {
+		if r.cfg.Workers != nil {
+			_ = r.cfg.Workers.StopServer(ctx, serverRouteKey(newRow.Label, oldSnap.ws))
+		}
+		r.releasePort(oldSnap.ws.Port)
 	}
 	if oldSnap.ws.Root != "" && oldSnap.ws.Root != newWS.Root {
 		_ = r.removeWorkload(oldSnap.ws.Root)
@@ -1269,8 +1407,30 @@ func (r *Runtime) withdrawAndCleanupLocked(
 	if err != nil {
 		return Result{}, err
 	}
-	err = r.writeTx(ctx, "withdraw app", func(tx *sql.Tx) error {
-		if err := storage.UpdateAppRowTx(ctx, tx, row, snap.record.Generation); err != nil {
+	if err := r.commitWithdrawalTx(ctx, row, snap.record.Generation, receipt); err != nil {
+		return Result{}, err
+	}
+	entry.snapshot.Store(&appSnapshot{record: rec, ws: ws})
+	entry.cancelAll()
+	if snap.upstream.Address.IsValid() {
+		r.transports.drop(snap.upstream)
+	}
+	if err := r.finishCleanupLocked(ctx, row, ws, snap.record.Kind == kindServer); err != nil {
+		if errors.Is(err, storage.ErrAppAmbiguousCommit) {
+			return Result{}, err
+		}
+		// Withdrawal and hostname retirement are already durably committed;
+		// sweep retries cleanup until worker stop and workspace deletion finish.
+		return res, nil //nolint:nilerr // durable withdrawal succeeded; deferred sweep finishes cleanup
+	}
+	rec.Cleanup = ""
+	res.App = &rec
+	return res, nil
+}
+
+func (r *Runtime) commitWithdrawalTx(ctx context.Context, row storage.AppRow, expectedGen uint64, receipt *storage.AppOwnerReceipt) error {
+	return r.writeTx(ctx, "withdraw app", func(tx *sql.Tx) error {
+		if err := storage.UpdateAppRowTx(ctx, tx, row, expectedGen); err != nil {
 			return fmt.Errorf("mark withdrawn row: %w", err)
 		}
 		if _, err := storage.RetireAppHostnamesTx(ctx, tx, row.Label, row.OwnerID); err != nil {
@@ -1281,27 +1441,11 @@ func (r *Runtime) withdrawAndCleanupLocked(
 		}
 		return nil
 	})
-	if err != nil {
-		return Result{}, err
-	}
-	entry.snapshot.Store(&appSnapshot{record: rec, ws: ws})
-	entry.cancelAll()
-	if snap.upstream.Address.IsValid() {
-		r.transports.drop(snap.upstream)
-	}
-	if err := r.finishCleanupLocked(ctx, row, ws, snap.record.Kind == kindServer); err != nil {
-		// Withdrawal and hostname retirement are already durably committed;
-		// sweep retries cleanup until worker stop and workspace deletion finish.
-		return res, nil //nolint:nilerr // durable withdrawal succeeded; deferred sweep finishes cleanup
-	}
-	rec.Cleanup = ""
-	res.App = &rec
-	return res, nil
 }
 
 func (r *Runtime) finishCleanupLocked(ctx context.Context, row storage.AppRow, ws workspaceState, wasServer bool) error {
 	if wasServer && r.cfg.Workers != nil {
-		if err := r.cfg.Workers.StopServer(ctx, row.Label); err != nil {
+		if err := r.cfg.Workers.StopServer(ctx, serverRouteKey(row.Label, ws)); err != nil {
 			return fmt.Errorf("app: stop managed worker %s: %w", row.Label, err)
 		}
 	}
@@ -1388,33 +1532,54 @@ func (r *Runtime) browserAuthCommitter(token, bodyDigest string, seq uint64, res
 
 func (r *Runtime) sweep(ctx context.Context) error {
 	now := r.cfg.Now()
+	if err := r.sweepDueApps(ctx, now); err != nil {
+		return err
+	}
+	if err := r.retryPendingCleanups(ctx); err != nil {
+		return err
+	}
+	if err := r.pruneExpiredUploads(ctx, now); err != nil {
+		return err
+	}
+	r.sweepStaging()
+	return nil
+}
+
+func (r *Runtime) sweepDueApps(ctx context.Context, now time.Time) error {
 	due, err := r.cfg.Store.ListDueAppLabels(ctx, now)
 	if err != nil {
 		return fmt.Errorf("app: list due apps: %w", err)
 	}
 	for _, label := range due {
-		entry := r.entryFor(label)
-		if entry == nil {
-			continue
+		if err := r.expireAppIfDue(ctx, label, now); err != nil {
+			return err
 		}
-		entry.mu.Lock()
-		snap := entry.snapshot.Load()
-		if snap != nil && snap.record.Status == statusActive && !now.Before(snap.record.ExpiresAt) {
-			_, _ = r.withdrawAndCleanupLocked(ctx, entry, statusExpired, snap.record.Generation, "", "", 0)
-		}
-		entry.mu.Unlock()
 	}
-
-	r.retryPendingCleanups(ctx)
-	r.pruneExpiredUploads(ctx, now)
-	r.sweepStaging()
 	return nil
 }
 
-func (r *Runtime) retryPendingCleanups(ctx context.Context) {
+func (r *Runtime) expireAppIfDue(ctx context.Context, label string, now time.Time) error {
+	entry := r.entryFor(label)
+	if entry == nil {
+		return nil
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	snap := entry.snapshot.Load()
+	if snap == nil || snap.record.Status != statusActive || now.Before(snap.record.ExpiresAt) {
+		return nil
+	}
+	_, err := r.withdrawAndCleanupLocked(ctx, entry, statusExpired, snap.record.Generation, "", "", 0)
+	if errors.Is(err, storage.ErrAppAmbiguousCommit) {
+		return err
+	}
+	return nil
+}
+
+func (r *Runtime) retryPendingCleanups(ctx context.Context) error {
 	m := r.entryMap.Load()
 	if m == nil {
-		return
+		return nil
 	}
 	labels := make([]string, 0)
 	for label, entry := range *m {
@@ -1425,39 +1590,55 @@ func (r *Runtime) retryPendingCleanups(ctx context.Context) {
 	}
 	sort.Strings(labels)
 	for _, label := range labels {
-		entry := r.entryFor(label)
-		if entry == nil {
-			continue
+		if err := r.retryOnePendingCleanup(ctx, label); err != nil {
+			return err
 		}
-		entry.mu.Lock()
-		snap := entry.snapshot.Load()
-		if snap != nil && snap.record.Status != statusActive {
-			row := storage.AppRow{
-				Label:   snap.record.ID,
-				OwnerID: snap.record.Owner,
-				Kind:    snap.record.Kind,
-				Status:  snap.record.Status,
-			}
-			_ = r.finishCleanupLocked(ctx, row, snap.ws, snap.record.Kind == kindServer)
-		}
-		entry.mu.Unlock()
 	}
+	return nil
 }
 
-func (r *Runtime) pruneExpiredUploads(ctx context.Context, now time.Time) {
+func (r *Runtime) retryOnePendingCleanup(ctx context.Context, label string) error {
+	entry := r.entryFor(label)
+	if entry == nil {
+		return nil
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	snap := entry.snapshot.Load()
+	if snap == nil || snap.record.Status == statusActive {
+		return nil
+	}
+	row := storage.AppRow{
+		Label:   snap.record.ID,
+		OwnerID: snap.record.Owner,
+		Kind:    snap.record.Kind,
+		Status:  snap.record.Status,
+	}
+	err := r.finishCleanupLocked(ctx, row, snap.ws, snap.record.Kind == kindServer)
+	if errors.Is(err, storage.ErrAppAmbiguousCommit) {
+		return err
+	}
+	return nil
+}
+
+func (r *Runtime) pruneExpiredUploads(ctx context.Context, now time.Time) error {
 	uploads, err := r.cfg.Store.ListAppUploads(ctx)
 	if err != nil {
-		return
+		return nil //nolint:nilerr // best-effort upload pruning retries on next sweep
 	}
 	for _, u := range uploads {
 		if now.Before(u.ExpiresAt) {
 			continue
 		}
 		_ = os.Remove(r.uploadPath(u.UploadID))
-		_ = r.cfg.Store.WithAppWriteTx(ctx, r.writeOpts(), func(tx *sql.Tx) error {
+		err := r.cfg.Store.WithAppWriteTx(ctx, r.writeOpts(), func(tx *sql.Tx) error {
 			return storage.DeleteAppUploadTx(ctx, tx, u.UploadID)
 		})
+		if errors.Is(err, storage.ErrAppAmbiguousCommit) {
+			return fmt.Errorf("app: prune expired upload %s: %w", u.UploadID, err)
+		}
 	}
+	return nil
 }
 
 func (r *Runtime) guardService(_ context.Context, ports []int, root string) (func(), error) {

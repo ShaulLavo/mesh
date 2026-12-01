@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/shaul/mesh/internal/sockdiag"
 )
 
 const (
@@ -88,21 +90,50 @@ type AppHostRouter interface {
 // User route names in mesh serve continue to reject ':'.
 const AppRoutePrefix = "app:"
 
-// AppRouteName builds the internal service_runtime route name for an app label.
+// AppRouteName builds the internal service_runtime route name for an app label
+// (or "<label>:<slot>" for a revision-scoped attempt).
 func AppRouteName(label string) string { return AppRoutePrefix + label }
 
-// ParseAppRouteName extracts a canonical 4-char app label from an internal route name.
+// ParseAppRouteName extracts a canonical 4-char app label from an internal route
+// name ("app:<label>" or "app:<label>:<slot>").
 func ParseAppRouteName(name string) (string, bool) {
-	label, ok := strings.CutPrefix(name, AppRoutePrefix)
-	if !ok || len(label) != 4 {
+	rest, ok := strings.CutPrefix(name, AppRoutePrefix)
+	if !ok {
 		return "", false
 	}
-	for _, ch := range label {
-		if !strings.ContainsRune("0123456789abcdefghjkmnpqrstvwxyz", ch) {
-			return "", false
-		}
+	label, slot, hasSlot := strings.Cut(rest, ":")
+	if len(label) != 4 || !validCrockfordLabel(label) {
+		return "", false
+	}
+	if !hasSlot {
+		return label, true
+	}
+	if !validAppRouteSlot(slot) {
+		return "", false
 	}
 	return label, true
+}
+
+func validCrockfordLabel(label string) bool {
+	for _, ch := range label {
+		if !strings.ContainsRune("0123456789abcdefghjkmnpqrstvwxyz", ch) {
+			return false
+		}
+	}
+	return true
+}
+
+func validAppRouteSlot(slot string) bool {
+	if slot == "" || len(slot) > 32 {
+		return false
+	}
+	for _, ch := range slot {
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // Registry routes requests to a complete service snapshot. Replace publishes a
@@ -112,6 +143,7 @@ type Registry struct {
 	snapshot       atomic.Pointer[registrySnapshot]
 	gate           atomic.Pointer[demandGate]
 	appRouter      atomic.Pointer[AppHostRouter]
+	proxyPool      *attributedTransportPool
 }
 
 type registrySnapshot struct {
@@ -175,11 +207,27 @@ func NewRegistryWithReservedPrefix(services []Service, reservedPrefix string) (*
 	if err := validatePrefix(reservedPrefix); err != nil {
 		return nil, fmt.Errorf("serve: invalid reserved prefix: %w", err)
 	}
-	registry := &Registry{reservedPrefix: reservedPrefix}
+	registry := &Registry{reservedPrefix: reservedPrefix, proxyPool: newAttributedTransportPool()}
 	if err := registry.Replace(services); err != nil {
 		return nil, err
 	}
 	return registry, nil
+}
+
+func (r *Registry) resolveVerifiedUpstream(ctx context.Context, name string, port uint16) (sockdiag.AttributedListener, bool, error) {
+	gate := r.gate.Load()
+	if gate == nil {
+		return sockdiag.AttributedListener{}, false, nil
+	}
+	resolver, ok := gate.DemandGate.(VerifiedUpstreamResolver)
+	if !ok {
+		return sockdiag.AttributedListener{}, false, nil
+	}
+	listener, err := resolver.VerifyUpstream(ctx, name, port)
+	if err != nil {
+		return sockdiag.AttributedListener{}, true, fmt.Errorf("serve: verify upstream %s:%d: %w", name, port, err)
+	}
+	return listener, true, nil
 }
 
 // Replace validates and atomically publishes a complete service list.
@@ -356,7 +404,7 @@ func (r *Registry) buildSnapshot(services []Service) (*registrySnapshot, error) 
 		if normalized.PrivateHost != "" {
 			handlerPrefix = "/"
 		}
-		handler, err := handlerForNormalizedService(routed, handlerPrefix)
+		handler, err := r.buildServiceHandler(normalized, routed, handlerPrefix)
 		if err != nil {
 			return nil, err
 		}
@@ -380,6 +428,17 @@ func (r *Registry) buildSnapshot(services []Service) (*registrySnapshot, error) 
 		return snapshot.routes[i].prefix < snapshot.routes[j].prefix
 	})
 	return snapshot, nil
+}
+
+func (r *Registry) buildServiceHandler(normalized, routed Service, handlerPrefix string) (http.Handler, error) {
+	if normalized.Kind == Proxy && normalized.Demand != nil {
+		port, err := strconv.ParseUint(routed.Target, 10, 16)
+		if err != nil || port == 0 {
+			return nil, fmt.Errorf("serve: service %q proxy target %q is not a valid port", normalized.Name, routed.Target)
+		}
+		return verifiedProxyHandler(normalized.Name, uint16(port), handlerPrefix, normalized.Isolate, r.resolveVerifiedUpstream, r.proxyPool), nil
+	}
+	return handlerForNormalizedService(routed, handlerPrefix)
 }
 
 func normalizeService(service Service, allowInternal bool) (Service, error) {

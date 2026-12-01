@@ -25,6 +25,7 @@ import (
 	appspkg "github.com/shaul/mesh/internal/apps"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/sshd"
+	"github.com/shaul/mesh/internal/storage"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -151,6 +152,9 @@ func TestAppCLIManagementAndUpdateMapping(t *testing.T) {
 		t.Run(test.action, func(t *testing.T) {
 			called := false
 			_, _, err := executeCommand(t, Dependencies{AppRequest: func(_ context.Context, host string, r appspkg.Request) (appspkg.Result, error) {
+				if r.Action == "inspect" && test.action != "inspect" {
+					return appspkg.Result{App: &appspkg.Record{ID: test.id, Generation: 3}}, nil
+				}
 				if r.Action == "upload.begin" {
 					return appspkg.Result{UploadID: strings.Repeat("a", 43)}, nil
 				}
@@ -159,6 +163,9 @@ func TestAppCLIManagementAndUpdateMapping(t *testing.T) {
 				}
 				if host != "pc" || r.Action != test.action || r.ID != test.id || r.Code != test.code || r.BrowserID != test.browser {
 					t.Fatalf("wrong management request: %#v", r)
+				}
+				if isRevisionSensitiveAppAction(test.action) && r.ExpectedGeneration != 3 {
+					t.Fatalf("%s expectedGeneration = %d, want 3", test.action, r.ExpectedGeneration)
 				}
 				called = true
 				return appspkg.Result{}, nil
@@ -454,4 +461,153 @@ func sshFixtureExit(output io.Writer, status int, message string) (int, error) {
 		return status, fmt.Errorf("write fixture SSH rejection: %w", err)
 	}
 	return status, nil
+}
+
+func TestAppCreateReplaysExactTokenAndUploadAfterLostReply(t *testing.T) {
+	store, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := appspkg.NewHolder(t.Context(), appspkg.HolderConfig{
+		Store:    store,
+		Key:      key,
+		DataRoot: filepath.Join(t.TempDir(), "apps-data"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(holder.Close)
+
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "index.html"), []byte("<h1>replay-me</h1>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var createAttempts atomic.Int32
+	var reconnects atomic.Int32
+	var firstToken, firstUploadID, secondToken, secondUploadID string
+	transport := appTransport{
+		request: func(ctx context.Context, r appspkg.Request) (appspkg.Result, error) {
+			res, err := holder.Handle(ctx, r)
+			if err != nil {
+				return appspkg.Result{}, fmt.Errorf("holder handle: %w", err)
+			}
+			if r.Action == "create" {
+				attempt := createAttempts.Add(1)
+				if attempt == 1 {
+					firstToken = r.RequestToken
+					firstUploadID = r.UploadID
+					// Commit succeeded in daemon, but reply was lost on broken connection!
+					return appspkg.Result{}, appTransportError{err: io.ErrUnexpectedEOF}
+				}
+				secondToken = r.RequestToken
+				secondUploadID = r.UploadID
+			}
+			return res, nil
+		},
+		reconnect: func(context.Context) error {
+			reconnects.Add(1)
+			return nil
+		},
+		close: func() error { return nil },
+	}
+
+	result, err := uploadApp(t.Context(), transport, srcDir, appspkg.Request{Action: "create", Kind: "static"})
+	if err != nil {
+		t.Fatalf("uploadApp after lost reply failed: %v", err)
+	}
+	if result.App == nil || !result.App.Ready {
+		t.Fatalf("created app = %+v", result.App)
+	}
+	if createAttempts.Load() != 2 || reconnects.Load() != 1 {
+		t.Fatalf("attempts=%d reconnects=%d, want 2 and 1", createAttempts.Load(), reconnects.Load())
+	}
+	if firstToken == "" || firstToken != secondToken || firstUploadID == "" || firstUploadID != secondUploadID {
+		t.Fatalf("replay payload drifted: token (%q vs %q), uploadID (%q vs %q)", firstToken, secondToken, firstUploadID, secondUploadID)
+	}
+	listRes, err := holder.Handle(t.Context(), appspkg.Request{Action: "list"})
+	if err != nil || len(listRes.Apps) != 1 || listRes.Apps[0].ID != result.App.ID {
+		t.Fatalf("apps after create replay = %+v (err=%v), want single app %s", listRes.Apps, err, result.App.ID)
+	}
+}
+
+func TestAppRevisionSensitiveMutationsPopulateAndEnforceExpectedGeneration(t *testing.T) {
+	store, err := storage.Open(t.Context(), filepath.Join(t.TempDir(), "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := appspkg.NewHolder(t.Context(), appspkg.HolderConfig{
+		Store:    store,
+		Key:      key,
+		DataRoot: filepath.Join(t.TempDir(), "apps-data"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(holder.Close)
+
+	srcDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(srcDir, "index.html"), []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var seenGens []uint64
+	deps := Dependencies{AppRequest: func(ctx context.Context, _ string, r appspkg.Request) (appspkg.Result, error) {
+		if isRevisionSensitiveAppAction(r.Action) {
+			seenGens = append(seenGens, r.ExpectedGeneration)
+		}
+		return holder.Handle(ctx, r)
+	}}
+
+	out, _, err := executeCommand(t, deps, "app", "create", "pc", srcDir, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created struct {
+		App appspkg.Record
+	}
+	if err := json.Unmarshal([]byte(out), &created); err != nil {
+		t.Fatal(err)
+	}
+	appID := created.App.ID
+
+	// 1. Renew populates ExpectedGeneration=1 automatically -> moves app to generation 2.
+	if _, _, err := executeCommand(t, deps, "app", "renew", "pc", appID); err != nil {
+		t.Fatalf("renew failed: %v", err)
+	}
+	// 2. Update populates ExpectedGeneration=2 automatically -> moves app to generation 3.
+	if err := os.WriteFile(filepath.Join(srcDir, "index.html"), []byte("v2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := executeCommand(t, deps, "app", "update", "pc", appID, srcDir); err != nil {
+		t.Fatalf("update failed: %v", err)
+	}
+	// 3. Stale explicit --expected-generation 1 is enforced and rejected by the daemon!
+	if _, _, err := executeCommand(t, deps, "app", "renew", "pc", appID, "--expected-generation", "1"); !errors.Is(err, appspkg.ErrRequestConflict) {
+		t.Fatalf("stale expected-generation renew = %v, want ErrRequestConflict", err)
+	}
+	// 4. Delete populates ExpectedGeneration=3 automatically -> deletes app cleanly.
+	if _, _, err := executeCommand(t, deps, "app", "delete", "pc", appID); err != nil {
+		t.Fatalf("delete failed: %v", err)
+	}
+
+	wantGens := []uint64{1, 2, 1, 3}
+	if len(seenGens) != len(wantGens) {
+		t.Fatalf("seen ExpectedGenerations = %v, want %v", seenGens, wantGens)
+	}
+	for i := range wantGens {
+		if seenGens[i] != wantGens[i] {
+			t.Fatalf("seen ExpectedGenerations[%d] = %d, want %d (all=%v)", i, seenGens[i], wantGens[i], seenGens)
+		}
+	}
 }

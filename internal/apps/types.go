@@ -151,6 +151,7 @@ type ManagedWorkers interface {
 	StartServer(ctx context.Context, label string, spec ServerSpec) (ServerRunning, error)
 	StopServer(ctx context.Context, label string) error
 	VerifyServer(ctx context.Context, label string, port int) (sockdiag.AttributedListener, error)
+	ReconcileServers(ctx context.Context, active map[string]ServerSpec) error
 	RunSetup(ctx context.Context, label, command, cwd string, env []string) (string, error)
 }
 

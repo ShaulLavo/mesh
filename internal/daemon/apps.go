@@ -3,6 +3,9 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +39,8 @@ type appControlTarget interface {
 }
 
 type appController struct {
-	holder appControlTarget
+	holder       appControlTarget
+	checkServing func() error
 }
 
 func (c *appController) HandleControl(ctx context.Context, q protocol.Control) (protocol.Control, bool, error) {
@@ -54,6 +58,11 @@ func (c *appController) HandleControl(ctx context.Context, q protocol.Control) (
 	if err := decodeAppControl(q.App, &request); err != nil {
 		return response, true, err
 	}
+	if appActionRequiresServingPath(request.Action) && c.checkServing != nil {
+		if err := c.checkServing(); err != nil {
+			return response, true, err
+		}
+	}
 	result, err := c.holder.Handle(ctx, request)
 	if err != nil {
 		return response, true, fmt.Errorf("daemon: handle app control: %w", err)
@@ -63,6 +72,15 @@ func (c *appController) HandleControl(ctx context.Context, q protocol.Control) (
 		return response, true, fmt.Errorf("daemon: encode app response: %w", err)
 	}
 	return response, true, nil
+}
+
+func appActionRequiresServingPath(action string) bool {
+	switch action {
+	case "upload.begin", "upload.chunk", "create", "update":
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeAppControl(data []byte, value any) error {
@@ -100,6 +118,7 @@ func (w managedAppWorkers) StartServer(ctx context.Context, label string, spec a
 	}
 	sessionID, upstream, err := w.demand.UpsertAppRoute(ctx, svc, uint16(spec.Port)) //nolint:gosec // range-checked 1..65535 above
 	if err != nil {
+		_ = w.demand.RemoveAppRoute(context.WithoutCancel(ctx), svc.Name)
 		return apps.ServerRunning{}, err
 	}
 	return apps.ServerRunning{SessionID: sessionID, Upstream: upstream}, nil
@@ -116,17 +135,56 @@ func (w managedAppWorkers) VerifyServer(ctx context.Context, label string, port 
 	return w.demand.VerifyAppRoute(ctx, meshserve.AppRouteName(label), uint16(port))
 }
 
+func (w managedAppWorkers) ReconcileServers(_ context.Context, active map[string]apps.ServerSpec) error {
+	services := make([]meshserve.Service, 0, len(active))
+	for key, spec := range active {
+		svc, err := buildAppServerService(key, spec)
+		if err != nil {
+			return err
+		}
+		services = append(services, svc)
+	}
+	w.demand.RestoreAppRoutes(services)
+	return nil
+}
+
+const appSetupLabelPrefix = "app-setup "
+
+func newSetupOwnerMarker(setupLabel string) (string, error) {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("app: mint setup worker owner token: %w", err)
+	}
+	return setupLabel + "\n" + hex.EncodeToString(raw[:]), nil
+}
+
+func removeWorkerOwnerMarker(sessionsDir, id string) {
+	root, err := os.OpenRoot(sessionsDir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	_ = root.Remove(paths.Owner(id))
+}
+
 func (w managedAppWorkers) RunSetup(ctx context.Context, label, command, cwd string, env []string) (string, error) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	setupLabel := "app-setup " + label
-	id, err := w.lifecycle.startLabelled(ctx, setupLabel, labelledCommand(shell, command), cwd, env)
+	setupLabel := appSetupLabelPrefix + label
+	ownerMarker, err := newSetupOwnerMarker(setupLabel)
+	if err != nil {
+		return "", err
+	}
+	id, err := w.lifecycle.startOwnedLabelled(ctx, setupLabel, labelledCommand(shell, command), cwd, env, ownerMarker)
 	if err != nil {
 		return "", fmt.Errorf("app: start setup worker: %w", err)
 	}
-	defer w.lifecycle.forgetLabelled(context.WithoutCancel(ctx), setupLabel, "")
+	defer func() {
+		w.lifecycle.forgetLabelled(context.WithoutCancel(ctx), setupLabel, "")
+		removeWorkerOwnerMarker(w.lifecycle.sessionsDir, id)
+	}()
 	waitCtx, cancel := context.WithTimeout(ctx, appSetupTimeout)
 	defer cancel()
 	code, waitErr := waitForSessionExit(waitCtx, w.lifecycle, id)
@@ -183,52 +241,30 @@ func buildAppServerService(label string, spec apps.ServerSpec) (meshserve.Servic
 }
 
 func runLegacyAppCutover(ctx context.Context, store *storage.Store, lc *lifecycle, ownerID string, now time.Time) error {
-	legacyWorkers, err := store.InspectLegacyAppWorkers(ctx)
+	importOpts := storage.LegacyAppImportOptions{
+		LocalOwner: ownerID,
+		Domains:    domainpolicy.Domains(),
+		Now:        now,
+	}
+	legacyWorkers, alreadyImported, err := store.ValidateLegacyAppImport(ctx, importOpts)
 	if err != nil {
-		return fmt.Errorf("daemon: inspect legacy app workers: %w", err)
+		return fmt.Errorf("daemon: validate legacy app cutover: %w", err)
+	}
+	if alreadyImported {
+		return nil
 	}
 	for _, w := range legacyWorkers {
 		if w.Ended || w.ID == "" {
 			continue
 		}
-		if err := stopVerifiedLegacyAppWorker(ctx, lc, w.ID); err != nil {
+		if err := stopVerifiedLegacyAppWorker(ctx, lc, w); err != nil {
 			return fmt.Errorf("daemon: stop legacy app worker %s: %w", w.ID, err)
 		}
 	}
-	if _, err := store.ImportLegacyAppState(ctx, storage.LegacyAppImportOptions{
-		LocalOwner: ownerID,
-		Domains:    domainpolicy.Domains(),
-		Now:        now,
-	}); err != nil {
+	if _, err := store.ImportLegacyAppState(ctx, importOpts); err != nil {
 		return fmt.Errorf("daemon: import legacy app state: %w", err)
 	}
-	stopInterruptedAppSetupWorkers(ctx, lc)
 	return nil
-}
-
-func stopInterruptedAppSetupWorkers(ctx context.Context, lc *lifecycle) {
-	if lc == nil || lc.sessionsDir == "" {
-		return
-	}
-	entries, err := os.ReadDir(lc.sessionsDir)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		meta, err := worker.ReadMeta(filepath.Join(lc.sessionsDir, entry.Name()))
-		if err != nil || !strings.HasPrefix(meta.Label, "app-setup ") {
-			continue
-		}
-		if _, ended := lc.sessionExit(meta.ID); ended {
-			continue
-		}
-		stopCtx, cancel := context.WithTimeout(ctx, demandStopTimeout)
-		_ = lc.stopSession(stopCtx, meta.ID)
-		cancel()
-	}
 }
 
 func appServiceGuard(holder *apps.Holder) func(context.Context, meshserve.Service) (func(), error) {
@@ -272,7 +308,10 @@ func servicePorts(service meshserve.Service) []int {
 	return ports
 }
 
-func stopVerifiedLegacyAppWorker(ctx context.Context, lc *lifecycle, sessionID string) error {
+func stopVerifiedLegacyAppWorker(ctx context.Context, lc *lifecycle, claim storage.LegacyAppWorker) error {
+	if claim.ID == "" || claim.Label == "" || claim.Token == "" {
+		return nil
+	}
 	root, err := os.OpenRoot(lc.sessionsDir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -281,24 +320,117 @@ func stopVerifiedLegacyAppWorker(ctx context.Context, lc *lifecycle, sessionID s
 		return fmt.Errorf("open sessions dir: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	raw, err := root.ReadFile(paths.Owner(sessionID))
+	raw, err := root.ReadFile(paths.Owner(claim.ID))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read legacy owner marker: %w", err)
 	}
-	if _, _, err := apps.ParseWorkerOwner(string(raw)); err != nil {
+	markerLabel, markerToken, err := apps.ParseWorkerOwner(string(raw))
+	if err != nil {
 		// Never stop a session that does not carry a verified legacy app owner marker.
+		return nil
+	}
+	if markerLabel != claim.Label || subtle.ConstantTimeCompare([]byte(markerToken), []byte(claim.Token)) != 1 {
+		// Marker label or durable token does not match the exact claim; leave worker and marker untouched.
+		return nil
+	}
+	if meta, metaErr := worker.ReadMeta(filepath.Join(lc.sessionsDir, claim.ID)); metaErr == nil {
+		if meta.Label != "" && meta.Label != claim.Label {
+			return nil
+		}
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, demandStopTimeout)
+	defer cancel()
+	if err := lc.stopSession(stopCtx, claim.ID); err != nil {
+		return err
+	}
+	_ = root.Remove(paths.Owner(claim.ID))
+	return nil
+}
+
+// stopVerifiedInterruptedSetupWorkers stops running setup workers left behind
+// by a crashed daemon only when their durable owner marker, session label, and
+// staging working directory all positively prove ownership by this app runtime.
+func stopVerifiedInterruptedSetupWorkers(ctx context.Context, lc *lifecycle, dataRoot string) error {
+	if lc == nil || lc.sessionsDir == "" || dataRoot == "" {
+		return nil
+	}
+	root, err := os.OpenRoot(lc.sessionsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("daemon: open sessions dir for setup recovery: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	entries, err := os.ReadDir(lc.sessionsDir)
+	if err != nil {
+		return fmt.Errorf("daemon: list sessions for setup recovery: %w", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if err := stopVerifiedSetupWorker(ctx, lc, root, dataRoot, entry.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stopVerifiedSetupWorker(ctx context.Context, lc *lifecycle, root *os.Root, dataRoot, id string) error {
+	raw, err := root.ReadFile(paths.Owner(id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("daemon: read setup worker owner marker %s: %w", id, err)
+	}
+	markerLabel, _, err := apps.ParseWorkerOwner(string(raw))
+	if err != nil || !strings.HasPrefix(markerLabel, appSetupLabelPrefix) {
+		return nil
+	}
+	meta, err := worker.ReadMeta(filepath.Join(lc.sessionsDir, id))
+	if err != nil || meta.ID != id || meta.Label != markerLabel {
+		return nil
+	}
+	if !isAppStagingCwd(dataRoot, meta.Cwd) {
 		return nil
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, demandStopTimeout)
 	defer cancel()
-	if err := lc.stopSession(stopCtx, sessionID); err != nil {
-		return err
+	if err := lc.stopSession(stopCtx, id); err != nil {
+		return fmt.Errorf("daemon: stop interrupted setup worker %s: %w", id, err)
 	}
-	_ = root.Remove(paths.Owner(sessionID))
+	_ = root.Remove(paths.Owner(id))
+	lc.forgetLabelled(ctx, markerLabel, "")
 	return nil
+}
+
+func isAppStagingCwd(dataRoot, cwd string) bool {
+	if cwd == "" || dataRoot == "" {
+		return false
+	}
+	uploadsDir := canonicalPath(filepath.Join(dataRoot, "uploads"))
+	target := canonicalPath(cwd)
+	rel, err := filepath.Rel(uploadsDir, target)
+	if err != nil || rel == "." || strings.Contains(rel, string(os.PathSeparator)) {
+		return false
+	}
+	return strings.HasPrefix(rel, "staging-")
+}
+
+func canonicalPath(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return filepath.Clean(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+		return filepath.Clean(resolved)
+	}
+	return filepath.Clean(abs)
 }
 
 func restoreActiveAppServerRoutes(ctx context.Context, store *storage.Store, demand *demandManager) error {
@@ -312,15 +444,20 @@ func restoreActiveAppServerRoutes(ctx context.Context, store *storage.Store, dem
 			continue
 		}
 		var ws struct {
-			Root    string   `json:"root"`
-			Command string   `json:"command"`
-			Port    int      `json:"port"`
-			Env     []string `json:"env"`
+			Root      string   `json:"root"`
+			RouteSlot string   `json:"routeSlot"`
+			Command   string   `json:"command"`
+			Port      int      `json:"port"`
+			Env       []string `json:"env"`
 		}
 		if err := json.Unmarshal(row.WorkspaceJSON, &ws); err != nil || ws.Command == "" || ws.Port < 1024 || ws.Root == "" {
 			continue
 		}
-		svc, err := buildAppServerService(row.Label, apps.ServerSpec{
+		routeKey := row.Label
+		if ws.RouteSlot != "" {
+			routeKey = row.Label + ":" + ws.RouteSlot
+		}
+		svc, err := buildAppServerService(routeKey, apps.ServerSpec{
 			Command: ws.Command,
 			Cwd:     ws.Root,
 			Port:    ws.Port,

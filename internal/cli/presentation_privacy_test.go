@@ -140,8 +140,14 @@ func TestPrivateRecoveryOutputDoesNotReadArchive(t *testing.T) {
 func TestPrivateAppJSONMutationUsesOriginalControlData(t *testing.T) {
 	called := false
 	output, _, err := executeCommand(t, Dependencies{AppRequest: func(_ context.Context, host string, request appspkg.Request) (appspkg.Result, error) {
+		if request.Action == "inspect" {
+			if host != "private-machine" || request.ID != "7k3d" {
+				t.Fatalf("masked inspect data: %s %+v", host, request)
+			}
+			return appspkg.Result{App: &appspkg.Record{ID: "7k3d", Generation: 4}}, nil
+		}
 		called = true
-		if host != "private-machine" || request.ID != "7k3d" || request.Action != "renew" {
+		if host != "private-machine" || request.ID != "7k3d" || request.Action != "renew" || request.ExpectedGeneration != 4 {
 			t.Fatalf("masked control data: %s %+v", host, request)
 		}
 		return appspkg.Result{App: &appspkg.Record{ID: "7k3d", Owner: "private-owner", Status: "active"}}, nil

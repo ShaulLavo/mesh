@@ -83,6 +83,16 @@ func (r *privateTLSRuntime) MarkIngressReady() {
 	}
 }
 
+func (r *privateTLSRuntime) WaitLiveCertificatesReady(ctx context.Context) error {
+	if r == nil || r.manager == nil {
+		return fmt.Errorf("daemon: live private TLS certificates are not configured")
+	}
+	if err := r.manager.WaitLiveCertificatesReady(ctx); err != nil {
+		return fmt.Errorf("daemon: wait for live private TLS certificates: %w", err)
+	}
+	return nil
+}
+
 func (r *privateTLSRuntime) ViewHostReady(host string) bool {
 	if r == nil || r.manager == nil {
 		return false

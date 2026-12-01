@@ -80,7 +80,7 @@ func (m *demandManager) probeReadyOnce(
 	if fatal != nil {
 		return false, fatal
 	}
-	if !ok || !m.allAccept(ctx, ports) {
+	if !ok || !m.allAcceptVerified(ctx, ports, verified) {
 		return false, nil
 	}
 	m.recordVerifiedListeners(service.Name, id, verified)
@@ -140,6 +140,21 @@ func parseNumericPorts(ports []string) []uint16 {
 func (m *demandManager) allAccept(ctx context.Context, ports []string) bool {
 	for _, port := range ports {
 		if m.dial(ctx, net.JoinHostPort("127.0.0.1", port)) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *demandManager) allAcceptVerified(ctx context.Context, ports []string, verified map[uint16]sockdiag.AttributedListener) bool {
+	for _, port := range ports {
+		addr := net.JoinHostPort("127.0.0.1", port)
+		if num, err := strconv.Atoi(port); err == nil && num >= 1 && num <= 65535 {
+			if listener, ok := verified[uint16(num)]; ok && listener.Address.IsValid() {
+				addr = net.JoinHostPort(listener.Address.Addr().Unmap().String(), port)
+			}
+		}
+		if m.dial(ctx, addr) != nil {
 			return false
 		}
 	}

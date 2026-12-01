@@ -18,6 +18,7 @@ import (
 	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/serve"
 	"github.com/shaul/mesh/internal/sockdiag"
+	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/webauth"
 )
 
@@ -342,40 +343,53 @@ func (r *Runtime) buildProxyRewrite(req *http.Request, target *url.URL, host str
 
 func (r *Runtime) buildProxyModifyResponse(ctx context.Context, entry *appEntry, rec Record, started time.Time) func(*http.Response) error {
 	return func(response *http.Response) error {
-		stripCookies(response.Header)
-		response.Header.Set("Cross-Origin-Resource-Policy", "same-origin")
-		response.Header.Add("Content-Security-Policy", "frame-ancestors 'self'")
-		if !strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Frame-Options")), "DENY") {
-			response.Header.Set("X-Frame-Options", "SAMEORIGIN")
-		}
-		if response.StatusCode == http.StatusSwitchingProtocols {
-			if rw, ok := response.Body.(io.ReadWriteCloser); ok {
-				stream := r.watchStream(entry, rec, rw)
-				response.Body = stream
-				context.AfterFunc(ctx, func() { _ = stream.Close() })
-			}
-			return nil
-		}
-		response.Body = &activityBody{
-			ReadCloser: response.Body,
-			now:        r.cfg.Now,
-			last:       started,
-			touch: func() {
-				if ctx.Err() == nil {
-					r.recordActivity(ctx, entry, rec, r.cfg.Now())
-				}
-			},
-		}
+		return r.modifyProxyResponse(ctx, entry, rec, started, response)
+	}
+}
+
+func (r *Runtime) modifyProxyResponse(ctx context.Context, entry *appEntry, rec Record, started time.Time, response *http.Response) error {
+	stripCookies(response.Header)
+	response.Header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	response.Header.Add("Content-Security-Policy", "frame-ancestors 'self'")
+	if !strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Frame-Options")), "DENY") {
+		response.Header.Set("X-Frame-Options", "SAMEORIGIN")
+	}
+	if response.StatusCode == http.StatusSwitchingProtocols {
+		r.attachUpgradeStream(ctx, entry, rec, response)
 		return nil
+	}
+	response.Body = &activityBody{
+		ReadCloser: response.Body,
+		now:        r.cfg.Now,
+		last:       started,
+		touch:      func() { r.touchActivityIfActive(ctx, entry, rec) },
+	}
+	return nil
+}
+
+func (r *Runtime) attachUpgradeStream(ctx context.Context, entry *appEntry, rec Record, response *http.Response) {
+	rw, ok := response.Body.(io.ReadWriteCloser)
+	if !ok {
+		return
+	}
+	stream := r.watchStream(entry, rec, rw)
+	response.Body = stream
+	context.AfterFunc(ctx, func() { _ = stream.Close() })
+}
+
+func (r *Runtime) touchActivityIfActive(ctx context.Context, entry *appEntry, rec Record) {
+	if ctx.Err() == nil {
+		r.recordActivity(ctx, entry, rec, r.cfg.Now())
 	}
 }
 
 func (r *Runtime) resolveVerifiedUpstream(ctx context.Context, entry *appEntry, snap *appSnapshot) (sockdiag.AttributedListener, error) {
+	routeKey := serverRouteKey(snap.record.ID, snap.ws)
 	if snap.upstream.Address.IsValid() && loopbackUpstream(snap.upstream.Address) {
 		if r.cfg.Workers == nil {
 			return snap.upstream, nil
 		}
-		verified, err := r.cfg.Workers.VerifyServer(ctx, snap.record.ID, snap.ws.Port)
+		verified, err := r.cfg.Workers.VerifyServer(ctx, routeKey, snap.ws.Port)
 		if err != nil {
 			r.transports.drop(snap.upstream)
 			return sockdiag.AttributedListener{}, fmt.Errorf("app: verify server listener: %w", err)
@@ -389,7 +403,7 @@ func (r *Runtime) resolveVerifiedUpstream(ctx context.Context, entry *appEntry, 
 	if r.cfg.Workers == nil {
 		return sockdiag.AttributedListener{}, errors.New("app: managed workers not configured")
 	}
-	verified, err := r.cfg.Workers.VerifyServer(ctx, snap.record.ID, snap.ws.Port)
+	verified, err := r.cfg.Workers.VerifyServer(ctx, routeKey, snap.ws.Port)
 	if err != nil || !loopbackUpstream(verified.Address) {
 		return sockdiag.AttributedListener{}, errors.New("app: server listener not verified")
 	}
@@ -708,6 +722,9 @@ func (r *Runtime) mutate(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if _, err := r.handle(req.Context(), Request{Action: action, ID: id}); err != nil {
+		if errors.Is(err, storage.ErrAppAmbiguousCommit) || errors.Is(err, ErrUnavailable) {
+			w.Header().Set("Retry-After", "1")
+		}
 		http.Error(w, "Change failed", http.StatusServiceUnavailable)
 		return
 	}

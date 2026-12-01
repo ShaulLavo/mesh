@@ -47,13 +47,16 @@ func newFakeManagedWorkers() *fakeManagedWorkers {
 
 func (w *fakeManagedWorkers) StartServer(_ context.Context, label string, spec ServerSpec) (ServerRunning, error) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	w.startCalls = append(w.startCalls, label+":"+spec.Command)
-	if w.failStart != nil {
-		if err := w.failStart(label, spec); err != nil {
+	failStart := w.failStart
+	w.mu.Unlock()
+	if failStart != nil {
+		if err := failStart(label, spec); err != nil {
 			return ServerRunning{}, err
 		}
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if old := w.servers[label]; old != nil {
 		old.Close()
 	}
@@ -104,6 +107,34 @@ func (w *fakeManagedWorkers) VerifyServer(_ context.Context, label string, _ int
 	}
 	addr := netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://"))
 	return sockdiag.AttributedListener{Address: addr, Identity: w.identities[label]}, nil
+}
+
+func (w *fakeManagedWorkers) ReconcileServers(ctx context.Context, active map[string]ServerSpec) error {
+	w.mu.Lock()
+	var stale []string
+	for key := range w.servers {
+		if _, keep := active[key]; !keep {
+			stale = append(stale, key)
+		}
+	}
+	var missing []string
+	for key := range active {
+		if w.servers[key] == nil {
+			missing = append(missing, key)
+		}
+	}
+	w.mu.Unlock()
+	for _, key := range stale {
+		if err := w.StopServer(ctx, key); err != nil {
+			return err
+		}
+	}
+	for _, key := range missing {
+		if _, err := w.StartServer(ctx, key, active[key]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *fakeManagedWorkers) RunSetup(_ context.Context, label, command, cwd string, _ []string) (string, error) {
@@ -779,4 +810,336 @@ func decodeJSON(raw []byte, dst any) error {
 		return fmt.Errorf("decode json: %w", err)
 	}
 	return nil
+}
+
+func TestAmbiguousCreateCommitPreservesWorkspaceAndReplays(t *testing.T) {
+	f := newUnifiedFixture(t)
+	ownerCookie := f.pairBrowser(t)
+
+	uploadID, digest := f.uploadFiles(t, map[string]string{"index.html": "<h1>committed-create</h1>"})
+	token, _ := RandomToken()
+
+	var injected atomic.Bool
+	f.store.SetAppCommitHookForTest(func(_ context.Context, tx *sql.Tx) error {
+		if injected.CompareAndSwap(false, true) {
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("commit create: %w", err)
+			}
+			return errors.New("simulated ambiguous create commit")
+		}
+		return tx.Commit()
+	})
+	defer f.store.SetAppCommitHookForTest(nil)
+
+	genBefore := f.holder.Generation()
+	createReq := Request{
+		Action:       "create",
+		Kind:         kindStatic,
+		UploadID:     uploadID,
+		Digest:       digest,
+		RequestToken: token,
+	}
+	if _, err := f.holder.Handle(context.Background(), createReq); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("ambiguous create returned %v, want ErrUnavailable", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := f.holder.WaitReloaded(waitCtx, genBefore); err != nil {
+		t.Fatalf("wait reload after ambiguous create: %v", err)
+	}
+
+	replayed, err := f.holder.Handle(context.Background(), createReq)
+	if err != nil {
+		t.Fatalf("exact create retry failed: %v", err)
+	}
+	if replayed.App == nil || !replayed.App.Ready {
+		t.Fatalf("replayed create app = %+v, want ready=true", replayed.App)
+	}
+	if replayed.Runtime == nil || replayed.Runtime.Root == "" {
+		t.Fatalf("replayed create runtime = %+v", replayed.Runtime)
+	}
+	raw, err := os.ReadFile(filepath.Join(replayed.Runtime.Root, "index.html"))
+	if err != nil || string(raw) != "<h1>committed-create</h1>" {
+		t.Fatalf("committed index.html = %q, err=%v", string(raw), err)
+	}
+
+	vc := f.viewCookieFor(t, ownerCookie, replayed.App.ID)
+	req := httptest.NewRequest(http.MethodGet, URL(replayed.App.ID)+"/", nil)
+	req.AddCookie(vc)
+	rec := httptest.NewRecorder()
+	f.holder.ServeHost(rec, req, replayed.App.ID+"."+Domain())
+	if rec.Code != http.StatusOK || rec.Body.String() != "<h1>committed-create</h1>" {
+		t.Fatalf("served after reload: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAmbiguousUpdateCommitPreservesWinningRevisionAndPrunesLoser(t *testing.T) {
+	f := newUnifiedFixture(t)
+	ownerCookie := f.pairBrowser(t)
+
+	u1, d1 := f.uploadFiles(t, map[string]string{"index.html": "v1-data"})
+	created, err := f.holder.Handle(context.Background(), Request{
+		Action:   "create",
+		Kind:     kindServer,
+		Command:  "srv-v1",
+		Port:     18101,
+		UploadID: u1,
+		Digest:   d1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appID := created.App.ID
+	oldRoot := created.Runtime.Root
+	oldRev := created.App.Revision
+
+	u2, d2 := f.uploadFiles(t, map[string]string{"index.html": "v2-data"})
+	updateToken, _ := RandomToken()
+
+	var injected atomic.Bool
+	f.store.SetAppCommitHookForTest(func(_ context.Context, tx *sql.Tx) error {
+		if injected.CompareAndSwap(false, true) {
+			if err := tx.Commit(); err != nil {
+				return fmt.Errorf("commit update: %w", err)
+			}
+			return errors.New("simulated ambiguous update commit")
+		}
+		return tx.Commit()
+	})
+	defer f.store.SetAppCommitHookForTest(nil)
+
+	genBefore := f.holder.Generation()
+	updateReq := Request{
+		Action:       "update",
+		ID:           appID,
+		Kind:         kindServer,
+		Command:      "srv-v2",
+		Port:         18102,
+		UploadID:     u2,
+		Digest:       d2,
+		RequestToken: updateToken,
+	}
+	if _, err := f.holder.Handle(context.Background(), updateReq); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("ambiguous update returned %v, want ErrUnavailable", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := f.holder.WaitReloaded(waitCtx, genBefore); err != nil {
+		t.Fatalf("wait reload after ambiguous update: %v", err)
+	}
+
+	inspected, err := f.holder.Handle(context.Background(), Request{Action: "inspect", ID: appID})
+	if err != nil {
+		t.Fatalf("inspect after reload: %v", err)
+	}
+	if inspected.App == nil || !inspected.App.Ready || inspected.App.Revision == oldRev || inspected.Runtime.Port != 18102 {
+		t.Fatalf("inspected after reload = %+v / %+v", inspected.App, inspected.Runtime)
+	}
+	raw, err := os.ReadFile(filepath.Join(inspected.Runtime.Root, "index.html"))
+	if err != nil || string(raw) != "v2-data" {
+		t.Fatalf("winning workspace index.html = %q, err=%v", string(raw), err)
+	}
+	if _, err := os.Stat(oldRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("losing old workspace %s was not pruned: %v", oldRoot, err)
+	}
+
+	// Winning worker must still be running and serving traffic; losing worker must be stopped.
+	f.workers.mu.Lock()
+	_, oldAlive := f.workers.servers[appID+":"+oldRev]
+	_, newAlive := f.workers.servers[appID+":"+inspected.App.Revision]
+	f.workers.mu.Unlock()
+	if oldAlive {
+		t.Fatal("losing revision worker was not stopped during reload reconciliation")
+	}
+	if !newAlive {
+		t.Fatal("winning revision worker was stopped during ambiguous update")
+	}
+
+	vc := f.viewCookieFor(t, ownerCookie, appID)
+	req := httptest.NewRequest(http.MethodGet, URL(appID)+"/?check=ok", nil)
+	req.AddCookie(vc)
+	rec := httptest.NewRecorder()
+	f.holder.ServeHost(rec, req, appID+"."+Domain())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "srv-v2@") {
+		t.Fatalf("serve winning revision after reload: code=%d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAmbiguousSweepAndBrowserMutationReloadHolder(t *testing.T) {
+	t.Run("sweep expiry withdrawal", func(t *testing.T) {
+		f := newUnifiedFixture(t)
+		f.createStatic(t, map[string]string{"index.html": "expire-me"})
+		f.advance(IdleTTL + time.Minute)
+
+		var injected atomic.Bool
+		f.store.SetAppCommitHookForTest(func(_ context.Context, tx *sql.Tx) error {
+			if injected.CompareAndSwap(false, true) {
+				if err := tx.Commit(); err != nil {
+					return fmt.Errorf("commit sweep expiry: %w", err)
+				}
+				return errors.New("simulated ambiguous sweep commit")
+			}
+			return tx.Commit()
+		})
+		defer f.store.SetAppCommitHookForTest(nil)
+
+		genBefore := f.holder.Generation()
+		if err := f.holder.Sweep(context.Background()); !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("ambiguous sweep returned %v, want ErrUnavailable", err)
+		}
+
+		waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := f.holder.WaitReloaded(waitCtx, genBefore); err != nil {
+			t.Fatalf("holder did not reload after ambiguous sweep: %v", err)
+		}
+
+		// Subsequent owner list and HTTP requests must succeed (not stuck in ErrUnavailable).
+		if _, err := f.holder.Handle(context.Background(), Request{Action: "list"}); err != nil {
+			t.Fatalf("list after sweep reload failed: %v", err)
+		}
+		rec := httptest.NewRecorder()
+		f.holder.ServeHost(rec, httptest.NewRequest(http.MethodGet, ManagementOrigin()+"/", nil), ManagementHost())
+		if rec.Code == http.StatusServiceUnavailable {
+			t.Fatalf("management host stuck in 503 after sweep reload")
+		}
+	})
+
+	t.Run("browser HTTP mutation", func(t *testing.T) {
+		f := newUnifiedFixture(t)
+		app := f.createStatic(t, map[string]string{"index.html": "renew-me"})
+		ownerCookie := f.pairBrowser(t)
+
+		// Obtain CSRF token from paired browser session.
+		authReq := httptest.NewRequest(http.MethodGet, ManagementOrigin()+"/", nil)
+		authReq.AddCookie(ownerCookie)
+		session, err := f.holder.RuntimeForTest().auth.Browser(context.Background(), authReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var injected atomic.Bool
+		f.store.SetAppCommitHookForTest(func(_ context.Context, tx *sql.Tx) error {
+			if injected.CompareAndSwap(false, true) {
+				if err := tx.Commit(); err != nil {
+					return fmt.Errorf("commit browser renew: %w", err)
+				}
+				return errors.New("simulated ambiguous browser mutation commit")
+			}
+			return tx.Commit()
+		})
+		defer f.store.SetAppCommitHookForTest(nil)
+
+		genBefore := f.holder.Generation()
+		form := "id=" + app.ID + "&action=renew&csrf=" + session.CSRF + "&return=" + URL(app.ID) + "%2F"
+		mutReq := httptest.NewRequest(http.MethodPost, ManagementOrigin()+"/action", strings.NewReader(form))
+		mutReq.Header.Set("Origin", ManagementOrigin())
+		mutReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		mutReq.AddCookie(ownerCookie)
+		mutRec := httptest.NewRecorder()
+		f.holder.ServeHost(mutRec, mutReq, ManagementHost())
+		if mutRec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("ambiguous browser mutation status = %d, want 503", mutRec.Code)
+		}
+
+		waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := f.holder.WaitReloaded(waitCtx, genBefore); err != nil {
+			t.Fatalf("holder did not reload after ambiguous browser mutation: %v", err)
+		}
+
+		listRes, err := f.holder.Handle(context.Background(), Request{Action: "list"})
+		if err != nil || len(listRes.Apps) != 1 {
+			t.Fatalf("list after browser mutation reload = %+v, err=%v", listRes, err)
+		}
+		if listRes.Apps[0].Generation != 2 {
+			t.Fatalf("renewed generation after reload = %d, want 2", listRes.Apps[0].Generation)
+		}
+	})
+}
+
+func TestDifferentPortServerUpdateFailureKeepsLiveRevisionServing(t *testing.T) {
+	f := newUnifiedFixture(t)
+	ownerCookie := f.pairBrowser(t)
+
+	u1, d1 := f.uploadFiles(t, map[string]string{"app.txt": "v1"})
+	res1, err := f.holder.Handle(context.Background(), Request{
+		Action:   "create",
+		Kind:     kindServer,
+		Command:  "srv-v1",
+		Port:     18201,
+		UploadID: u1,
+		Digest:   d1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := *res1.App
+	vc := f.viewCookieFor(t, ownerCookie, app.ID)
+
+	u2, d2 := f.uploadFiles(t, map[string]string{"app.txt": "v2-broken"})
+	candidateEntered := make(chan struct{})
+	releaseCandidate := make(chan struct{})
+	f.workers.mu.Lock()
+	f.workers.failStart = func(_ string, spec ServerSpec) error {
+		if spec.Command == "srv-v2-broken" {
+			close(candidateEntered)
+			<-releaseCandidate
+			return errors.New("candidate failed readiness on new port")
+		}
+		return nil
+	}
+	f.workers.mu.Unlock()
+
+	updateErrCh := make(chan error, 1)
+	go func() {
+		_, err := f.holder.Handle(context.Background(), Request{
+			Action:   "update",
+			ID:       app.ID,
+			Kind:     kindServer,
+			Command:  "srv-v2-broken",
+			Port:     18202,
+			UploadID: u2,
+			Digest:   d2,
+		})
+		updateErrCh <- err
+	}()
+
+	<-candidateEntered
+	// While the different-port candidate is starting/failing, real HTTP requests
+	// against the live old revision MUST keep succeeding uninterrupted!
+	for range 5 {
+		req := httptest.NewRequest(http.MethodGet, URL(app.ID)+"/?during=update", nil)
+		req.AddCookie(vc)
+		rec := httptest.NewRecorder()
+		f.holder.ServeHost(rec, req, app.ID+"."+Domain())
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "srv-v1@") {
+			t.Fatalf("during different-port candidate start: code=%d body=%q", rec.Code, rec.Body.String())
+		}
+	}
+	close(releaseCandidate)
+
+	if err := <-updateErrCh; err == nil {
+		t.Fatal("broken different-port candidate update unexpectedly succeeded")
+	}
+	f.workers.mu.Lock()
+	f.workers.failStart = nil
+	stops := append([]string(nil), f.workers.stopCalls...)
+	f.workers.mu.Unlock()
+	for _, stopped := range stops {
+		if stopped == app.ID+":"+app.Revision {
+			t.Fatalf("working old revision %s was stopped during failed different-port update", stopped)
+		}
+	}
+
+	// After the failed different-port update, the live old revision STILL serves!
+	req := httptest.NewRequest(http.MethodGet, URL(app.ID)+"/?after=failure", nil)
+	req.AddCookie(vc)
+	rec := httptest.NewRecorder()
+	f.holder.ServeHost(rec, req, app.ID+"."+Domain())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "srv-v1@") {
+		t.Fatalf("after failed different-port update: code=%d body=%q", rec.Code, rec.Body.String())
+	}
 }

@@ -245,6 +245,61 @@ func (m *Manager) HostCertificateValid(host string, now time.Time) bool {
 	return !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter) && leaf.VerifyHostname(host) == nil
 }
 
+// LiveCertificatesReady verifies that this manager runs in the live environment
+// and holds currently valid certificates covering every configured SAN authority
+// and private machine name.
+func (m *Manager) LiveCertificatesReady(now time.Time) error {
+	if m == nil {
+		return errors.New("privatetls: private TLS manager is not configured")
+	}
+	if m.cfg.Environment != EnvironmentLive {
+		return errors.New("privatetls: staging certificates cannot activate live Tailnet forwarding")
+	}
+	for _, san := range m.sans {
+		probe := san
+		if suffix, wildcard := strings.CutPrefix(san, "*."); wildcard {
+			probe = "mesh-probe." + suffix
+		}
+		if !m.HostCertificateValid(probe, now) {
+			return fmt.Errorf("privatetls: live certificate covering %s is not ready", san)
+		}
+	}
+	for _, name := range m.privateNames {
+		if !m.HostCertificateValid(name, now) {
+			return fmt.Errorf("privatetls: live certificate covering %s is not ready", name)
+		}
+	}
+	return nil
+}
+
+// WaitLiveCertificatesReady waits until live certificates cover every configured
+// authority or ctx expires. Staging managers fail immediately without waiting.
+func (m *Manager) WaitLiveCertificatesReady(ctx context.Context) error {
+	if m == nil {
+		return errors.New("privatetls: private TLS manager is not configured")
+	}
+	if m.cfg.Environment != EnvironmentLive {
+		return errors.New("privatetls: staging certificates cannot activate live Tailnet forwarding")
+	}
+	err := m.LiveCertificatesReady(m.now().UTC())
+	if err == nil {
+		return nil
+	}
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", err, ctx.Err())
+		case <-ticker.C:
+			err = m.LiveCertificatesReady(m.now().UTC())
+			if err == nil {
+				return nil
+			}
+		}
+	}
+}
+
 // MarkIngressReady opens publication of PrivateName / PrivateNames after
 // Tailscale TCP/443 forwarding is verified.
 func (m *Manager) MarkIngressReady() {

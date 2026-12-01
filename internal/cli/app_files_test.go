@@ -76,13 +76,18 @@ func testAppFileUpload(t *testing.T, operation, image string) {
 func appFileRequest(t *testing.T, operation string, request appspkg.Request, archive *[]byte) (appspkg.Result, error) {
 	t.Helper()
 	switch request.Action {
+	case "inspect":
+		if operation != "update" || request.ID != "7k3d" {
+			t.Fatalf("unexpected inspect: %#v", request)
+		}
+		return appspkg.Result{App: &appspkg.Record{ID: "7k3d", Generation: 2}}, nil
 	case "upload.begin":
 		return appspkg.Result{UploadID: strings.Repeat("a", 43)}, nil
 	case "upload.chunk":
 		*archive = append(*archive, request.Data...)
 		return appspkg.Result{}, nil
 	case operation:
-		if request.Kind != "static" || (operation == "update" && request.ID != "7k3d") {
+		if request.Kind != "static" || (operation == "update" && (request.ID != "7k3d" || request.ExpectedGeneration != 2)) {
 			t.Fatalf("wrong request: %#v", request)
 		}
 		return appspkg.Result{App: &appspkg.Record{ID: "7k3d", ExpiresAt: time.Now().Add(24 * time.Hour)}}, nil

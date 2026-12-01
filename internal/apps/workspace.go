@@ -26,6 +26,7 @@ type workspaceState struct {
 	MaxBytes     SizeLimit     `json:"maxBytes,omitempty"`
 	Root         string        `json:"root,omitempty"`
 	PreviousRoot string        `json:"previousRoot,omitempty"`
+	RouteSlot    string        `json:"routeSlot,omitempty"`
 	Command      string        `json:"command,omitempty"`
 	Port         int           `json:"port,omitempty"`
 	Env          []string      `json:"env,omitempty"`

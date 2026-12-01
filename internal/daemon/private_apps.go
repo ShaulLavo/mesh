@@ -9,19 +9,14 @@ import (
 	meshserve "github.com/shaul/mesh/internal/serve"
 )
 
-type privateAppRouter interface {
-	HasHost(string) bool
-	ServeHost(http.ResponseWriter, *http.Request, string) bool
-}
-
 // privateAppsRouter enforces verified Tailnet PROXY ingress and exact TLS SNI
 // match before dispatching private app or management hosts into apps.Holder.
 type privateAppsRouter struct {
-	apps   privateAppRouter
+	apps   meshserve.AppHostRouter
 	owners func(context.Context, netip.Addr) ([]string, error)
 }
 
-func newPrivateAppsRouter(apps privateAppRouter, owners func(context.Context, netip.Addr) ([]string, error)) *privateAppsRouter {
+func newPrivateAppsRouter(apps meshserve.AppHostRouter, owners func(context.Context, netip.Addr) ([]string, error)) *privateAppsRouter {
 	return &privateAppsRouter{apps: apps, owners: owners}
 }
 

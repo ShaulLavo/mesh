@@ -19,10 +19,12 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -33,16 +35,18 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/privatetls"
+	"github.com/shaul/mesh/internal/protocol"
 	meshserve "github.com/shaul/mesh/internal/serve"
 	"github.com/shaul/mesh/internal/sockdiag"
 	"github.com/shaul/mesh/internal/storage"
+	"github.com/shaul/mesh/internal/tailnet"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 )
 
 func TestUnifiedPrivateListenerServesBothCustomDomainsAndRotatesTLS(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("PROXY v1 peer UID authentication test requires Linux")
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("PROXY v1 peer UID authentication test requires Linux or Darwin")
 	}
 	stateDir := compactSocketTempDir(t)
 	_, meshKey, err := identity.LoadOrCreate(stateDir)
@@ -391,6 +395,162 @@ func TestLegacyCutoverStopsOnlyVerifiedAppWorkersAndImportsState(t *testing.T) {
 	}
 }
 
+func TestLegacyCutoverVerifiesExactTokenPreconditionsAndSetupClaims(t *testing.T) {
+	t.Run("mutated durable token leaves worker and marker untouched", func(t *testing.T) {
+		stateDir := compactSocketTempDir(t)
+		sessionsDir := filepath.Join(stateDir, sessionsDirectoryName)
+		if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		store, err := storage.Open(context.Background(), filepath.Join(stateDir, databaseName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		_, meshKey, err := identity.LoadOrCreate(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerID := base64.RawURLEncoding.EncodeToString(meshKey.Public().(ed25519.PublicKey))
+
+		sessionDir := filepath.Join(sessionsDir, "LAPP2")
+		if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := worker.WriteMeta(sessionDir, worker.Meta{
+			ID: "LAPP2", PID: 999999, State: worker.StateExited, Command: []string{"true"}, Cwd: stateDir,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Marker has a well-formed 32-hex token, but DIFFERENT from the durable claim token!
+		markerPath := filepath.Join(sessionsDir, paths.Owner("LAPP2"))
+		if err := os.WriteFile(markerPath, []byte("app 7k3d\nfedcba9876543210fedcba9876543210"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		edgeJSON, _ := json.Marshal(map[string]any{
+			"apps": map[string]any{
+				"7k3d": map[string]any{
+					"id": "7k3d", "owner": ownerID, "kind": "static", "status": "active",
+					"ready": true, "revision": "rev1", "generation": 1, "expiresAt": now.Add(time.Hour),
+				},
+			},
+			"owners": map[string]any{},
+		})
+		originJSON, _ := json.Marshal(map[string]any{
+			"launched": map[string]any{
+				"7k3d": []map[string]any{
+					{"id": "LAPP2", "label": "app 7k3d", "token": "0123456789abcdef0123456789abcdef", "gen": 1},
+				},
+			},
+			"apps": map[string]any{"7k3d": map[string]any{"root": filepath.Join(t.TempDir(), "ws"), "phase": "ready"}},
+		})
+		_ = store.SaveAppState(context.Background(), "apps.edge", edgeJSON)
+		_ = store.SaveAppState(context.Background(), "apps.origin", originJSON)
+
+		lc := &lifecycle{sessionsDir: sessionsDir}
+		if err := runLegacyAppCutover(context.Background(), store, lc, ownerID, now); err != nil {
+			t.Fatalf("cutover failed: %v", err)
+		}
+		if _, err := os.Stat(markerPath); err != nil {
+			t.Fatalf("marker with mismatched durable token was removed: %v", err)
+		}
+	})
+
+	t.Run("failed cutover precondition leaves verified workers untouched", func(t *testing.T) {
+		stateDir := compactSocketTempDir(t)
+		sessionsDir := filepath.Join(stateDir, sessionsDirectoryName)
+		if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		store, err := storage.Open(context.Background(), filepath.Join(stateDir, databaseName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		_, meshKey, err := identity.LoadOrCreate(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerID := base64.RawURLEncoding.EncodeToString(meshKey.Public().(ed25519.PublicKey))
+
+		sessionDir := filepath.Join(sessionsDir, "LAPP3")
+		if err := os.MkdirAll(sessionDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := worker.WriteMeta(sessionDir, worker.Meta{
+			ID: "LAPP3", PID: 999999, State: worker.StateExited, Command: []string{"true"}, Cwd: stateDir,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		markerPath := filepath.Join(sessionsDir, paths.Owner("LAPP3"))
+		if err := os.WriteFile(markerPath, []byte("app 7k3d\n0123456789abcdef0123456789abcdef"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UTC()
+		originJSON, _ := json.Marshal(map[string]any{
+			"launched": map[string]any{
+				"7k3d": []map[string]any{
+					{"id": "LAPP3", "label": "app 7k3d", "token": "0123456789abcdef0123456789abcdef", "gen": 1},
+				},
+			},
+			// Unsettled pending signed envelope MUST fail precondition before stopping workers!
+			"pending": map[string]any{"sequence": 1},
+		})
+		_ = store.SaveAppState(context.Background(), "apps.origin", originJSON)
+
+		lc := &lifecycle{sessionsDir: sessionsDir}
+		if err := runLegacyAppCutover(context.Background(), store, lc, ownerID, now); err == nil {
+			t.Fatal("cutover with unsettled pending envelope unexpectedly succeeded")
+		}
+		if _, err := os.Stat(markerPath); err != nil {
+			t.Fatalf("verified worker marker was removed despite failed cutover precondition: %v", err)
+		}
+	})
+
+	t.Run("setup worker without ownership claim evidence is untouched", func(t *testing.T) {
+		stateDir := compactSocketTempDir(t)
+		sessionsDir := filepath.Join(stateDir, sessionsDirectoryName)
+		if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		store, err := storage.Open(context.Background(), filepath.Join(stateDir, databaseName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		_, meshKey, err := identity.LoadOrCreate(stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerID := base64.RawURLEncoding.EncodeToString(meshKey.Public().(ed25519.PublicKey))
+
+		// Create a session whose label happens to start with "app-setup " and is running,
+		// with NO .owner marker / legacy claim. Calling lc.stopSession on a nil catalog
+		// would panic if cutover tried to touch it!
+		setupDir := filepath.Join(sessionsDir, "USERSETUP1")
+		if err := os.MkdirAll(setupDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := worker.WriteMeta(setupDir, worker.Meta{
+			ID: "USERSETUP1", Label: "app-setup my-personal-task", PID: os.Getpid(), State: worker.StateRunning, Command: []string{"sleep", "60"}, Cwd: stateDir,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		lc := &lifecycle{sessionsDir: sessionsDir}
+		if err := runLegacyAppCutover(context.Background(), store, lc, ownerID, time.Now().UTC()); err != nil {
+			t.Fatalf("cutover failed: %v", err)
+		}
+		if err := stopVerifiedInterruptedSetupWorkers(context.Background(), lc, filepath.Join(stateDir, "apps-data")); err != nil {
+			t.Fatalf("setup recovery failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(setupDir, "meta.json")); err != nil {
+			t.Fatalf("unrelated app-setup session was disturbed: %v", err)
+		}
+	})
+}
+
 type attributedFakeSessions struct {
 	fakeDemandSessions
 	procs []int
@@ -450,4 +610,288 @@ func TestDemandReadinessRequiresPositiveSocketAttribution(t *testing.T) {
 	if got.sessionID != "S3" || got.ports[18080].Identity != 9001 {
 		t.Fatalf("cached verified listener = %+v", got)
 	}
+}
+
+func TestDemandReadinessIPv6LoopbackAndManagedProxyIdentityBinding(t *testing.T) {
+	// Real IPv6 [::1] HTTP backend (NO IPv4 listener on this port!).
+	ln6, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	addr6 := ln6.Addr().(*net.TCPAddr).AddrPort()
+	port := addr6.Port()
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "ipv6-verified-backend")
+		}),
+		ReadHeaderTimeout: time.Second,
+	}
+	go func() { _ = srv.Serve(ln6) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	fake := &attributedFakeSessions{fakeDemandSessions: *newFakeDemandSessions(), procs: []int{os.Getpid()}}
+	mgr := newDemandManager(t.Context(), fake, nil)
+	mgr.poll = 5 * time.Millisecond
+
+	var activeIdentity atomic.Uint64
+	activeIdentity.Store(7001)
+	var rejectForeign atomic.Bool
+	var ambiguous atomic.Bool
+	mgr.verifyListeners = func(_ context.Context, _ func() ([]int, error), ports []uint16) (map[uint16]sockdiag.AttributedListener, error) {
+		if ambiguous.Load() {
+			return nil, sockdiag.ErrAmbiguousListener
+		}
+		if rejectForeign.Load() {
+			return nil, sockdiag.ListenerFault("port replaced by foreign listener")
+		}
+		return map[uint16]sockdiag.AttributedListener{
+			ports[0]: {Address: addr6, Own: true, Identity: activeIdentity.Load()},
+		}, nil
+	}
+
+	svc := meshserve.Service{
+		Name:   "v6app",
+		Kind:   meshserve.Proxy,
+		Target: strconv.Itoa(int(port)),
+		Demand: &meshserve.Demand{Command: "srv", Cwd: t.TempDir(), ReadyTimeout: time.Second},
+	}
+
+	// 1. Ambiguous endpoint keeps route unready until timeout.
+	ambiguousSvc := svc
+	ambiguousDemand := *svc.Demand
+	ambiguousDemand.ReadyTimeout = 100 * time.Millisecond
+	ambiguousSvc.Demand = &ambiguousDemand
+	ambiguous.Store(true)
+	if err := mgr.awaitReady(t.Context(), ambiguousSvc, "S-amb"); err == nil {
+		t.Fatal("awaitReady succeeded despite ErrAmbiguousListener")
+	}
+	ambiguous.Store(false)
+
+	// 2. Real [::1] listener passes awaitReady (dialing [::1]:port, NOT 127.0.0.1!).
+	if err := mgr.awaitReady(t.Context(), svc, "S-v6"); err != nil {
+		t.Fatalf("awaitReady failed for real [::1] listener: %v", err)
+	}
+
+	// 3. Managed named route via serve.Registry proxies to verified [::1] listener identity.
+	reg, err := meshserve.NewRegistryWithReservedPrefix([]meshserve.Service{svc}, "/mesh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.SetDemandGate(mgr, mgr.logger)
+	mgr.Sync(reg.Services())
+
+	req1 := httptest.NewRequest(http.MethodGet, "https://pc.mesh.test/v6app/", nil)
+	rec1 := httptest.NewRecorder()
+	reg.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK || rec1.Body.String() != "ipv6-verified-backend" {
+		t.Fatalf("managed [::1] proxy response: code=%d body=%q", rec1.Code, rec1.Body.String())
+	}
+
+	// 4. If listener is replaced by a foreign process, managed named route refuses (502)!
+	rejectForeign.Store(true)
+	req2 := httptest.NewRequest(http.MethodGet, "https://pc.mesh.test/v6app/", nil)
+	rec2 := httptest.NewRecorder()
+	reg.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusBadGateway {
+		t.Fatalf("replaced foreign listener response = %d, want 502", rec2.Code)
+	}
+
+	// 5. Re-verifying a new owned socket identity recovers cleanly with a fresh transport.
+	rejectForeign.Store(false)
+	activeIdentity.Store(7002)
+	req3 := httptest.NewRequest(http.MethodGet, "https://pc.mesh.test/v6app/", nil)
+	rec3 := httptest.NewRecorder()
+	reg.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK || rec3.Body.String() != "ipv6-verified-backend" {
+		t.Fatalf("recovered owned listener response: code=%d body=%q", rec3.Code, rec3.Body.String())
+	}
+}
+
+func TestPublisherRejectsIncompleteServingConfigAndUploadBeforeStaging(t *testing.T) {
+	// 1. Daemon startup rejects --apps without private HTTPS / TLS / PROXY ingress.
+	stateDir := compactSocketTempDir(t)
+	if err := run(t.Context(), Config{StateDir: stateDir, EnableApps: true}, defaultRunOptions()); err == nil || !strings.Contains(err.Error(), "private HTTPS") {
+		t.Fatalf("EnableApps without HTTPS = %v", err)
+	}
+	if err := run(t.Context(), Config{StateDir: stateDir, EnableApps: true, HTTPSPort: 8443}, defaultRunOptions()); err == nil || !strings.Contains(err.Error(), "private HTTPS") {
+		t.Fatalf("EnableApps without TLS config = %v", err)
+	}
+	optsWithTLS := defaultRunOptions()
+	optsWithTLS.tlsManager = installRunTestPrivateName(t, stateDir)
+	t.Cleanup(optsWithTLS.tlsManager.Close)
+	if err := run(t.Context(), Config{StateDir: stateDir, EnableApps: true, HTTPSPort: 8443}, optsWithTLS); err == nil || !strings.Contains(err.Error(), "PROXY") {
+		t.Fatalf("EnableApps without PROXY ingress = %v", err)
+	}
+
+	// 2. appController rejects upload.begin BEFORE staging when publisher serving path is missing.
+	var handleCalled atomic.Bool
+	ctrl := &appController{
+		holder: fakeAppControlTarget(func(context.Context, apps.Request) (apps.Result, error) {
+			handleCalled.Store(true)
+			return apps.Result{UploadID: strings.Repeat("a", 43)}, nil
+		}),
+		checkServing: func() error {
+			return errors.New("app: publisher has no configured private HTTPS serving path")
+		},
+	}
+	payload, _ := json.Marshal(apps.Request{Action: "upload.begin"})
+	localCtx := context.WithValue(t.Context(), localClientKey{}, true)
+	_, handled, err := ctrl.HandleControl(localCtx, protocol.Control{Type: protocol.TypeAppRequest, RequestID: "r1", App: payload})
+	if !handled || err == nil || !strings.Contains(err.Error(), "serving path") {
+		t.Fatalf("upload.begin without serving path = handled=%v err=%v", handled, err)
+	}
+	if handleCalled.Load() {
+		t.Fatal("upload.begin invoked holder despite missing serving path")
+	}
+}
+
+type fakeAppControlTarget func(context.Context, apps.Request) (apps.Result, error)
+
+func (f fakeAppControlTarget) Handle(ctx context.Context, req apps.Request) (apps.Result, error) {
+	return f(ctx, req)
+}
+
+func TestTailscaleServeRequiresLiveCertificatesBeforeSwitchingForward(t *testing.T) {
+	domains := domainpolicy.Domains()
+	tokenFile := filepath.Join(t.TempDir(), "cf.token")
+	if err := os.WriteFile(tokenFile, []byte("test-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wildcard := "*.mesh." + domains[0]
+	privateName := "pc.mesh." + domains[0]
+
+	t.Run("staging manager refuses to switch Tailnet forward", func(t *testing.T) {
+		stateDir := compactSocketTempDir(t)
+		controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
+		httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
+
+		var cachePEM func(context.Context, []byte, []byte) (string, error)
+		stagingMgr, err := privatetls.NewManager(privatetls.ManagerOptions{
+			StateDir: stateDir,
+			Config: privatetls.Config{
+				Environment:  privatetls.EnvironmentStaging,
+				Email:        "test@mesh.test",
+				AcceptTerms:  true,
+				SANs:         []string{wildcard},
+				PrivateNames: []string{privateName},
+				Zones:        []privatetls.ZoneConfig{{Domain: domains[0], TokenFile: tokenFile}},
+			},
+			OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stagingMgr.Close)
+		certPEM, keyPEM := daemonTestMultiSANKeyPair(t, 301, time.Now().UTC(), wildcard)
+		if _, err := cachePEM(t.Context(), certPEM, keyPEM); err != nil {
+			t.Fatal(err)
+		}
+
+		var switched atomic.Bool
+		opts := defaultRunOptions()
+		opts.tlsManager = stagingMgr
+		opts.listen = useTCPListeners(controlListener, httpsListener)
+		opts.discoverSelf = func(context.Context) (tailnet.Peer, error) {
+			return tailnet.Peer{Addrs: []string{"127.0.0.1"}}, nil
+		}
+		opts.validateServeAddresses = func([]string) error { return nil }
+		opts.runCommand = func(context.Context, string, ...string) ([]byte, error) {
+			switched.Store(true)
+			return nil, nil
+		}
+		err = run(t.Context(), Config{
+			StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, TailscaleServe: true,
+		}, opts)
+		if err == nil || !strings.Contains(err.Error(), "staging") {
+			t.Fatalf("staging TailscaleServe error = %v", err)
+		}
+		if switched.Load() {
+			t.Fatal("Tailnet forward switched despite staging-only certificate manager")
+		}
+	})
+
+	t.Run("waits until live certificate covers configured authorities", func(t *testing.T) {
+		stateDir := compactSocketTempDir(t)
+		controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
+		httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
+
+		var cachePEM func(context.Context, []byte, []byte) (string, error)
+		liveMgr, err := privatetls.NewManager(privatetls.ManagerOptions{
+			StateDir: stateDir,
+			Config: privatetls.Config{
+				Environment:  privatetls.EnvironmentLive,
+				Email:        "test@mesh.test",
+				AcceptTerms:  true,
+				SANs:         []string{wildcard},
+				PrivateNames: []string{privateName},
+				Zones:        []privatetls.ZoneConfig{{Domain: domains[0], TokenFile: tokenFile}},
+			},
+			OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(liveMgr.Close)
+
+		// Initially NO cert is cached: Tailnet forward MUST wait, then switch only after cert is cached!
+		var certSeeded atomic.Bool
+		var switchedBeforeCert atomic.Bool
+		switchedCh := make(chan struct{}, 1)
+		opts := defaultRunOptions()
+		opts.tlsManager = liveMgr
+		opts.tailscaleTimeout = 2 * time.Second
+		opts.listen = useTCPListeners(controlListener, httpsListener)
+		opts.discoverSelf = func(context.Context) (tailnet.Peer, error) {
+			return tailnet.Peer{Addrs: []string{"127.0.0.1"}}, nil
+		}
+		opts.validateServeAddresses = func([]string) error { return nil }
+		opts.verifyServeForward = func(context.Context, uint16) error { return nil }
+		opts.runCommand = func(context.Context, string, ...string) ([]byte, error) {
+			if !certSeeded.Load() {
+				switchedBeforeCert.Store(true)
+			}
+			select {
+			case switchedCh <- struct{}{}:
+			default:
+			}
+			return nil, nil
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			done <- run(ctx, Config{
+				StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, TailscaleServe: true,
+			}, opts)
+		}()
+
+		// Confirm forward has NOT switched while live cert is missing.
+		select {
+		case <-switchedCh:
+			t.Fatal("Tailnet forward switched before live cert was issued")
+		case <-time.After(150 * time.Millisecond):
+		}
+
+		// Now seed the live cert covering the configured authority.
+		certPEM, keyPEM := daemonTestMultiSANKeyPair(t, 302, time.Now().UTC(), wildcard)
+		certSeeded.Store(true)
+		if _, err := cachePEM(t.Context(), certPEM, keyPEM); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+
+		select {
+		case <-switchedCh:
+		case <-time.After(3 * time.Second):
+			cancel()
+			t.Fatal("Tailnet forward did not switch after live cert became ready")
+		}
+		if switchedBeforeCert.Load() {
+			t.Fatal("Tailnet forward switched before live cert was cached")
+		}
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("daemon run error: %v", err)
+		}
+	})
 }

@@ -22,6 +22,10 @@ var ErrNoListener = errors.New("sockdiag: no server listener found on the config
 // Callers must keep the route unready and never treat incomplete evidence as owned.
 var ErrIncompleteObservation = errors.New("sockdiag: listener observation incomplete")
 
+// ErrAmbiguousListener reports multiple distinct kernel listener identities
+// competing for the same loopback address and port.
+var ErrAmbiguousListener = fmt.Errorf("%w: ambiguous competing listeners on endpoint", ErrIncompleteObservation)
+
 // ListenerFault describes a listener policy violation (non-loopback or foreign holder).
 type ListenerFault string
 
@@ -44,36 +48,48 @@ func VerifyManagedListeners(ctx context.Context, port int, processes func() ([]i
 	return VerifyAttributedListeners(port, sockets)
 }
 
-// VerifyAttributedListeners applies the shared loopback and ownership rules to
-// an observed set of attributed listeners.
+// VerifyAttributedListeners applies the shared loopback, ownership, and
+// unambiguous-identity rules to an observed set of attributed listeners.
 func VerifyAttributedListeners(port int, sockets []AttributedListener) (AttributedListener, error) {
+	byEndpoint := make(map[netip.AddrPort]uint64)
 	var upstream AttributedListener
 	for _, socket := range sockets {
-		address := socket.Address.Addr().Unmap()
-		if socket.Own && !isLoopbackAddr(address) {
-			return AttributedListener{}, ListenerFault(fmt.Sprintf("app listens on %s beyond loopback; bind only 127.0.0.1 or ::1", socket.Address))
+		endpoint, relevant, err := validateObservedSocket(port, socket)
+		if err != nil {
+			return AttributedListener{}, err
 		}
-		if int(socket.Address.Port()) != port {
+		if !relevant {
 			continue
 		}
-		if !socket.Own {
-			return AttributedListener{}, ListenerFault(fmt.Sprintf("port %d is held by a process outside the app", port))
+		if existing, seen := byEndpoint[endpoint]; seen && existing != socket.Identity {
+			return AttributedListener{}, fmt.Errorf("%w %s", ErrAmbiguousListener, endpoint)
 		}
-		if socket.Identity == 0 {
-			return AttributedListener{}, ErrIncompleteObservation
-		}
-		if address.Is4() || !upstream.Address.IsValid() {
-			upstream = AttributedListener{
-				Address:  netip.AddrPortFrom(address, socket.Address.Port()),
-				Own:      true,
-				Identity: socket.Identity,
-			}
+		byEndpoint[endpoint] = socket.Identity
+		if endpoint.Addr().Is4() || !upstream.Address.IsValid() {
+			upstream = AttributedListener{Address: endpoint, Own: true, Identity: socket.Identity}
 		}
 	}
 	if !upstream.Address.IsValid() {
 		return AttributedListener{}, ErrNoListener
 	}
 	return upstream, nil
+}
+
+func validateObservedSocket(port int, socket AttributedListener) (netip.AddrPort, bool, error) {
+	address := socket.Address.Addr().Unmap()
+	if socket.Own && !isLoopbackAddr(address) {
+		return netip.AddrPort{}, false, ListenerFault(fmt.Sprintf("app listens on %s beyond loopback; bind only 127.0.0.1 or ::1", socket.Address))
+	}
+	if int(socket.Address.Port()) != port {
+		return netip.AddrPort{}, false, nil
+	}
+	if !socket.Own {
+		return netip.AddrPort{}, false, ListenerFault(fmt.Sprintf("port %d is held by a process outside the app", port))
+	}
+	if socket.Identity == 0 {
+		return netip.AddrPort{}, false, ErrIncompleteObservation
+	}
+	return netip.AddrPortFrom(address, socket.Address.Port()), true, nil
 }
 
 func isLoopbackAddr(address netip.Addr) bool {

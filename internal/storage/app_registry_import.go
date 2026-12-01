@@ -143,6 +143,38 @@ func (s *Store) AppRegistryImported(ctx context.Context) (bool, error) {
 	return exists, nil
 }
 
+// ValidateLegacyAppImport validates all one-time cutover preconditions (settled
+// pending envelopes, remote-origin drains, hostname/owner conflict checks, and
+// legacy JSON integrity) without mutating SQLite, and returns the exact legacy
+// worker claims recorded in apps.origin.
+func (s *Store) ValidateLegacyAppImport(ctx context.Context, opts LegacyAppImportOptions) ([]LegacyAppWorker, bool, error) {
+	if opts.Now.IsZero() {
+		opts.Now = time.Now().UTC()
+	}
+	if opts.LocalOwner != "" {
+		if err := ValidateCanonicalOwnerID(opts.LocalOwner); err != nil {
+			return nil, false, err
+		}
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, false, fmt.Errorf("storage: begin legacy import validation: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var already bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM app_registry_import WHERE id = 1)").Scan(&already); err != nil {
+		return nil, false, fmt.Errorf("storage: check import marker: %w", err)
+	}
+	if already {
+		return nil, true, nil
+	}
+	plan, err := buildLegacyImportPlan(ctx, tx, opts)
+	if err != nil {
+		return nil, false, err
+	}
+	return plan.workers, false, nil
+}
+
 // InspectLegacyAppWorkers returns legacy worker claims from apps.origin before
 // cutover so the daemon can stop only verified legacy app workers and leave
 // personal sessions untouched.
@@ -159,6 +191,10 @@ func (s *Store) InspectLegacyAppWorkers(ctx context.Context) ([]LegacyAppWorker,
 	if err := json.Unmarshal(raw, &origin); err != nil {
 		return nil, fmt.Errorf("storage: decode legacy apps.origin workers: %w", err)
 	}
+	return collectLegacyAppWorkers(origin), nil
+}
+
+func collectLegacyAppWorkers(origin legacyOriginState) []LegacyAppWorker {
 	var workers []LegacyAppWorker
 	for appID, claims := range origin.Launched {
 		for _, claim := range claims {
@@ -177,7 +213,7 @@ func (s *Store) InspectLegacyAppWorkers(ctx context.Context) ([]LegacyAppWorker,
 		}
 		return workers[i].ID < workers[j].ID
 	})
-	return workers, nil
+	return workers
 }
 
 // ImportLegacyAppState performs the one-time cutover from apps.edge, apps.origin,
@@ -225,6 +261,7 @@ type legacyImportPlan struct {
 	hostnames map[string]AppHostnameRow
 	receipts  map[string]AppOwnerReceipt
 	uploads   map[string]AppUploadRow
+	workers   []LegacyAppWorker
 	summary   LegacyAppImportSummary
 }
 
@@ -246,6 +283,7 @@ func buildLegacyImportPlan(ctx context.Context, tx *sql.Tx, opts LegacyAppImport
 		hostnames: make(map[string]AppHostnameRow),
 		receipts:  make(map[string]AppOwnerReceipt),
 		uploads:   make(map[string]AppUploadRow),
+		workers:   collectLegacyAppWorkers(origin),
 	}
 	if err := planLegacyApps(plan, edge, origin, opts); err != nil {
 		return nil, err
