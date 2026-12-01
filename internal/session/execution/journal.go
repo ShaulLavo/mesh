@@ -13,6 +13,7 @@ import (
 // Journal never launches a process. A durable new Reserve result elects its sole launcher.
 type Journal struct {
 	files            *Files
+	list             listIndex
 	boot             string
 	owner            string
 	now              func() time.Time
@@ -83,24 +84,39 @@ func (j *Journal) readRecord(hash string) (Receipt, error) {
 	if err := j.files.Read(requestName(hash), &r); err != nil {
 		return Receipt{}, err
 	}
-	if err := r.validate(); err != nil {
+	if err := validateRecord(hash, r); err != nil {
 		return Receipt{}, err
 	}
-	if r.Binding.RequestHash != hash {
-		return Receipt{}, fmt.Errorf("execution: record hash mismatch")
+	return j.withLaunchCwd(r), nil
+}
+
+func validateRecord(hash string, r Receipt) error {
+	if err := r.validate(); err != nil {
+		return err
 	}
+	if r.Binding.RequestHash != hash {
+		return fmt.Errorf("execution: record hash mismatch")
+	}
+	return nil
+}
+
+func (j *Journal) withLaunchCwd(r Receipt) Receipt {
 	if r.Cwd == "" && r.Context != nil {
-		if snap, snapErr := j.ReadLaunchSnapshot(r); snapErr == nil && snap.Intent.Cwd != "" {
+		if snap, err := j.ReadLaunchSnapshot(r); err == nil {
 			r.Cwd = snap.Intent.Cwd
 		}
 	}
-	return r, nil
+	return r
 }
+
 func (j *Journal) save(r Receipt) (Receipt, error) {
 	if err := r.validate(); err != nil {
 		return r, err
 	}
-	stage, err := j.files.Publish(requestName(r.Binding.RequestHash), r, false)
+	hash := r.Binding.RequestHash
+	j.list.begin(hash)
+	stage, err := j.files.Publish(requestName(hash), r, false)
+	j.list.finish(hash, stage != BeforePublish, &r)
 	if err != nil {
 		r.Acceptance = string(stage)
 	}
@@ -333,6 +349,10 @@ func (j *Journal) ReserveAndDispatch(ctx context.Context, k Key, i Intent, reser
 // that cannot be read is reported after the publication is saved, as a later
 // lookup would report it.
 func (j *Journal) Published(ctx context.Context, b Binding) (Receipt, error) {
+	return j.published(ctx, b, nil)
+}
+
+func (j *Journal) published(ctx context.Context, b Binding, current func() bool) (Receipt, error) {
 	// The result is confirmed under its stream fences before the journal lock,
 	// in the same order refresh takes them.
 	result, resultErr := j.result(ctx, b)
@@ -341,6 +361,9 @@ func (j *Journal) Published(ctx context.Context, b Binding) (Receipt, error) {
 		return Receipt{}, err
 	}
 	defer func() { _ = gate.Close() }()
+	if current != nil && !current() {
+		return Receipt{}, errListChanged
+	}
 	r, err := j.readToReplace(b.RequestHash)
 	if err != nil {
 		return r, err
@@ -457,19 +480,9 @@ func (j *Journal) observe(ctx context.Context, hash string) (Receipt, error) {
 	return j.refresh(ctx, r)
 }
 func (j *Journal) refresh(ctx context.Context, snapshot Receipt) (Receipt, error) {
-	var result Result
-	resultErr := errResultPending
-	if snapshot.Phase != phaseTerminal {
-		result, resultErr = j.result(ctx, snapshot.Binding)
-		if resultErr != nil && !IsResultPending(resultErr) {
-			return snapshot, resultErr
-		}
-	}
-	if IsResultPending(resultErr) && snapshot.Binding.Mode() != KindPTY && snapshot.Binding.Reservation.BootID != j.boot && j.startedBeforeReboot(snapshot) {
-		result, resultErr = j.interruptedPipe(ctx, snapshot.Binding)
-		if resultErr != nil {
-			return snapshot, resultErr
-		}
+	result, resultErr := j.refreshEvidence(ctx, snapshot)
+	if resultErr != nil && !IsResultPending(resultErr) {
+		return snapshot, resultErr
 	}
 	gate, err := j.lock(ctx)
 	if err != nil {
@@ -483,6 +496,29 @@ func (j *Journal) refresh(ctx context.Context, snapshot Receipt) (Receipt, error
 	if r.Binding != snapshot.Binding {
 		return Receipt{}, ErrInstance
 	}
+	return j.applyRefresh(r, result, resultErr)
+}
+
+func (j *Journal) refreshEvidence(ctx context.Context, snapshot Receipt) (Result, error) {
+	var result Result
+	resultErr := errResultPending
+	if snapshot.Phase != phaseTerminal {
+		result, resultErr = j.result(ctx, snapshot.Binding)
+		if resultErr != nil && !IsResultPending(resultErr) {
+			return result, resultErr
+		}
+	}
+	if IsResultPending(resultErr) && snapshot.Binding.Mode() != KindPTY && snapshot.Binding.Reservation.BootID != j.boot && j.startedBeforeReboot(snapshot) {
+		result, err := j.interruptedPipe(ctx, snapshot.Binding)
+		if err != nil {
+			return result, fmt.Errorf("confirm interrupted execution: %w", err)
+		}
+		return result, nil
+	}
+	return result, resultErr
+}
+
+func (j *Journal) applyRefresh(r Receipt, result Result, resultErr error) (Receipt, error) {
 	if r.Phase == phaseTerminal {
 		return j.terminalView(r)
 	}

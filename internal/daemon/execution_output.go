@@ -291,11 +291,10 @@ func (c *Catalog) RemoveExecution(ctx context.Context, b execution.Binding) erro
 	if ownerPinned(filepath.Join(c.sessionsDir, b.Reservation.ID)) {
 		return execution.ErrProtected
 	}
-	j, err := execution.Open(filepath.Dir(c.sessionsDir), c.bootID(), "exact-retirement")
+	j, err := c.retirementJournal()
 	if err != nil {
 		return executionBoundaryError("retire execution", err)
 	}
-	defer func() { _ = j.Close() }()
 	err = j.RetireExact(ctx, c.sessionsDir, b, func() error { return c.removeBoundSession(ctx, storage.SessionID(b.Reservation.ID)) })
 	return executionBoundaryError("retire execution", err)
 }

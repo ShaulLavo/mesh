@@ -112,7 +112,7 @@ func (l *lifecycle) createExecution(ctx context.Context, request protocol.Contro
 	defer func() { stop(); cancel() }()
 	// Both reservation paths dispatch a new job in the lock hold that
 	// accepted it; a reservation that was not is dispatched here.
-	if r.Phase == "reserved" {
+	if r.Phase == executionReservedPhase {
 		if err := journal.Dispatch(owned, r.Binding, intent); err != nil {
 			return executionResponse(request, r, err)
 		}
@@ -289,7 +289,7 @@ func (l *lifecycle) restoreExecution(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return executionBoundaryError("execution.go restoreExecution", errors.Join(journal.Maintain(ctx), journal.MaintainContexts(ctx)))
+	return executionBoundaryError("execution.go restoreExecution", errors.Join(journal.PrepareList(ctx), journal.Maintain(ctx), journal.MaintainContexts(ctx)))
 }
 func (l *lifecycle) closeExecution() {
 	if l.executionOutput != nil {
@@ -311,30 +311,37 @@ func (l *lifecycle) lookupExecution(ctx context.Context, journal *execution.Jour
 	if r.Binding.Reservation.BootID != worker.BootID() {
 		return uncertainExecution(r)
 	}
-	if r.Binding.Mode() != execution.KindPTY {
-		if err := worker.ProbePipe(ctx, l.sessionsDir, r.Binding); err != nil {
-			// Finalization may close the socket after the preceding journal read.
-			if settled, err := journal.Lookup(ctx, key); err == nil && settled.Phase == executionTerminalPhase {
-				return settled, nil
-			}
-			return uncertainExecution(r)
-		}
-		return l.confirmExecutionPublication(ctx, journal, r)
+	if l.boundExecutionRunning(ctx, r) {
+		return l.confirmExecutionPublication(ctx, r, func(ctx context.Context) (execution.Receipt, error) {
+			return journal.Published(ctx, r.Binding)
+		})
 	}
-	source, observeErr := (worker.RecoveryRuntime{SessionsDir: l.sessionsDir, HostID: string(l.host.ID)}).Inspect(ctx, r.Binding.Reservation.ID)
-	if observeErr != nil || !source.Published || source.Reservation == nil || *source.Reservation != r.Binding.Reservation {
+	if r.Binding.Mode() == execution.KindPTY {
 		return uncertainExecution(r)
 	}
-	if source.State != worker.StateRunning && source.State != worker.StateDetached {
-		return uncertainExecution(r)
+	// Finalization may close the socket after the preceding journal read.
+	if settled, err := journal.Lookup(ctx, key); err == nil && settled.Phase == executionTerminalPhase {
+		return settled, nil
 	}
-	return l.confirmExecutionPublication(ctx, journal, r)
+	return uncertainExecution(r)
 }
+
+func (l *lifecycle) boundExecutionRunning(ctx context.Context, r execution.Receipt) bool {
+	if r.Binding.Mode() != execution.KindPTY {
+		return worker.ProbePipe(ctx, l.sessionsDir, r.Binding) == nil
+	}
+	source, err := (worker.RecoveryRuntime{SessionsDir: l.sessionsDir, HostID: string(l.host.ID)}).Inspect(ctx, r.Binding.Reservation.ID)
+	if err != nil || !source.Published || source.Reservation == nil || *source.Reservation != r.Binding.Reservation {
+		return false
+	}
+	return source.State == worker.StateRunning || source.State == worker.StateDetached
+}
+
 func uncertainExecution(r execution.Receipt) (execution.Receipt, error) {
 	r.Phase = "uncertain"
 	return r, execution.ErrUnknown
 }
-func (l *lifecycle) confirmExecutionPublication(ctx context.Context, journal *execution.Journal, r execution.Receipt) (execution.Receipt, error) {
+func (l *lifecycle) confirmExecutionPublication(ctx context.Context, r execution.Receipt, publish func(context.Context) (execution.Receipt, error)) (execution.Receipt, error) {
 	if r.Publication == "published" && r.Phase == executionLivePhase {
 		return r, nil
 	}
@@ -349,7 +356,7 @@ func (l *lifecycle) confirmExecutionPublication(ctx context.Context, journal *ex
 	if err := l.publishExecutionCatalog(ctx, r.Binding); err != nil {
 		return r, executionBoundaryError("publish execution catalog observation", err)
 	}
-	published, err := journal.Published(ctx, r.Binding)
+	published, err := publish(ctx)
 	if published.Binding != r.Binding {
 		published = r
 	}

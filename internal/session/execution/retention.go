@@ -197,7 +197,7 @@ func (j *Journal) purgeRemoved(ctx context.Context, r Receipt) error {
 	if err := j.files.RemoveTree(filepath.Dir(attempt(r.Binding, "reference.json")), "execution/.barrier"); err != nil {
 		return err
 	}
-	return j.files.Remove(requestName(hash), "execution/.barrier")
+	return j.purgeListReceipt(hash)
 }
 func (j *Journal) maintenanceRead(ctx context.Context, hash string) (Receipt, error) {
 	return j.observe(ctx, hash)
@@ -247,12 +247,20 @@ func (j *Journal) confirmAbsentPayload(name string) error {
 }
 func (j *Journal) terminalView(r Receipt) (Receipt, error) {
 	now := j.clock()
-	if now.valid() && (!r.Anchor.valid() || now.Boot != r.Anchor.Boot) {
+	if needsTerminalAnchor(r, now) {
 		r.Anchor = &now
 		until := j.now().UTC().Add(receiptFloor)
 		r.RetainUntil = &until
 		return j.save(r)
 	}
+	return j.terminalRetentionView(r, now), nil
+}
+
+func needsTerminalAnchor(r Receipt, now ClockAnchor) bool {
+	return now.valid() && (!r.Anchor.valid() || now.Boot != r.Anchor.Boot)
+}
+
+func (j *Journal) terminalRetentionView(r Receipt, now ClockAnchor) Receipt {
 	if !elapsedFloor(*r.Anchor, now) && r.RetainUntil != nil && !j.now().Before(*r.RetainUntil) {
 		r.RetainUntil = nil
 		r.RetentionReason = "elapsed_unconfirmed"
@@ -264,7 +272,7 @@ func (j *Journal) terminalView(r Receipt) (Receipt, error) {
 	if j.recoveryPinned(r) {
 		r.RetentionReason = "recovery_pinned"
 	}
-	return r, nil
+	return r
 }
 
 func (j *Journal) recoveryPinned(r Receipt) bool {

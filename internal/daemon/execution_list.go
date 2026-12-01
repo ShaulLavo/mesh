@@ -10,6 +10,7 @@ import (
 
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/session/execution"
+	"github.com/shaul/mesh/internal/worker"
 )
 
 func currentDaemonAccount() string {
@@ -41,6 +42,7 @@ func (l *lifecycle) executionListControl(ctx context.Context, request protocol.C
 	if err != nil {
 		return protocol.Control{}, err
 	}
+	query.Observe = l.observeListedExecution
 	page, err := journal.ListPage(ctx, query, func(r execution.Receipt) int {
 		raw, _ := json.Marshal(executionWireReceipt(r))
 		return len(raw) + 2
@@ -50,10 +52,6 @@ func (l *lifecycle) executionListControl(ctx context.Context, request protocol.C
 	}
 	wire := make([]protocol.ExecutionReceipt, 0, len(page.Receipts))
 	for _, r := range page.Receipts {
-		observed, obsErr := l.observeBoundExecution(ctx, journal, r)
-		if obsErr == nil {
-			r = observed
-		}
 		wire = append(wire, *executionWireReceipt(r))
 	}
 	return protocol.Control{
@@ -62,6 +60,36 @@ func (l *lifecycle) executionListControl(ctx context.Context, request protocol.C
 		ExecutionReceipts: wire,
 		ExecutionNextPage: page.NextCursor,
 	}, nil
+}
+
+const executionReservedPhase = "reserved"
+
+func (l *lifecycle) observeListedExecution(ctx context.Context, r execution.Receipt, observe execution.ListObservation) (execution.Receipt, error) {
+	if r.Phase == executionTerminalPhase || r.Phase == executionReservedPhase {
+		return r, nil
+	}
+	if r.Binding.Reservation.BootID != worker.BootID() {
+		return unconfirmedListedExecution(r), nil
+	}
+	if !l.boundExecutionRunning(ctx, r) {
+		return settleUnreachableListedExecution(ctx, r, observe)
+	}
+	return l.confirmExecutionPublication(ctx, r, observe.Published)
+}
+
+func settleUnreachableListedExecution(ctx context.Context, r execution.Receipt, observe execution.ListObservation) (execution.Receipt, error) {
+	if r.Binding.Mode() != execution.KindPTY {
+		current, err := observe.Settle(ctx)
+		if err != nil || current.Phase == executionTerminalPhase {
+			return current, executionBoundaryError("settle listed execution", err)
+		}
+	}
+	return unconfirmedListedExecution(r), nil
+}
+
+func unconfirmedListedExecution(r execution.Receipt) execution.Receipt {
+	r, _ = uncertainExecution(r)
+	return r
 }
 
 func (l *lifecycle) executionListQuery(ctx context.Context, request protocol.Control) (execution.ListQuery, error) {

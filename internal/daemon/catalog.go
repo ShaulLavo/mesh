@@ -24,15 +24,16 @@ import (
 // Catalog reconstructs the durable view of local workers from their session
 // directories.
 type Catalog struct {
-	sessionsDir   string
-	host          storage.Host
-	store         CatalogStore
-	probe         WorkerProbe
-	bootID        func() string
-	now           func() time.Time
-	onReconcile   func([]storage.Session)
-	onChange      func(SessionDiff)
-	onObservation func(error)
+	sessionsDir      string
+	host             storage.Host
+	store            CatalogStore
+	probe            WorkerProbe
+	bootID           func() string
+	now              func() time.Time
+	onReconcile      func([]storage.Session)
+	onChange         func(SessionDiff)
+	onObservation    func(error)
+	executionJournal func() (*execution.Journal, error)
 
 	metadata        map[storage.SessionID]directoryRevision
 	scannedMetadata map[storage.SessionID]directoryRevision
@@ -675,6 +676,13 @@ func removeRetiredPayload(dir string) error {
 	return executionBoundaryError("catalog.go removeRetiredPayload", os.Remove(dir))
 }
 
+func (c *Catalog) retirementJournal() (*execution.Journal, error) {
+	if c.executionJournal == nil {
+		return nil, fmt.Errorf("execution journal coordinator is unavailable")
+	}
+	return c.executionJournal()
+}
+
 // Remove prevents reconciliation from restoring a retired session.
 func (c *Catalog) Remove(ctx context.Context, id storage.SessionID) error {
 	if err := validContext(ctx); err != nil {
@@ -698,11 +706,10 @@ func (c *Catalog) Remove(ctx context.Context, id storage.SessionID) error {
 		return fmt.Errorf("daemon: session %s remains reserved by its app", id)
 	}
 	if execution.ProtectedSession(c.sessionsDir, string(id)) {
-		journal, err := execution.Open(filepath.Dir(c.sessionsDir), c.bootID(), "catalog-retirement")
+		journal, err := c.retirementJournal()
 		if err != nil {
 			return executionBoundaryError("catalog.go Remove", err)
 		}
-		defer func() { _ = journal.Close() }()
 		return executionBoundaryError("retire execution session", journal.RetireSession(ctx, c.sessionsDir, string(id), func() error { return c.removeBoundSession(ctx, id) }))
 	}
 	removed, err := c.store.RetireSessions(ctx, c.host.ID, []storage.SessionID{id})

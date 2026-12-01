@@ -2,6 +2,7 @@
 package execution
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -155,14 +156,18 @@ func (f *Files) ReadBounded(name string, out any, limit int) error {
 	if err != nil {
 		return err
 	}
-	bytes, readErr := io.ReadAll(io.LimitReader(file, int64(limit)+1))
-	if err := errors.Join(readErr, f.closeFile(file)); err != nil {
-		return err
+	return errors.Join(decodeRecord(file, out, limit), f.closeFile(file))
+}
+
+func decodeRecord(file *os.File, out any, limit int) error {
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil {
+		return executionBoundaryError("read execution record", err)
 	}
-	if len(bytes) > limit {
+	if len(data) > limit {
 		return fmt.Errorf("execution: record exceeds size bound")
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(bytes)))
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil {
 		return fmt.Errorf("execution: damaged record: %w", err)
