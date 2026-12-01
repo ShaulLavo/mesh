@@ -44,30 +44,35 @@ func TestUnpackRefusesTraversalCredentialsAndLinks(t *testing.T) {
 	}{{"../escape", tar.TypeReg, ""}, {"/absolute", tar.TypeReg, ""}, {"a/../../escape", tar.TypeReg, ""}, {`a\escape`, tar.TypeReg, ""}, {".env", tar.TypeReg, ""}, {"nested/.env.local", tar.TypeReg, ""}, {".git/config", tar.TypeReg, ""}, {"private.pem", tar.TypeReg, ""}, {"id_ed25519", tar.TypeReg, ""}, {"credentials.json", tar.TypeReg, ""}, {"escape", tar.TypeSymlink, "../../outside"}, {"escape", tar.TypeLink, "outside"}, {"fifo", tar.TypeFifo, ""}}
 	for _, test := range cases {
 		t.Run(strings.ReplaceAll(test.name, "/", "_"), func(t *testing.T) {
-			root := t.TempDir()
-			outside := filepath.Join(root, "outside")
-			if err := os.WriteFile(outside, []byte("preserve"), 0600); err != nil {
-				t.Fatal(err)
-			}
-			dest := filepath.Join(root, "destination")
-			if err := os.Mkdir(dest, 0700); err != nil {
-				t.Fatal(err)
-			}
-			header := &tar.Header{Name: test.name, Typeflag: test.kind, Mode: 0600, Linkname: test.link}
-			var data []byte
-			if test.kind == tar.TypeReg {
-				data = []byte("attack")
-				header.Size = int64(len(data))
-			}
-			archive, digest := maliciousArchive(t, header, data)
-			if err := unpack(context.Background(), archive, dest, digest, 0); err == nil {
-				t.Fatalf("accepted unsafe entry %#v", header)
-			}
-			original, err := os.ReadFile(outside) //nolint:gosec // Test reads its own sentinel to prove archive traversal did not overwrite it.
-			if err != nil || string(original) != "preserve" {
-				t.Fatal("archive touched sibling data")
-			}
+			assertUnpackRefusesUnsafeEntry(t, test.name, test.kind, test.link)
 		})
+	}
+}
+
+func assertUnpackRefusesUnsafeEntry(t *testing.T, name string, kind byte, link string) {
+	t.Helper()
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	if err := os.WriteFile(outside, []byte("preserve"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(root, "destination")
+	if err := os.Mkdir(dest, 0700); err != nil {
+		t.Fatal(err)
+	}
+	header := &tar.Header{Name: name, Typeflag: kind, Mode: 0600, Linkname: link}
+	var data []byte
+	if kind == tar.TypeReg {
+		data = []byte("attack")
+		header.Size = int64(len(data))
+	}
+	archive, digest := maliciousArchive(t, header, data)
+	if err := unpack(context.Background(), archive, dest, digest, 0); err == nil {
+		t.Fatalf("accepted unsafe entry %#v", header)
+	}
+	original, err := os.ReadFile(outside) //nolint:gosec // Test reads its own sentinel to prove archive traversal did not overwrite it.
+	if err != nil || string(original) != "preserve" {
+		t.Fatal("archive touched sibling data")
 	}
 }
 

@@ -16,15 +16,17 @@ import (
 	"testing"
 )
 
+type validateChunkCase struct {
+	name     string
+	offset   int64
+	expected int64
+	size     int
+	policy   ChunkPolicy
+	wantErr  error
+}
+
 func TestValidateChunkBoundariesAndCaps(t *testing.T) {
-	cases := []struct {
-		name     string
-		offset   int64
-		expected int64
-		size     int
-		policy   ChunkPolicy
-		wantErr  error
-	}{
+	cases := []validateChunkCase{
 		{name: "exact chunk size", offset: 0, expected: 0, size: ChunkSize, policy: ChunkPolicy{MaxBytes: ChunkSize}},
 		{name: "empty allowed", offset: 10, expected: 10, size: 0, policy: ChunkPolicy{AllowEmpty: true}},
 		{name: "empty refused", offset: 0, expected: 0, size: 0, policy: ChunkPolicy{AllowEmpty: false}, wantErr: ErrEmptyChunk},
@@ -38,11 +40,16 @@ func TestValidateChunkBoundariesAndCaps(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateChunk(tc.offset, tc.expected, tc.size, tc.policy)
-			if !errors.Is(err, tc.wantErr) {
-				t.Fatalf("ValidateChunk = %v, want %v", err, tc.wantErr)
-			}
+			assertValidateChunkCase(t, tc)
 		})
+	}
+}
+
+func assertValidateChunkCase(t *testing.T, tc validateChunkCase) {
+	t.Helper()
+	err := ValidateChunk(tc.offset, tc.expected, tc.size, tc.policy)
+	if !errors.Is(err, tc.wantErr) {
+		t.Fatalf("ValidateChunk = %v, want %v", err, tc.wantErr)
 	}
 }
 
@@ -268,20 +275,7 @@ func TestPublishNewFileConcurrentRaceClean(t *testing.T) {
 	winners := make(chan byte, 8)
 	for i := range byte(8) {
 		wg.Add(1)
-		go func(id byte) {
-			defer wg.Done()
-			err := PublishNewFile(dest, ".race-*", func(f *os.File) error {
-				if _, err := f.Write([]byte{id}); err != nil {
-					return fmt.Errorf("write worker %d: %w", id, err)
-				}
-				return nil
-			})
-			if err == nil {
-				winners <- id
-			} else if !errors.Is(err, os.ErrExist) {
-				t.Errorf("worker %d unexpected error: %v", id, err)
-			}
-		}(i)
+		go publishConcurrentByteWorker(t, &wg, dest, i, winners)
 	}
 	wg.Wait()
 	close(winners)
@@ -292,4 +286,26 @@ func TestPublishNewFileConcurrentRaceClean(t *testing.T) {
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("concurrent PublishNewFile left temp files: %v", entries)
 	}
+}
+
+func publishConcurrentByteWorker(t *testing.T, wg *sync.WaitGroup, dest string, id byte, winners chan<- byte) {
+	t.Helper()
+	defer wg.Done()
+	err := PublishNewFile(dest, ".race-*", func(f *os.File) error {
+		return writeWorkerByte(f, id)
+	})
+	if err == nil {
+		winners <- id
+		return
+	}
+	if !errors.Is(err, os.ErrExist) {
+		t.Errorf("worker %d unexpected error: %v", id, err)
+	}
+}
+
+func writeWorkerByte(f *os.File, id byte) error {
+	if _, err := f.Write([]byte{id}); err != nil {
+		return fmt.Errorf("write worker %d: %w", id, err)
+	}
+	return nil
 }
