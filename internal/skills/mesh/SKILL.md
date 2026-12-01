@@ -23,7 +23,7 @@ Start a session only when the user asks. `mesh --host HOST_ID -- CMD` opens a pe
 
 ## Run commands through MCP
 
-In an execution context, use `mesh_run` for a quick command (seconds, not minutes) whose rerun is harmless or whose lost reply you can live with. It answers in one round trip and keeps no receipt. Use `mesh_exec` with a `request_key` when you must know whether the command ran, when it may outlast the call, or when it needs stdin.
+`mesh mcp --identity NAME` exposes `mesh_hosts`, `mesh_sessions`, `mesh_run`, and `mesh_jobs` over stdio. In an execution context opened with `mesh context open`, use `mesh_run` for bounded commands (seconds, not minutes) with bounded output and cancellation support. Use the durable CLI commands (`mesh session create --request-key ...`, `mesh session wait`, `mesh session logs`) when you need keyed receipts, stdin, or long-running jobs.
 
 ## Read services and edit notes
 

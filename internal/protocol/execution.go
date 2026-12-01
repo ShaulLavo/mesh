@@ -36,9 +36,6 @@ const (
 	TypeExecutionRun       = "execution.run"
 	TypeExecutionRunResult = "execution.run.result"
 	TypeWorkerPipeProbe    = "worker.pipe.probe"
-	TypeWorkerLineAttach   = "worker.line.attach"
-	TypeWorkerLineInput    = "worker.line.input"
-	TypeWorkerLineRetire   = "worker.line.retire"
 )
 
 type ExecutionTermination struct {
@@ -113,7 +110,7 @@ func validateExecutionRaw(payload []byte) error {
 const maxExecutionInputPayload = (session.MaxInputBytes+2)/3*4 + 4096
 
 func executionPayloadLimit(kind string) int {
-	if kind == TypeExecutionInput || kind == TypeWorkerLineInput {
+	if kind == TypeExecutionInput {
 		return maxExecutionInputPayload
 	}
 	return 40 << 10
@@ -383,14 +380,14 @@ func IsExecutionControl(kind string) bool {
 }
 
 func isExecutionRequest(kind string) bool {
-	return IsExecutionControl(kind) || kind == TypeWorkerLineInput || kind == TypeWorkerLineRetire
+	return IsExecutionControl(kind)
 }
 
 func validateExecutionBoundField(kind, name string, raw json.RawMessage) error {
 	if kind == TypeExecutionRequest {
 		return fmt.Errorf("execution: unexpected field %s", name)
 	}
-	if (kind == TypeExecutionInput || kind == TypeWorkerLineInput) && name != sessionIDField && name != "instance" {
+	if kind == TypeExecutionInput && name != sessionIDField && name != "instance" {
 		return validateExecutionInputField(name, raw)
 	}
 	if name == sessionIDField || name == "instance" {
@@ -412,7 +409,6 @@ var boundExecutionFields = map[string]struct {
 	kind, also string
 	integer    bool
 }{
-	"writeKey": {kind: TypeWorkerLineRetire},
 	"stream":   {kind: TypeExecutionLogs},
 	"cursor":   {kind: TypeExecutionLogs},
 	"maxBytes": {kind: TypeExecutionLogs, integer: true},
@@ -459,7 +455,7 @@ func validateExecutionRequired(kind string, fields map[string]json.RawMessage) e
 	if kind == TypeExecutionResize {
 		required = append(required, "cols", "rows")
 	}
-	if kind == TypeExecutionInput || kind == TypeWorkerLineInput || kind == TypeWorkerLineRetire {
+	if kind == TypeExecutionInput {
 		required = append(required, "writeKey")
 		if fields["inputOffset"] == nil && (fields["inputBytes"] != nil || fields["inputEOF"] != nil) {
 			return fmt.Errorf("execution: input writes require an offset")

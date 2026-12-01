@@ -18,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -196,21 +195,6 @@ func TestControlDialToClosedPortReportsRefusedConnection(t *testing.T) {
 	defer cancel()
 	_, err := dialControlHost(ctx, host)
 	assertConnectionFailure(t, err, refusedMessage(address), syscall.ECONNREFUSED)
-}
-
-func TestPassiveDialToClosedPortKeepsMCPRetry(t *testing.T) {
-	prepareCommandEnvironment(t)
-	_, hostID := controlFixtureAuthentication(t)
-	address := closedLoopbackAddress(t)
-	host := connectErrorTestHost("ws://" + address + "/mesh")
-	host.MeshIdentity = hostID
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	_, err := dialAgentHost(ctx, host)
-	assertConnectionFailure(t, err, refusedMessage(address), syscall.ECONNREFUSED)
-	if code, retryable := classifyMCPTransportError(err); code != agentapi.HostUnreachable || !retryable {
-		t.Fatalf("MCP classification = %s retryable=%t, want %s retryable", code, retryable, agentapi.HostUnreachable)
-	}
 }
 
 func TestControlDialDeadlineBeforeUpgradeReportsTimeout(t *testing.T) {

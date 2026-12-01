@@ -6,9 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"path/filepath"
 	"sort"
-	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -16,30 +15,34 @@ import (
 	"github.com/shaul/mesh/internal/hostprofile"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/machinename"
-	"github.com/shaul/mesh/internal/mcpnative"
+	meshmcp "github.com/shaul/mesh/internal/mcp"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/session/execution"
+	"github.com/shaul/mesh/internal/session"
+	"github.com/shaul/mesh/internal/transport"
+	"github.com/shaul/mesh/internal/worker"
 )
 
-const defaultMCPContextListBudget = 1 << 20
+const (
+	identityRequiredMessage = "This tool requires an application identity. Start mesh mcp --identity NAME after creating one with mesh mcp identity create NAME."
+	// runReplyGrace allows for the host's hang-up grace and output drain plus one round trip.
+	runReplyGrace = 5 * time.Second
+)
 
 type mcpControls struct {
-	app               *application
-	pool              *mcpHostPool
-	caller            protocol.CallerCredential
-	account           string
-	contextListBudget int
+	app     *application
+	pool    *mcpHostPool
+	caller  protocol.CallerCredential
+	account string
 }
 
 func newMCPControls(app *application, pool *mcpHostPool, caller protocol.CallerCredential) *mcpControls {
 	return &mcpControls{
-		app:               app,
-		pool:              pool,
-		caller:            caller,
-		account:           currentAccountName(),
-		contextListBudget: defaultMCPContextListBudget,
+		app:     app,
+		pool:    pool,
+		caller:  caller,
+		account: currentAccountName(),
 	}
 }
 
@@ -60,12 +63,17 @@ func (c *mcpControls) targetAccount(host HostRecord, info protocol.HostInfo) str
 	return ""
 }
 
-func (c *mcpControls) targetMeta(host HostRecord, info protocol.HostInfo) *mcpnative.TargetMeta {
-	return &mcpnative.TargetMeta{
+func (c *mcpControls) targetMeta(host HostRecord, info protocol.HostInfo) *meshmcp.TargetMeta {
+	return &meshmcp.TargetMeta{
 		HostID:   host.ID,
 		HostName: hostDisplayName(host, info),
 		Account:  c.targetAccount(host, info),
 	}
+}
+
+func (c *mcpControls) identityRequiredOutcome(operation, hostID string) meshmcp.CallOutcome {
+	failure := agentapi.Fail(agentapi.UsageInvalid, operation, hostID, identityRequiredMessage).Err
+	return failOutcome(operation, nil, failure)
 }
 
 func hostCapabilitiesFromInfo(info protocol.HostInfo) *agentapi.HostCapabilities {
@@ -73,24 +81,23 @@ func hostCapabilitiesFromInfo(info protocol.HostInfo) *agentapi.HostCapabilities
 		ExecutionPipe:    info.ExecutionPipeSupported,
 		ExecutionContext: info.ExecutionContextSupported,
 		Files:            info.FilesSupported,
-		MCPHosting:       info.MCPHostingSupported,
 	}
 }
 
-func (c *mcpControls) ListHosts(ctx context.Context, req mcpnative.ListHostsRequest) (mcpnative.CallOutcome, error) {
+func (c *mcpControls) ListHosts(ctx context.Context, req meshmcp.ListHostsRequest) (meshmcp.CallOutcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
 	defer cancel()
 	reader, err := newAgentHostReader("hosts.list", false, req.Cached, c.app)
 	if err != nil {
-		return mcpnative.CallOutcome{}, err
+		return meshmcp.CallOutcome{}, err
 	}
 	hosts, err := LoadHosts()
 	if err != nil {
-		return mcpnative.CallOutcome{}, err
+		return meshmcp.CallOutcome{}, err
 	}
 	local, err := agentLocalHost(reader.state)
 	if err != nil {
-		return mcpnative.CallOutcome{}, err
+		return meshmcp.CallOutcome{}, err
 	}
 	hosts = agentHostsWithLocal(hosts, local)
 	sort.Slice(hosts, func(i, j int) bool { return hosts[i].ID < hosts[j].ID })
@@ -120,7 +127,7 @@ func (c *mcpControls) ListHosts(ctx context.Context, req mcpnative.ListHostsRequ
 	if len(diagnostics) > 0 {
 		status = agentapi.StatusPartial
 	}
-	return mcpnative.CallOutcome{
+	return meshmcp.CallOutcome{
 		Envelope: agentapi.Envelope{Operation: "hosts.list", Status: status, Data: data, Errors: diagnostics},
 	}, nil
 }
@@ -139,11 +146,6 @@ func collectMCPHosts(ctx context.Context, hosts []HostRecord, reader agentHostRe
 }
 
 func readMCPHost(ctx context.Context, host HostRecord, reader agentHostReader, pool *mcpHostPool) agentHostRead {
-	result, _ := readMCPHostWithInfo(ctx, host, reader, pool)
-	return result
-}
-
-func readMCPHostWithInfo(ctx context.Context, host HostRecord, reader agentHostReader, pool *mcpHostPool) (agentHostRead, protocol.HostInfo) {
 	if host.local {
 		return readMCPLocalHost(ctx, host, reader, pool)
 	}
@@ -154,14 +156,12 @@ func readMCPHostWithInfo(ctx context.Context, host HostRecord, reader agentHostR
 		result.errors = append(result.errors, reader.diagnostic(cacheErr, host.ID, agentapi.StateUnavailable))
 	}
 	if reader.cached {
-		return reader.finish(result), protocol.HostInfo{}
+		return reader.finish(result)
 	}
 	reply, info, err := pool.HostContext(ctx, host, reader.full)
 	at := reader.now().UTC()
 	var observation hostprofile.ContextObservation
-	var observedInfo protocol.HostInfo
 	if info != nil {
-		observedInfo = *info
 		observation = hostObservation(*info)
 		result.host.MachineName, result.host.NameShadowed = info.MachineName, machinename.ShadowedByCommand(info.MachineName)
 		result.host.Reachability, result.host.Observed = agentReachable, agentObservation(&observation, at, agentapi.FreshnessLive)
@@ -173,45 +173,45 @@ func readMCPHostWithInfo(ctx context.Context, host HostRecord, reader agentHostR
 			result.host.Reachability = "unreachable"
 		}
 		result.errors = append(result.errors, reader.diagnostic(err, host.ID, agentapi.HostUnreachable))
-		return reader.finish(result), observedInfo
+		return reader.finish(result)
 	}
 	result.host.Declared = contextDeclared(reply, agentapi.FreshnessLive, at)
 	result.liveAccess = true
 	result.errors = append(result.errors, reader.contextProblems(reply, host.ID)...)
 	reader.cacheLive(ctx, host, *info, hostprofile.CachedContext{HostID: host.ID, MeshIdentity: host.MeshIdentity, ReceivedAt: at, Observed: &observation, Context: reply}, &result)
-	return reader.finish(result), observedInfo
+	return reader.finish(result)
 }
 
-func readMCPLocalHost(ctx context.Context, host HostRecord, reader agentHostReader, pool *mcpHostPool) (agentHostRead, protocol.HostInfo) {
+func readMCPLocalHost(ctx context.Context, host HostRecord, reader agentHostReader, pool *mcpHostPool) agentHostRead {
 	result := agentHostRead{host: agentHostBase(host), useful: true}
 	if host.ID == "" {
 		result.host.Reachability = "uninitialized"
 		result.errors = append(result.errors, reader.diagnostic(errors.New("This machine has no Mesh identity yet. Set up Mesh here first with mesh install."), "", agentapi.HostUninitialized))
-		return result, protocol.HostInfo{}
+		return result
 	}
 	trusted := func(id string) bool { return identity.ProfileAdministrator(reader.state, host.ID, id) }
 	reply := hostprofile.ReadContext(reader.config, reader.state, host.ID, trusted, reader.full)
 	result.host.Declared = contextDeclared(reply, agentapi.FreshnessLive, reader.now().UTC())
 	result.errors = reader.contextProblems(reply, host.ID)
 	if reader.cached {
-		return result, protocol.HostInfo{}
+		return result
 	}
 	probe, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	info, err := pool.HostInfo(probe, host)
 	if err != nil {
 		applyLocalProbeFailure(&result, host, reader, err)
-		return result, protocol.HostInfo{}
+		return result
 	}
 	if err := validateContextObservation(info); err != nil {
 		result.errors = append(result.errors, reader.diagnostic(err, host.ID, agentapi.HostUnreachable))
-		return result, info
+		return result
 	}
 	observation := hostObservation(info)
 	result.host.Observed = agentObservation(&observation, reader.now().UTC(), agentapi.FreshnessLive)
 	result.host.Capabilities = hostCapabilitiesFromInfo(info)
 	result.host.Reachability, result.liveAccess = agentReachable, true
-	return result, info
+	return result
 }
 
 func applyLocalProbeFailure(result *agentHostRead, host HostRecord, reader agentHostReader, err error) {
@@ -227,85 +227,16 @@ func applyLocalProbeFailure(result *agentHostRead, host HostRecord, reader agent
 	}
 }
 
-func (c *mcpControls) InspectHost(ctx context.Context, req mcpnative.InspectHostRequest) (mcpnative.CallOutcome, error) {
-	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
-	defer cancel()
-	reader, err := newAgentHostReader("hosts.inspect", true, req.Cached, c.app)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	hosts, err := LoadHosts()
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	host, err := c.resolveMCPHost(ctx, req.Host, hosts, req.Cached)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	result, info := readMCPHostWithInfo(ctx, host, reader, c.pool)
-	if !result.useful && len(result.errors) == 0 {
-		result.errors = append(result.errors, reader.diagnostic(errors.New("No context observation is cached for this machine."), host.ID, agentapi.StateUnavailable))
-	}
-	target := &mcpnative.TargetMeta{HostID: host.ID, HostName: result.host.MachineName, Account: c.targetAccount(host, info)}
-	envelope := agentapi.Envelope{
-		Operation: "hosts.inspect",
-		Status:    agentapi.StatusOK,
-		Data:      agentapi.HostDetail{Host: result.host, Access: reader.access(result, host)},
-		Errors:    result.errors,
-	}
-	if len(result.errors) > 0 {
-		envelope.Status = agentapi.StatusPartial
-	}
-	if !result.useful {
-		envelope.Status, envelope.Data = agentapi.StatusError, nil
-	}
-	return mcpnative.CallOutcome{Envelope: envelope, Target: target, IsError: envelope.Status == agentapi.StatusError}, nil
-}
-
-func (c *mcpControls) WakeHost(ctx context.Context, req mcpnative.WakeHostRequest) (mcpnative.CallOutcome, error) {
-	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
-	defer cancel()
-	hosts, err := LoadHosts()
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	host, err := c.resolveMCPHost(ctx, req.Host, hosts, true)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	target := c.targetMeta(host, protocol.HostInfo{})
-	if c.app.dependencies.Wake != nil {
-		if err := c.app.dependencies.Wake(ctx, host); err != nil {
-			return failOutcome("hosts.wake", target, agentError(err, "hosts.wake", host.ID, agentapi.HostUnreachable)), nil
-		}
-		return okOutcome("hosts.wake", target, mcpnative.WakeResult{HostID: host.ID, MachineName: host.MachineName}), nil
-	}
-	client, err := newWakeClient()
-	if err != nil {
-		return failOutcome("hosts.wake", target, agentError(err, "hosts.wake", host.ID, agentapi.StateUnavailable)), nil
-	}
-	result, err := client.Wake(ctx, wakeTarget(host))
-	if err != nil {
-		return failOutcome("hosts.wake", target, agentError(err, "hosts.wake", host.ID, agentapi.HostUnreachable)), nil
-	}
-	return okOutcome("hosts.wake", target, mcpnative.WakeResult{
-		HostID:        host.ID,
-		MachineName:   host.MachineName,
-		AlreadyOnline: result.AlreadyOnline,
-		Sender:        result.Sender,
-	}), nil
-}
-
-func (c *mcpControls) ListSessions(ctx context.Context, req mcpnative.ListSessionsRequest) (mcpnative.CallOutcome, error) {
+func (c *mcpControls) ListSessions(ctx context.Context, req meshmcp.ListSessionsRequest) (meshmcp.CallOutcome, error) {
 	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
 	defer cancel()
 	cursor, err := parseAgentSessionCursor(req.Page)
 	if err != nil {
-		return mcpnative.CallOutcome{}, err
+		return meshmcp.CallOutcome{}, err
 	}
 	host, err := c.resolveSessionHost(ctx, req.Host)
 	if err != nil {
-		return mcpnative.CallOutcome{}, err
+		return meshmcp.CallOutcome{}, err
 	}
 	target := c.targetMeta(host, protocol.HostInfo{})
 	if cursor != nil && cursor.HostID != host.ID {
@@ -317,346 +248,57 @@ func (c *mcpControls) ListSessions(ctx context.Context, req mcpnative.ListSessio
 	}
 	options := agentSessionOptions{host: req.Host, all: req.All, detail: req.Detail, limit: req.Limit, page: req.Page}
 	page := agentSessionPage(host.ID, snapshot, options, cursor)
-	return mcpnative.CallOutcome{Envelope: envelopeWithOp(agentSessionsList, agentSessionEnvelope(page, snapshot.errors)), Target: target}, nil
+	return meshmcp.CallOutcome{Envelope: envelopeWithOp(agentSessionsList, agentSessionEnvelope(page, snapshot.errors)), Target: target}, nil
 }
 
-func (c *mcpControls) InspectSession(ctx context.Context, req mcpnative.InspectSessionRequest) (mcpnative.CallOutcome, error) {
-	ctx, cancel := context.WithTimeout(ctx, req.Timeout)
+// Run serves mesh_run: one execution.run on the host's pooled connection and
+// its single reply. Nothing is retried and nothing is kept.
+func (c *mcpControls) Run(ctx context.Context, req meshmcp.RunRequest) (meshmcp.CallOutcome, error) {
+	if c.caller == "" {
+		return c.identityRequiredOutcome(meshmcp.RunOperation, req.Context.HostID), nil
+	}
+	host, err := c.resolveExactHostID(req.Context.HostID)
+	if err != nil {
+		return meshmcp.CallOutcome{}, err
+	}
+	control := meshmcp.RunControl(req)
+	control.Caller = c.caller
+	target := &meshmcp.TargetMeta{HostID: host.ID, HostName: HostLabel(host), ContextID: req.Context.String()}
+	if err := validateControlBeforeSend(&control); err != nil {
+		return failOutcome(meshmcp.RunOperation, target, agentapi.Usage(meshmcp.RunOperation, err.Error()).Err), nil
+	}
+	runCtx, cancel := context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+runReplyGrace)
 	defer cancel()
-	host, err := c.resolveSessionHost(ctx, req.Host)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	target := c.targetMeta(host, protocol.HostInfo{})
-	snapshot, err := c.loadSessions(ctx, host, agentSessionsInspect)
-	if err != nil {
-		return failOutcome(agentSessionsInspect, target, agentError(err, agentSessionsInspect, host.ID, agentapi.HostUnreachable)), nil
-	}
-	row, found := findAgentSession(snapshot.rows, req.SessionID)
-	if !found && len(snapshot.errors) > 0 {
-		return failOutcome(agentSessionsInspect, target, snapshot.errors[0]), nil
-	}
-	if !found {
-		return failOutcome(agentSessionsInspect, target, agentapi.Fail(agentapi.SessionNotFound, agentSessionsInspect, req.SessionID, "No such session on this host.").Err), nil
-	}
-	result := agentapi.SessionDetail{Session: agentSessionSummary(row, true), Freshness: snapshot.freshness, LiveState: agentUnavailable}
-	if snapshot.freshness == agentapi.FreshnessCached {
-		return mcpnative.CallOutcome{Envelope: envelopeWithOp(agentSessionsInspect, agentSessionEnvelope(result, snapshot.errors)), Target: target}, nil
-	}
-	cols, lines := 1, 1
-	if req.Preview {
-		cols, lines = 80, 24
-	}
-	inspection, err := c.inspectSession(ctx, host, req.SessionID, cols, lines)
-	if err != nil {
-		failure := agentError(err, agentSessionsInspect, req.SessionID, agentapi.HostUnreachable)
-		if failure.Code == agentapi.SessionNotFound || failure.Code == agentapi.HostIdentityMismatch || failure.Code == agentapi.HostAuthenticationFailed {
-			return failOutcome(agentSessionsInspect, target, failure), nil
-		}
-		snapshot.errors = append(snapshot.errors, failure)
-	} else {
-		applyAgentInspection(&result, inspection, req.Preview)
-	}
-	return mcpnative.CallOutcome{Envelope: envelopeWithOp(agentSessionsInspect, agentSessionEnvelope(result, snapshot.errors)), Target: target}, nil
-}
-
-func (c *mcpControls) ListServices(ctx context.Context, req mcpnative.ListServicesRequest) (mcpnative.CallOutcome, error) {
-	hosts, err := LoadHosts()
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	var target *mcpnative.TargetMeta
-	if strings.TrimSpace(req.Host) != "" {
-		resolveCtx, cancel := context.WithTimeout(ctx, req.Timeout)
-		defer cancel()
-		host, err := c.resolveMCPHost(resolveCtx, req.Host, hosts, false)
-		if err != nil {
-			return mcpnative.CallOutcome{}, err
-		}
-		hosts = []HostRecord{host}
-		target = c.targetMeta(host, protocol.HostInfo{})
-	}
-	envelope, err := c.collectServices(ctx, hosts, req.Timeout)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	envelope = c.withHostedServices(ctx, hosts, envelope, req.Timeout)
-	return mcpnative.CallOutcome{Envelope: envelope, Target: target, IsError: envelope.Status == agentapi.StatusError}, nil
-}
-
-func (c *mcpControls) InspectService(ctx context.Context, req mcpnative.InspectServiceRequest) (mcpnative.CallOutcome, error) {
-	hosts, err := LoadHosts()
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	resolveCtx, cancel := context.WithTimeout(ctx, req.Timeout)
-	defer cancel()
-	host, err := c.resolveMCPHost(resolveCtx, req.Host, hosts, false)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	target := c.targetMeta(host, protocol.HostInfo{})
-	envelope, err := c.collectServices(ctx, []HostRecord{host}, req.Timeout)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	data, ok := envelope.Data.(agentapi.ServicesData)
-	if !ok {
-		envelope.Operation = "services.inspect"
-		return mcpnative.CallOutcome{Envelope: envelope, Target: target, IsError: true}, nil
-	}
-	for _, row := range data.Services {
-		if row.HostID == host.ID && row.Name == req.Name {
-			status := agentapi.StatusOK
-			if len(envelope.Errors) > 0 {
-				status = agentapi.StatusPartial
-			}
-			return mcpnative.CallOutcome{
-				Envelope: agentapi.Envelope{Operation: "services.inspect", Status: status, Data: mcpnative.ServiceDetail{Service: row}, Errors: envelope.Errors},
-				Target:   target,
-			}, nil
-		}
-	}
-	if out, ok := c.inspectHosted(ctx, host, req.Name, req.Timeout, target); ok {
-		return out, nil
-	}
-	return failOutcome("services.inspect", target, agentapi.Fail(agentapi.ServiceNotFound, "services.inspect", req.Name, fmt.Sprintf("No service named %q on host %s.", req.Name, host.ID)).Err), nil
-}
-
-func (c *mcpControls) collectServices(ctx context.Context, hosts []HostRecord, timeout time.Duration) (agentapi.Envelope, error) {
-	if len(hosts) == 0 {
-		return agentapi.Envelope{
-			Operation: "services.list",
-			Status:    agentapi.StatusOK,
-			Data:      agentapi.ServicesData{Services: []agentapi.ServiceRow{}, HostErrors: []agentapi.Error{}},
-			Errors:    []agentapi.Error{},
-		}, nil
-	}
-	hosts, err := agentServiceTargets(ctx, hosts)
-	if err != nil {
-		return agentapi.Envelope{}, err
-	}
-	queryCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cache, cacheErr := openAgentCatalogCache(queryCtx)
-	if cache == nil {
-		cache = &SQLiteCatalogCache{}
-	}
-	defer cache.Close() //nolint:errcheck // read errors are reported separately
-	adapter := &agentServiceCache{cache: cache, err: cacheErr}
-	deadline, _ := queryCtx.Deadline()
-	if time.Until(deadline) <= 0 {
-		return agentapi.Envelope{}, agentapi.Fail(agentapi.StateUnavailable, "services.list", "", "Service cache read exceeded the deadline.")
-	}
-	rows, diagnostics, err := collectServiceCatalogBy(ctx, hosts, deadline, c.listHostServices, adapter)
-	if err != nil {
-		return agentapi.Envelope{}, err
-	}
-	if adapter.err != nil && !serviceCacheWarningReported(diagnostics) {
-		diagnostics[""] = agentapi.Fail(agentapi.StateUnavailable, "services.list", "", adapter.err.Error())
-	}
-	return envelopeWithOp("services.list", servicesEnvelope(rows, diagnostics, hosts, c.app.dependencies.Now().UTC())), nil
-}
-
-func (c *mcpControls) listHostServices(ctx context.Context, host HostRecord) (remoteServiceSnapshot, error) {
-	token, err := loadedServicePolicy(ctx)
-	if err != nil {
-		return remoteServiceSnapshot{}, err
-	}
-	response, info, err := c.pool.ExchangeShort(ctx, host, protocol.Control{Type: protocol.TypeServiceList}, true)
-	if err != nil {
-		return remoteServiceSnapshot{}, err
-	}
-	snapshot, err := decodeRemoteServices(host, response, info)
-	snapshot.Policy = token
-	return snapshot, err
-}
-
-func (c *mcpControls) JobStatus(ctx context.Context, req mcpnative.JobRefRequest) (mcpnative.CallOutcome, error) {
-	control := protocol.Control{
-		Type:      protocol.TypeExecutionInspect,
-		SessionID: req.Job.SessionID,
-		Instance:  req.Job.Instance,
-	}
-	c.attachCaller(&control, req.Context)
-	return c.runJobStateControl(ctx, "sessions.inspect", req.Job.HostID, req.Timeout, control)
-}
-
-func (c *mcpControls) JobWait(ctx context.Context, req mcpnative.JobWaitRequest, notify func(mcpnative.ProgressUpdate)) (mcpnative.CallOutcome, error) {
-	deadline := time.Now().Add(time.Duration(req.WaitMS) * time.Millisecond)
-	host, err := c.resolveExactHostID(req.Job.HostID)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	stopProgress := startWaitProgress(ctx, req.Job, req.WaitMS, notify)
-	defer stopProgress()
-
-	var sentControl protocol.Control
-	response, info, err := c.pool.ExchangeStreamBudgeted(ctx, host, deadline, func(timeoutMS int) protocol.Control {
-		sentControl = protocol.Control{
-			Type:          protocol.TypeExecutionWait,
-			SessionID:     req.Job.SessionID,
-			Instance:      req.Job.Instance,
-			TimeoutMillis: timeoutMS,
-		}
-		c.attachCaller(&sentControl, req.Context)
-		return sentControl
-	})
-	target := c.targetMeta(host, info)
-	if req.Context != nil {
+	resp, info, err := c.pool.ExchangeRun(runCtx, host, control)
+	if info.ID != "" {
+		target = c.targetMeta(host, info)
 		target.ContextID = req.Context.String()
 	}
 	if err != nil {
-		if errors.Is(err, errWaitBudgetExpired) {
-			return okOutcome("sessions.wait", target, mcpnative.JobStateData{
-				Job:    req.Job.String(),
-				Target: *target,
-				State:  mcpnative.JobStateRunning,
-				Wait:   execWaitTimedOut,
-			}), nil
-		}
-		return failOutcome("sessions.wait", target, agentError(err, "sessions.wait", host.ID, agentapi.HostUnreachable)), nil
+		return runTransportFailure(err, host.ID, target), nil
 	}
-	return c.jobStateOutcome("sessions.wait", sentControl, response, host.ID, "", target)
+	if resp.Type == protocol.TypeError {
+		failure := agentapi.Fail(controlAgentCode(resp.ErrorCode), meshmcp.RunOperation, host.ID, resp.Message).Err
+		return failOutcome(meshmcp.RunOperation, target, failure), nil
+	}
+	target.Cwd = resp.ExecutionRun.Cwd
+	return okOutcome(meshmcp.RunOperation, target, meshmcp.BuildRunResult(resp.ExecutionRun, *target)), nil
 }
 
-func startWaitProgress(ctx context.Context, ref mcpnative.JobRef, waitMS int, notify func(mcpnative.ProgressUpdate)) func() {
-	if notify == nil {
-		return func() {}
+// runTransportFailure says nothing ran only when the request provably never
+// left; every later failure leaves the outcome unknown.
+func runTransportFailure(err error, hostID string, target *meshmcp.TargetMeta) meshmcp.CallOutcome {
+	if errors.Is(err, errRunPoolFull) {
+		return failOutcome(meshmcp.RunOperation, target, agentapi.Fail(agentapi.ResourceLimit, meshmcp.RunOperation, hostID, "Every mesh_run slot for this host is busy; nothing ran.").Err)
 	}
-	loopCtx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	total := float64(waitMS)
-	started := time.Now()
-	notify(mcpnative.ProgressUpdate{Progress: 0, Total: &total, Message: "waiting for " + ref.String()})
-	go func() {
-		defer close(done)
-		runWaitProgressLoop(loopCtx, ref, started, total, notify)
-	}()
-	return func() {
-		cancel()
-		<-done
+	if isPreDispatchError(err) || errors.Is(err, transport.ErrDestinationIdentityMismatch) || errors.Is(err, transport.ErrAuthentication) {
+		return failOutcome(meshmcp.RunOperation, target, agentError(err, meshmcp.RunOperation, hostID, agentapi.HostUnreachable))
 	}
+	msg := fmt.Sprintf("The command may or may not have run (%v).", err)
+	return failOutcome(meshmcp.RunOperation, target, agentapi.Fail(agentapi.RequestOutcomeUnknown, meshmcp.RunOperation, hostID, msg).Err)
 }
 
-func runWaitProgressLoop(ctx context.Context, ref mcpnative.JobRef, started time.Time, total float64, notify func(mcpnative.ProgressUpdate)) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	last := float64(0)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			elapsed := min(float64(time.Since(started)/time.Millisecond), total)
-			if elapsed <= last {
-				continue
-			}
-			last = elapsed
-			notify(mcpnative.ProgressUpdate{Progress: elapsed, Total: &total, Message: "waiting for " + ref.String()})
-		}
-	}
-}
-
-func (c *mcpControls) JobOutput(ctx context.Context, req mcpnative.JobOutputRequest) (mcpnative.CallOutcome, error) {
-	callCtx, cancel := context.WithTimeout(ctx, req.Timeout)
-	defer cancel()
-	host, err := c.resolveExactHostID(req.Job.HostID)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	control := protocol.Control{
-		Type:      protocol.TypeExecutionLogs,
-		SessionID: req.Job.SessionID,
-		Instance:  req.Job.Instance,
-		Stream:    req.Stream,
-		Cursor:    req.Cursor,
-		MaxBytes:  req.MaxBytes,
-	}
-	c.attachCaller(&control, req.Context)
-	sent, response, info, err := c.exchangeOutputRead(callCtx, host, control)
-	target := c.targetMeta(host, info)
-	if err != nil {
-		return failOutcome("sessions.logs", target, outputReadError(err, host.ID)), nil
-	}
-	return c.jobOutputOutcome(sent, response, host.ID, target)
-}
-
-// exchangeOutputRead sends one output read on a long-stream slot. A read can
-// wait on a busy stream for its whole deadline, so it must not hold one of the
-// short-control slots that signal and cancel need. The host's wait is what
-// remains of the deadline when the request leaves, less the reply margin.
-func (c *mcpControls) exchangeOutputRead(ctx context.Context, host HostRecord, control protocol.Control) (protocol.Control, protocol.Control, protocol.HostInfo, error) {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return protocol.Control{}, protocol.Control{}, protocol.HostInfo{}, errors.New("output read requires a deadline")
-	}
-	sent := control
-	response, info, err := c.pool.ExchangeStreamBudgeted(ctx, host, deadline, func(timeoutMS int) protocol.Control {
-		sent.TimeoutMillis = min(protocol.MaxExecutionWaitMillis, max(1, timeoutMS-executionReadMarginMillis))
-		return sent
-	})
-	return sent, response, info, err
-}
-
-func outputReadError(err error, hostID string) agentapi.Error {
-	if errors.Is(err, errWaitBudgetExpired) {
-		return agentapi.Fail(agentapi.StateUnavailable, "sessions.logs", hostID, "No connection to the host was free before the read's deadline.").Err
-	}
-	return agentError(err, "sessions.logs", hostID, agentapi.HostUnreachable)
-}
-
-func (c *mcpControls) jobOutputOutcome(control, response protocol.Control, hostID string, target *mcpnative.TargetMeta) (mcpnative.CallOutcome, error) {
-	var pageData *mcpnative.JobOutputData
-	if response.ExecutionPage != nil {
-		page, err := agentExecutionPage(response.ExecutionPage, hostID, control)
-		if err != nil {
-			return failOutcome("sessions.logs", target, agentError(err, "sessions.logs", hostID, agentapi.InternalError)), nil
-		}
-		built := mcpnative.BuildJobOutputData(page, *target)
-		pageData = &built
-	}
-	if response.Type == protocol.TypeError {
-		failure := agentapi.Fail(controlAgentCode(response.ErrorCode), "sessions.logs", hostID, response.Message).Err
-		envelope := agentapi.Envelope{Operation: "sessions.logs", Status: agentapi.StatusError, Errors: []agentapi.Error{failure}}
-		if pageData != nil {
-			envelope.Data = *pageData
-		}
-		return mcpnative.CallOutcome{Envelope: envelope, Target: target, IsError: true}, nil
-	}
-	if response.Type != protocol.TypeExecutionReceipt || pageData == nil {
-		return failOutcome("sessions.logs", target, agentapi.Fail(agentapi.InternalError, "sessions.logs", hostID, "host did not return an output page").Err), nil
-	}
-	return okOutcome("sessions.logs", target, *pageData), nil
-}
-
-func (c *mcpControls) JobReceipt(ctx context.Context, req mcpnative.JobReceiptRequest) (mcpnative.CallOutcome, error) {
-	if req.Context != nil && c.caller == "" {
-		return c.identityRequiredOutcome("sessions.request", req.Context.HostID), nil
-	}
-	callCtx, cancel := context.WithTimeout(ctx, req.Timeout)
-	defer cancel()
-	host, err := c.resolveJobScopeHost(callCtx, req.Host, req.Context)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	control := protocol.Control{
-		Type:       protocol.TypeExecutionRequest,
-		RequestKey: req.RequestKey,
-	}
-	c.attachCaller(&control, req.Context)
-	response, info, err := c.pool.ExchangeShort(callCtx, host, control, false)
-	target := c.targetMeta(host, info)
-	if req.Context != nil {
-		target.ContextID = req.Context.String()
-	}
-	if err != nil {
-		return failOutcome("sessions.request", target, agentError(err, "sessions.request", host.ID, agentapi.HostUnreachable)), nil
-	}
-	return c.jobStateOutcome("sessions.request", control, response, host.ID, req.RequestKey, target)
-}
-
-func (c *mcpControls) ListJobs(ctx context.Context, req mcpnative.ListJobsRequest) (mcpnative.CallOutcome, error) {
+func (c *mcpControls) ListJobs(ctx context.Context, req meshmcp.ListJobsRequest) (meshmcp.CallOutcome, error) {
 	if req.Context != nil && c.caller == "" {
 		return c.identityRequiredOutcome("jobs.list", req.Context.HostID), nil
 	}
@@ -664,7 +306,7 @@ func (c *mcpControls) ListJobs(ctx context.Context, req mcpnative.ListJobsReques
 	defer cancel()
 	host, err := c.resolveJobScopeHost(callCtx, req.Host, req.Context)
 	if err != nil {
-		return mcpnative.CallOutcome{}, err
+		return meshmcp.CallOutcome{}, err
 	}
 	control := protocol.Control{
 		Type:               protocol.TypeExecutionList,
@@ -691,39 +333,44 @@ func (c *mcpControls) ListJobs(ctx context.Context, req mcpnative.ListJobsReques
 	return okOutcome("jobs.list", target, data), nil
 }
 
-func buildExecutionJobListPage(hostID string, receipts []protocol.ExecutionReceipt, nextPage *string) mcpnative.JobListData {
-	items := make([]mcpnative.JobListItem, 0, len(receipts))
+func (c *mcpControls) attachCaller(control *protocol.Control, ctxRef *meshmcp.ContextRef) {
+	if c.caller != "" {
+		control.Caller = c.caller
+	}
+	if ctxRef != nil {
+		control.ExecutionContext = &protocol.ExecutionContextRequest{ContextID: ctxRef.ContextID}
+	}
+}
+
+func validateControlBeforeSend(control *protocol.Control) error {
+	if control.RequestID == "" {
+		control.RequestID = "00000000000000000000000000000000"
+		defer func() { control.RequestID = "" }()
+	}
+	encoded, err := control.Encode()
+	if err != nil {
+		return fmt.Errorf("encode control: %w", err)
+	}
+	if _, err := protocol.DecodeControl(encoded); err != nil {
+		return fmt.Errorf("validate control: %w", err)
+	}
+	return nil
+}
+
+func buildExecutionJobListPage(hostID string, receipts []protocol.ExecutionReceipt, nextPage *string) meshmcp.JobListData {
+	items := make([]meshmcp.JobListItem, 0, len(receipts))
 	for i := range receipts {
 		rec, err := agentExecutionReceipt(&receipts[i], hostID, "")
 		if err != nil {
 			continue
 		}
-		var exitCode *int
-		if rec.Result != nil && rec.Result.Termination.Code != nil {
-			code := *rec.Result.Termination.Code
-			exitCode = &code
-		}
-		handle, err := mcpnative.FormatJobHandle(rec.HostID, rec.SessionID, rec.Instance)
+		handle, err := meshmcp.FormatJobHandle(rec.HostID, rec.SessionID, rec.Instance)
 		if err != nil {
 			continue
 		}
-		var contextHandle string
-		if rec.ContextID != "" {
-			contextHandle = protocol.ContextHandle(rec.HostID, rec.ContextID)
-		}
-		items = append(items, mcpnative.JobListItem{
-			Job:       handle,
-			HostID:    rec.HostID,
-			SessionID: rec.SessionID,
-			Instance:  rec.Instance,
-			ContextID: contextHandle,
-			State:     mcpnative.JobStateFromReceipt(rec),
-			CreatedAt: rec.CreatedAt,
-			ExitCode:  exitCode,
-			Cwd:       rec.Cwd,
-		})
+		items = append(items, jobListItemFromReceipt(handle, rec))
 	}
-	return mcpnative.JobListData{
+	return meshmcp.JobListData{
 		HostID:    hostID,
 		Freshness: agentapi.FreshnessLive,
 		Jobs:      items,
@@ -731,162 +378,36 @@ func buildExecutionJobListPage(hostID string, receipts []protocol.ExecutionRecei
 	}
 }
 
-func (c *mcpControls) JobInput(ctx context.Context, req mcpnative.JobInputRequest) (mcpnative.CallOutcome, error) {
-	if c.caller == "" && req.Kind == execution.KindPTY {
-		return c.identityRequiredOutcome(agentSessionInput, req.Job.HostID), nil
+func jobListItemFromReceipt(handle string, rec *agentapi.ExecutionReceipt) meshmcp.JobListItem {
+	var exitCode *int
+	if rec.Result != nil && rec.Result.Termination.Code != nil {
+		code := *rec.Result.Termination.Code
+		exitCode = &code
 	}
-	callCtx, cancel := context.WithTimeout(ctx, req.Timeout)
-	defer cancel()
-	host, err := c.resolveExactHostID(req.Job.HostID)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
+	var contextHandle string
+	if rec.ContextID != "" {
+		contextHandle = protocol.ContextHandle(rec.HostID, rec.ContextID)
 	}
-	control := protocol.Control{
-		Type:          protocol.TypeExecutionInput,
-		SessionID:     req.Job.SessionID,
-		Instance:      req.Job.Instance,
-		WriteKey:      req.WriteKey,
-		InputOffset:   req.Offset,
-		InputBytes:    req.Data,
-		InputEOF:      req.EOF,
-		ExecutionKind: req.Kind,
+	return meshmcp.JobListItem{
+		Job:       handle,
+		HostID:    rec.HostID,
+		SessionID: rec.SessionID,
+		Instance:  rec.Instance,
+		ContextID: contextHandle,
+		State:     meshmcp.JobStateFromReceipt(rec),
+		CreatedAt: rec.CreatedAt,
+		ExitCode:  exitCode,
+		Cwd:       rec.Cwd,
 	}
-	c.attachCaller(&control, req.Context)
-	response, info, err := c.pool.ExchangeShort(callCtx, host, control, false)
-	target := c.targetMeta(host, info)
-	if err != nil {
-		if req.Offset != nil && !isPreDispatchError(err) {
-			return failOutcome(agentSessionInput, target, agentapi.Fail(agentapi.InputOutcomeUnknown, agentSessionInput, host.ID, "Look up the write_key without offset to recover its receipt.").Err), nil
-		}
-		return failOutcome(agentSessionInput, target, agentError(err, agentSessionInput, host.ID, agentapi.HostUnreachable)), nil
-	}
-	if response.Type == protocol.TypeError {
-		failure := agentapi.Fail(controlAgentCode(response.ErrorCode), agentSessionInput, host.ID, response.Message).Err
-		return failOutcome(agentSessionInput, target, failure), nil
-	}
-	rawReceipt, err := agentExecutionInputData(response, control)
-	if err != nil || rawReceipt == nil {
-		return failOutcome(agentSessionInput, target, agentapi.Fail(agentapi.InternalError, agentSessionInput, host.ID, "host did not return a valid stdin receipt").Err), nil
-	}
-	receipt := response.InputReceipt
-	return okOutcome(agentSessionInput, target, mcpnative.JobInputData{
-		Job:      req.Job.String(),
-		Target:   *target,
-		WriteKey: receipt.WriteKey,
-		Offset:   strconv.FormatUint(receipt.Offset, 10),
-		Length:   receipt.Length,
-		Closed:   receipt.Closed,
-	}), nil
 }
 
-func (c *mcpControls) JobSignal(ctx context.Context, req mcpnative.JobSignalRequest) (mcpnative.CallOutcome, error) {
-	control := protocol.Control{
-		Type:      protocol.TypeExecutionSignal,
-		SessionID: req.Job.SessionID,
-		Instance:  req.Job.Instance,
-		Signal:    req.Signal,
-	}
-	c.attachCaller(&control, req.Context)
-	return c.runJobStateControl(ctx, "sessions.signal", req.Job.HostID, req.Timeout, control)
-}
-
-func (c *mcpControls) JobCancel(ctx context.Context, req mcpnative.JobRefRequest) (mcpnative.CallOutcome, error) {
-	control := protocol.Control{
-		Type:      protocol.TypeExecutionKill,
-		SessionID: req.Job.SessionID,
-		Instance:  req.Job.Instance,
-	}
-	c.attachCaller(&control, req.Context)
-	return c.runJobStateControl(ctx, "sessions.kill", req.Job.HostID, req.Timeout, control)
-}
-
-func (c *mcpControls) JobRemove(ctx context.Context, req mcpnative.JobRefRequest) (mcpnative.CallOutcome, error) {
-	control := protocol.Control{
-		Type:      protocol.TypeExecutionRemove,
-		SessionID: req.Job.SessionID,
-		Instance:  req.Job.Instance,
-	}
-	c.attachCaller(&control, req.Context)
-	return c.runJobStateControl(ctx, "sessions.remove", req.Job.HostID, req.Timeout, control)
-}
-
-func (c *mcpControls) runJobStateControl(ctx context.Context, operation, hostID string, timeout time.Duration, control protocol.Control) (mcpnative.CallOutcome, error) {
-	callCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	host, err := c.resolveExactHostID(hostID)
-	if err != nil {
-		return mcpnative.CallOutcome{}, err
-	}
-	response, info, err := c.pool.ExchangeShort(callCtx, host, control, false)
-	target := c.targetMeta(host, info)
-	if err != nil {
-		return failOutcome(operation, target, agentError(err, operation, host.ID, agentapi.HostUnreachable)), nil
-	}
-	return c.jobStateOutcome(operation, control, response, host.ID, "", target)
-}
-
-func decodeJobStateReceipt(operation string, control, response protocol.Control, hostID, key string, target *mcpnative.TargetMeta) (*mcpnative.JobStateData, *mcpnative.CallOutcome) {
-	if response.ExecutionReceipt == nil {
-		return nil, nil
-	}
-	receipt, err := agentExecutionReceipt(response.ExecutionReceipt, hostID, key)
-	if err != nil {
-		out := failOutcome(operation, target, agentError(err, operation, hostID, agentapi.InternalError))
-		return nil, &out
-	}
-	if control.Instance != "" && (receipt.Instance != control.Instance || receipt.SessionID != control.SessionID) {
-		out := failOutcome(operation, target, agentapi.Fail(agentapi.SessionInstanceMismatch, operation, hostID, "host returned another execution instance").Err)
-		return nil, &out
-	}
-	if receipt.ContextID != "" && target.ContextID == "" {
-		target.ContextID = protocol.ContextHandle(receipt.HostID, receipt.ContextID)
-	}
-	if receipt.Cwd != "" {
-		target.Cwd = receipt.Cwd
-	}
-	ref := mcpnative.JobRef{HostID: receipt.HostID, SessionID: receipt.SessionID, Instance: receipt.Instance}
-	return &mcpnative.JobStateData{
-		Job:        ref.String(),
-		RequestKey: receipt.RequestKey,
-		Target:     *target,
-		State:      mcpnative.JobStateFromReceipt(receipt),
-		Wait:       response.ExecutionWait,
-		Delivery:   response.ExecutionDelivery,
-		Result:     receipt.Result,
-		Receipt:    receipt,
-	}, nil
-}
-
-func (c *mcpControls) jobStateOutcome(operation string, control, response protocol.Control, hostID, key string, target *mcpnative.TargetMeta) (mcpnative.CallOutcome, error) {
-	stateData, failOut := decodeJobStateReceipt(operation, control, response, hostID, key, target)
-	if failOut != nil {
-		return *failOut, nil
-	}
-	if response.Type == protocol.TypeError {
-		failure := agentapi.Fail(controlAgentCode(response.ErrorCode), operation, hostID, response.Message).Err
-		envelope := agentapi.Envelope{Operation: operation, Status: agentapi.StatusError, Errors: []agentapi.Error{failure}}
-		if stateData != nil {
-			envelope.Data = *stateData
-		}
-		return mcpnative.CallOutcome{Envelope: envelope, Target: target, IsError: true}, nil
-	}
-	if response.Type != protocol.TypeExecutionReceipt || stateData == nil {
-		return failOutcome(operation, target, agentapi.Fail(agentapi.InternalError, operation, hostID, "host did not return an execution receipt").Err), nil
-	}
-	return okOutcome(operation, target, *stateData), nil
-}
-
-// resolveJobScopeHost resolves strictly by exact host ID whenever a context
-// handle supplies the target, and otherwise allows machine names or host IDs.
-func (c *mcpControls) resolveJobScopeHost(ctx context.Context, hostArg string, ctxRef *mcpnative.ContextRef) (HostRecord, error) {
+func (c *mcpControls) resolveJobScopeHost(ctx context.Context, hostArg string, ctxRef *meshmcp.ContextRef) (HostRecord, error) {
 	if ctxRef != nil {
 		return c.resolveExactHostID(ctxRef.HostID)
 	}
 	return c.resolveSessionHost(ctx, hostArg)
 }
 
-// resolveExactHostID resolves a host strictly by its exact host ID and never
-// falls back to machine names.
 func (c *mcpControls) resolveExactHostID(hostID string) (HostRecord, error) {
 	hosts, err := LoadHosts()
 	if err != nil {
@@ -919,8 +440,6 @@ func (c *mcpControls) resolveSessionHost(ctx context.Context, value string) (Hos
 	return c.resolveMCPHost(ctx, value, hosts, false)
 }
 
-// resolveMCPHost resolves a machine name or exact host ID, routing any passive
-// name refresh through the per-host pool instead of raw unpooled dials.
 func (c *mcpControls) resolveMCPHost(ctx context.Context, value string, hosts []HostRecord, cached bool) (HostRecord, error) {
 	state, err := paths.StateDirPath()
 	if err != nil {
@@ -1003,22 +522,6 @@ func (c *mcpControls) listRemoteSessions(ctx context.Context, host HostRecord) (
 	return response.Sessions, nil
 }
 
-func (c *mcpControls) inspectSession(ctx context.Context, host HostRecord, id string, cols, rows int) (SessionInspection, error) {
-	if host.local {
-		if !localPersonSession(id) {
-			return SessionInspection{}, agentapi.Fail(agentapi.SessionNotFound, agentSessionsInspect, id, "No such session on this host.")
-		}
-		return inspectAgentLocalSession(ctx, host, id, cols, rows)
-	}
-	response, _, err := c.pool.ExchangeShort(ctx, host, protocol.Control{
-		Type: protocol.TypeInspect, SessionID: id, PreviewCols: cols, PreviewRows: rows, HumanSessionOnly: true,
-	}, true)
-	if err != nil {
-		return SessionInspection{}, err
-	}
-	return validateInspectionResponse(host, id, cols, rows, response)
-}
-
 func hostDisplayName(host HostRecord, info protocol.HostInfo) string {
 	if info.MachineName != "" {
 		return info.MachineName
@@ -1026,15 +529,15 @@ func hostDisplayName(host HostRecord, info protocol.HostInfo) string {
 	return host.MachineName
 }
 
-func okOutcome(operation string, target *mcpnative.TargetMeta, data any) mcpnative.CallOutcome {
-	return mcpnative.CallOutcome{
+func okOutcome(operation string, target *meshmcp.TargetMeta, data any) meshmcp.CallOutcome {
+	return meshmcp.CallOutcome{
 		Envelope: agentapi.Envelope{Operation: operation, Status: agentapi.StatusOK, Data: data, Errors: []agentapi.Error{}},
 		Target:   target,
 	}
 }
 
-func failOutcome(operation string, target *mcpnative.TargetMeta, err agentapi.Error) mcpnative.CallOutcome {
-	return mcpnative.CallOutcome{
+func failOutcome(operation string, target *meshmcp.TargetMeta, err agentapi.Error) meshmcp.CallOutcome {
+	return meshmcp.CallOutcome{
 		Envelope: agentapi.Envelope{Operation: operation, Status: agentapi.StatusError, Errors: []agentapi.Error{err}},
 		Target:   target,
 		IsError:  true,
@@ -1044,4 +547,25 @@ func failOutcome(operation string, target *mcpnative.TargetMeta, err agentapi.Er
 func envelopeWithOp(operation string, envelope agentapi.Envelope) agentapi.Envelope {
 	envelope.Operation = operation
 	return envelope
+}
+
+func localPersonSession(id string) bool {
+	state, err := paths.StateDirPath()
+	if err != nil {
+		return false
+	}
+	if parsed, err := session.ParseID(id); err != nil || parsed != id {
+		return false
+	}
+	return worker.PersonSession(filepath.Join(state, "s", id))
+}
+
+func localPersonSessions(rows []protocol.SessionInfo) []protocol.SessionInfo {
+	kept := make([]protocol.SessionInfo, 0, len(rows))
+	for _, row := range rows {
+		if localPersonSession(row.ID) {
+			kept = append(kept, row)
+		}
+	}
+	return kept
 }

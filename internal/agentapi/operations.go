@@ -39,7 +39,7 @@ type Operation struct {
 	Summary, Example                       string
 }
 
-var Operations = slices.Concat(coreOperations, applicationOperations, mcpHTTPOperations, terminalOperations, mcpServiceOperations)
+var Operations = slices.Concat(coreOperations, applicationOperations, terminalOperations)
 
 var coreOperations = []Operation{
 	{Name: "scope.keygen", Command: "mesh device scope keygen", Implemented: true, Mutates: true, Flags: []Flag{{Name: jsonFlag, Required: true, Summary: jsonFlagSummary}, {Name: keyDirFlag, Value: pathFlagValue, Required: true, Summary: "explicit dedicated credential directory"}}, Summary: "Create a separate metadata credential without enrolling it.", Example: "mesh device scope keygen --key-dir KEY_DIRECTORY --json"},
@@ -70,16 +70,8 @@ var coreOperations = []Operation{
 	{Name: "sessions.signal", Command: "mesh session signal", Args: sessionIDValue, Implemented: true, Network: true, Mutates: true, Flags: executionControlFlags("signal"), Summary: "Signal one exact keyed command instance.", Example: "mesh session signal --host HOST_ID 7K3D --instance INSTANCE --json"},
 	{Name: "sessions.kill", Command: "mesh session kill", Args: sessionIDValue, Implemented: true, Network: true, Mutates: true, Flags: executionControlFlags("kill"), Summary: "Stop one exact keyed command instance.", Example: "mesh session kill --host HOST_ID 7K3D --instance INSTANCE --json"},
 	{Name: "sessions.remove", Command: "mesh session rm", Args: sessionIDValue, Implemented: true, Network: true, Mutates: true, Flags: executionControlFlags("remove"), Summary: "Remove finished output while retaining the creation receipt.", Example: "mesh session rm --host HOST_ID 7K3D --instance INSTANCE --json"},
-	{Name: "hosts.wake", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Mutates: true, Summary: "Send a wake-on-LAN request for an approved host through an online peer.", Example: "mesh_host_wake"},
-	{Name: "services.inspect", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Summary: "Inspect one Mesh serve route on a host without opening its URL.", Example: "mesh_service_inspect"},
 	{Name: "commands.run", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Mutates: true, Summary: "Run one quick command in a context and return its result, with no receipt.", Example: "mesh_run"},
-	{Name: "jobs.list", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Summary: "List caller-owned keyed execution jobs on a host.", Example: "mesh_jobs_list"},
-	{Name: "files.read", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Summary: "Read one page of a regular file on a host as the daemon account.", Example: "mesh_file_read"},
-	{Name: "files.list", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Summary: "List one directory on a host without following symlinks.", Example: "mesh_file_list"},
-	{Name: "files.search", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Summary: "Search text files on a host with a bounded Go regular expression.", Example: "mesh_file_search"},
-	{Name: "files.write", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Mutates: true, Summary: "Replace or create a file on a host atomically at an expected digest.", Example: "mesh_file_write"},
-	{Name: "files.patch", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Mutates: true, Summary: "Apply exact text edits to a file on a host at an expected digest.", Example: "mesh_file_patch"},
-	{Name: "files.copy", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Mutates: true, Summary: "Copy a file or directory between this machine and a host.", Example: "mesh_copy"},
+	{Name: "jobs.list", Command: mcpSurfaceCommand, Implemented: true, MCPOnly: true, Network: true, Summary: "List caller-owned keyed execution jobs on a host.", Example: "mesh_jobs"},
 }
 
 const mcpSurfaceCommand = "mesh mcp"
@@ -89,7 +81,7 @@ var Legacy = []string{"mesh version --json", "mesh app --json", "mesh device ide
 // Classify recognizes implemented entry points before Cobra and deployment initialization.
 func Classify(args []string) string {
 	words := invocationWords(args)
-	if len(words) >= 2 && (words[0] == "serve" || words[0] == "mcp") && words[1] == "list" {
+	if len(words) >= 2 && words[0] == "serve" && words[1] == "list" {
 		words[1] = "ls"
 	}
 	for _, operation := range Operations {
@@ -161,7 +153,7 @@ func valueFlag(arg string) bool {
 	case skillDirFlag, "--leave-key", "--detach-key", hostFlag, "--timeout", fileFlag, expectedRevisionFlag, keyDirFlag, identityFlag, "--permissions", "--expires-at", "--expires-in", "--section", sessionFlag, cursorFlag, limitFlag, "--page", "--request-key", "--kind", "--cwd", "--term", "--format", maxBytesFlag, colsFlag, rowsFlag, instanceFlag, "--stream", "--signal", "--stdin", "--offset", "--write-key", "--base64", "--text":
 		return true
 	}
-	return applicationValueFlag(arg) || mcpHTTPValueFlag(arg) || mcpServiceValueFlag(arg) || mcpGatewayValueFlag(arg)
+	return applicationValueFlag(arg)
 }
 
 func sessionReadFlags(list bool) []Flag {

@@ -104,7 +104,7 @@ func (f *pipeDrainFixture) readers() []*pipeReader {
 }
 
 func (f *pipeDrainFixture) drain(limits pipeDrainLimits) []string {
-	return drainPipe(f.readers(), nil, nil, f.stop, limits)
+	return drainPipe(f.readers(), f.stop, limits)
 }
 
 // stallStream holds the stream's capture lock so its commits cannot finish.
@@ -275,31 +275,5 @@ func TestPipeDrainCutsOffASilentStreamWhileTheOtherStaysBusy(t *testing.T) {
 				t.Fatal("drain did not finish")
 			}
 		})
-	}
-}
-
-// Line mode watches stdout through the line reader, which has its own window.
-func TestPipeDrainCutsOffSilentLineStdoutWhileStderrStaysBusy(t *testing.T) {
-	f := newPipeDrainFixture(t, execution.StreamStderr)
-	active := f.streams[0]
-	stdout, held, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = stdout.Close(); _ = held.Close() })
-	stopWriting := make(chan struct{})
-	f.spawn(func() { keepBusy(active, stopWriting) })
-	lineDone := make(chan struct{})
-	finished := make(chan struct{})
-	f.spawn(func() {
-		defer close(finished)
-		drainPipe(f.readers(), stdout, lineDone, f.stop, pipeDrainLimits{silence: 200 * time.Millisecond, total: time.Minute})
-	})
-	awaitClosed(t, stdout, "line stdout")
-	close(stopWriting)
-	select {
-	case <-finished:
-	case <-time.After(hangCap):
-		t.Fatal("drain did not finish")
 	}
 }

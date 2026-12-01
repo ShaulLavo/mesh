@@ -2068,20 +2068,35 @@ def write_hosts_json(config_dir, ready, host_name):
 
 
 def open_mcp_context(mcp_client, host_id, cwd, run_id, host_name):
-    reply = mcp_client.call_tool(
-        "mesh_context_open",
-        {
-            "host": host_id,
-            "request_key": f"ctx-{run_id}-{host_name}",
-            "cwd": cwd,
-            "shell": "none",
-            "timeout_ms": 30000,
-        },
+    res = subprocess.run(
+        [
+            str(mcp_client.binary),
+            "context",
+            "open",
+            "--host",
+            host_id,
+            "--identity",
+            "bench",
+            "--request-key",
+            f"ctx-{run_id}-{host_name}",
+            "--cwd",
+            cwd,
+            "--shell",
+            "none",
+            "--timeout-ms",
+            "30000",
+            "--json",
+        ],
+        env=mcp_client.env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
         timeout=45.0,
     )
-    if "error" in reply or reply.get("result", {}).get("isError"):
-        raise RuntimeError(f"mesh_context_open failed on {host_name}: {reply}")
-    return reply["result"]["structuredContent"]["data"]["handle"]
+    if res.returncode != 0:
+        raise RuntimeError(f"mesh context open failed on {host_name}: {res.stdout} {res.stderr}")
+    payload = json.loads(res.stdout)
+    return payload["data"]["handle"]
 
 
 def validate_mcp_run_reply(reply):
@@ -2097,10 +2112,10 @@ def validate_mcp_run_reply(reply):
     return data
 
 
-# MESH_TOOL picks the measured tool: "exec" (keyed, durable) or "run" (no
-# receipt). RUN_PACE_SECONDS spaces runs outside the timed region so the
+# MESH_TOOL picks the measured tool: "run" (bounded, no receipt).
+# RUN_PACE_SECONDS spaces runs outside the timed region so the
 # daemon's 10-per-second run rate never refuses a sample.
-MESH_TOOL = "exec"
+MESH_TOOL = "run"
 RUN_PACE_SECONDS = 0.15
 
 
@@ -2871,7 +2886,7 @@ def parse_args(argv=None):
     parser.add_argument("--mac-thread", default=os.environ.get("T3_THREAD_ID", "oneshot-bench"), help="thread ID for mac-queue.ts")
 
     # Internal flags used on remote hosts (agent and cleanup).
-    parser.add_argument("--tool", choices=("exec", "run"), default="exec", help="MCP tool to measure: exec (keyed, durable) or run (no receipt)")
+    parser.add_argument("--tool", choices=("exec", "run"), default="run", help="MCP tool to measure: run (bounded, no receipt)")
     parser.add_argument("--remote-agent", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cleanup-scratch", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--self-clean", action="store_true", help=argparse.SUPPRESS)
