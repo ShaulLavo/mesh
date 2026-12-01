@@ -405,8 +405,15 @@ func TestServeStdioRejectsBatchAfterNegotiating20251125(t *testing.T) {
 	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`+"\n"); err != nil {
 		t.Fatal(err)
 	}
-	// JSON-RPC batching is disallowed after negotiating 2025-11-25.
-	if _, err := io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":2,"method":"ping"}]`+"\n"); err != nil {
+	// JSON-RPC batching is disallowed after negotiating 2025-11-25, including
+	// when the preceding request omitted a trailing newline.
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","id":2,"method":"ping"}`); err != nil {
+		t.Fatal(err)
+	}
+	if !scanner.Scan() || strings.Contains(scanner.Text(), `"error"`) {
+		t.Fatalf("ping without newline failed: text=%q err=%v", scanner.Text(), scanner.Err())
+	}
+	if _, err := io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":3,"method":"ping"}]`+"\n"); err != nil {
 		t.Fatal(err)
 	}
 	select {

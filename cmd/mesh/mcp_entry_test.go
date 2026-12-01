@@ -536,59 +536,109 @@ func assertBackpressuredStdoutEOFExits(t *testing.T, meshBin string, env []strin
 		t.Fatalf("mesh mcp hung after stdin EOF with unread 200 KiB stdout (stderr=%q)", stderr.String())
 	}
 	_ = stdout.Close()
+
+	assertEOFWithPreemptWriteBackpressuredStdoutExits(t, meshBin, env, ctxHandle, workDir)
+}
+
+func assertEOFWithPreemptWriteBackpressuredStdoutExits(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {
+	t.Helper()
+	cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
+	scanner := bufio.NewScanner(stdout)
+	handshakeRawMCPChild(t, stdin, scanner)
+
+	marker := filepath.Join(workDir, "bp-preempt-eof")
+	runCmd := fmt.Sprintf("touch %s && head -c 204800 /dev/zero | tr '\\0' 'c'", marker)
+	line := fmt.Sprintf(
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"output_bytes":262144}}}`+"\n",
+		ctxHandle, runCmd,
+	)
+	if _, err := io.WriteString(stdin, line); err != nil {
+		t.Fatal(err)
+	}
+	waitForFileExists(t, marker)
+	time.Sleep(150 * time.Millisecond)
+
+	// Force the SDK's read loop to issue a synchronous error write while stdout is full,
+	// then close stdin and verify the child still exits 0 promptly.
+	if _, err := io.WriteString(stdin, `{"jsonrpc":"2.0","id":3,"method":"notifications/cancelled","params":"bad"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("expected exit 0 on EOF during blocked preempt write, got %v (stderr=%q)", err, stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("mesh mcp hung after stdin EOF during blocked preempt write (stderr=%q)", stderr.String())
+	}
+	_ = stdout.Close()
+}
+
+type malformedBackpressureCase struct {
+	name            string
+	frame           string
+	closeStdin      bool
+	allowBrokenPipe bool
 }
 
 func assertMalformedFrameWithBackpressuredStdoutExits(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {
 	t.Helper()
-	for _, tc := range []struct {
-		name       string
-		frame      string
-		closeStdin bool
-	}{
+	cases := []malformedBackpressureCase{
 		{name: "invalid_json", frame: "{not-valid-json\n", closeStdin: true},
 		{name: "trailing_space_separator", frame: `{"jsonrpc":"2.0","id":3,"method":"ping"} ` + "\n", closeStdin: true},
 		{name: "invalid_jsonrpc_stdin_open", frame: `{"jsonrpc":"1.0","id":3,"method":"ping"}` + "\n", closeStdin: false},
 		{name: "leading_nbsp_stdin_open", frame: "\u00a0" + `{"jsonrpc":"2.0","id":3,"method":"ping"}` + "\n", closeStdin: false},
 		{name: "malformed_prefix_no_newline_stdin_open", frame: "{not-json", closeStdin: false},
-		{name: "coalesced_bad_with_trailing_bytes", frame: "{bad\n" + strings.Repeat("x", 8192), closeStdin: true},
-	} {
-		cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
-		scanner := bufio.NewScanner(stdout)
-		handshakeRawMCPChild(t, stdin, scanner)
-
-		marker := filepath.Join(workDir, "bp-malformed-"+tc.name)
-		runCmd := fmt.Sprintf("touch %s && head -c 204800 /dev/zero | tr '\\0' 'b'", marker)
-		line := fmt.Sprintf(
-			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"output_bytes":262144}}}`+"\n",
-			ctxHandle, runCmd,
-		)
-		if _, err := io.WriteString(stdin, line); err != nil {
-			t.Fatal(err)
-		}
-		waitForFileExists(t, marker)
-		time.Sleep(150 * time.Millisecond)
-
-		if _, err := io.WriteString(stdin, tc.frame); err != nil {
-			t.Fatal(err)
-		}
-		if tc.closeStdin {
-			if err := stdin.Close(); err != nil {
-				t.Fatal(err)
-			}
-		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
-		select {
-		case err := <-done:
-			if err == nil {
-				t.Fatalf("%s: expected non-zero exit after bad frame with backpressured stdout (stderr=%q)", tc.name, stderr.String())
-			}
-		case <-time.After(3 * time.Second):
-			t.Fatalf("%s: mesh mcp hung after bad frame with unread 200 KiB stdout (stderr=%q)", tc.name, stderr.String())
-		}
-		_ = stdin.Close()
-		_ = stdout.Close()
+		{name: "coalesced_bad_with_trailing_bytes", frame: "{bad\n" + strings.Repeat("x", 8192), closeStdin: true, allowBrokenPipe: true},
 	}
+	for _, tc := range cases {
+		runMalformedFrameBackpressureCase(t, meshBin, env, ctxHandle, workDir, tc)
+	}
+}
+
+func runMalformedFrameBackpressureCase(t *testing.T, meshBin string, env []string, ctxHandle, workDir string, tc malformedBackpressureCase) {
+	t.Helper()
+	cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
+	scanner := bufio.NewScanner(stdout)
+	handshakeRawMCPChild(t, stdin, scanner)
+
+	marker := filepath.Join(workDir, "bp-malformed-"+tc.name)
+	runCmd := fmt.Sprintf("touch %s && head -c 204800 /dev/zero | tr '\\0' 'b'", marker)
+	line := fmt.Sprintf(
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"output_bytes":262144}}}`+"\n",
+		ctxHandle, runCmd,
+	)
+	if _, err := io.WriteString(stdin, line); err != nil {
+		t.Fatal(err)
+	}
+	waitForFileExists(t, marker)
+	time.Sleep(150 * time.Millisecond)
+
+	_, writeErr := io.WriteString(stdin, tc.frame)
+	if writeErr != nil && (!tc.allowBrokenPipe || (!errors.Is(writeErr, syscall.EPIPE) && !errors.Is(writeErr, io.ErrClosedPipe))) {
+		t.Fatal(writeErr)
+	}
+	if tc.closeStdin {
+		_ = stdin.Close()
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("%s: expected non-zero exit after bad frame with backpressured stdout (stderr=%q)", tc.name, stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("%s: mesh mcp hung after bad frame with unread 200 KiB stdout (stderr=%q)", tc.name, stderr.String())
+	}
+	_ = stdin.Close()
+	_ = stdout.Close()
 }
 
 func assertSIGTERMStopsActiveRun(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {

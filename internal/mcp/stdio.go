@@ -40,16 +40,17 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	activeShutdownGates.Store(server, gate)
 	defer activeShutdownGates.Delete(server)
 
-	var eofSeen atomic.Bool
+	var cleanEOF atomic.Bool
 	reader := &batchGuardReader{
 		inner:           stdin,
 		batchDisallowed: &gate.batchDisallowed,
-		atFrameStart:    true,
+		cleanEOF:        &cleanEOF,
+		onReadStop:      cancelWriter,
 	}
 	writer := newCancelableWriter(writerCtx, stdout, triggerShutdown)
 	transport := &stdioShutdownTransport{
 		inner:        &sdkmcp.IOTransport{Reader: reader, Writer: writer},
-		eofSeen:      &eofSeen,
+		cleanEOF:     &cleanEOF,
 		onEOF:        triggerShutdown,
 		onFatalRead:  cancelWriter,
 		onConnClosed: triggerShutdown,
@@ -79,7 +80,7 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 			return fmt.Errorf("mcp: serve stdio: %w", writeErr)
 		}
 		if waitErr != nil {
-			if eofSeen.Load() && errors.Is(waitErr, context.Canceled) {
+			if cleanEOF.Load() && errors.Is(waitErr, context.Canceled) {
 				return nil
 			}
 			return fmt.Errorf("mcp: serve stdio: %w", waitErr)
@@ -195,43 +196,113 @@ func toolOperationName(tool string) string {
 }
 
 // batchGuardReader enforces MCP's post-2025-06-18 ban on JSON-RPC array batches
-// at the byte stream boundary so stdioShutdownConn can observe every SDK read
-// error directly without duplicating the SDK's JSON-RPC parser.
+// at the byte stream boundary and observes raw stdin EOF/read stops so backpressured
+// stdout writes unblock even while the SDK's read loop is blocked in a synchronous
+// error reply.
 type batchGuardReader struct {
 	inner           io.ReadCloser
 	batchDisallowed *atomic.Bool
-	atFrameStart    bool
+	cleanEOF        *atomic.Bool
+	onReadStop      func()
+
+	depth      int
+	inString   bool
+	escaped    bool
+	dirty      bool
+	pendingEOF bool
 }
 
 func (r *batchGuardReader) Read(p []byte) (int, error) {
+	if r.pendingEOF {
+		r.pendingEOF = false
+		return r.finishEOF()
+	}
 	n, err := r.inner.Read(p)
 	if n > 0 && r.hasDisallowedBatch(p[:n]) {
+		r.onReadStop()
 		return 0, errBatchDisallowed
 	}
 	if err == nil {
 		return n, nil
 	}
 	if errors.Is(err, io.EOF) {
-		return n, io.EOF
+		if n > 0 {
+			r.pendingEOF = true
+			return n, nil
+		}
+		return r.finishEOF()
 	}
+	r.onReadStop()
 	return n, fmt.Errorf("read stdio: %w", err)
+}
+
+func (r *batchGuardReader) finishEOF() (int, error) {
+	if r.depth == 0 && !r.inString && !r.dirty {
+		r.cleanEOF.Store(true)
+	}
+	r.onReadStop()
+	return 0, io.EOF
 }
 
 func (r *batchGuardReader) hasDisallowedBatch(chunk []byte) bool {
 	for _, b := range chunk {
-		if b == '\n' || b == '\r' {
-			r.atFrameStart = true
-			continue
-		}
-		if !r.atFrameStart || b == ' ' || b == '\t' {
-			continue
-		}
-		if b == '[' && r.batchDisallowed.Load() {
+		if r.consumeByte(b) {
 			return true
 		}
-		r.atFrameStart = false
 	}
 	return false
+}
+
+func (r *batchGuardReader) consumeByte(b byte) bool {
+	if r.inString {
+		r.consumeStringByte(b)
+		return false
+	}
+	if r.depth == 0 {
+		return r.consumeTopLevelByte(b)
+	}
+	switch b {
+	case '"':
+		r.inString = true
+	case '{', '[':
+		r.depth++
+	case '}', ']':
+		r.depth--
+	}
+	return false
+}
+
+func (r *batchGuardReader) consumeStringByte(b byte) {
+	if r.escaped {
+		r.escaped = false
+		return
+	}
+	if b == '\\' {
+		r.escaped = true
+		return
+	}
+	if b == '"' {
+		r.inString = false
+	}
+}
+
+func (r *batchGuardReader) consumeTopLevelByte(b byte) bool {
+	switch b {
+	case ' ', '\t', '\n', '\r':
+		return false
+	case '[':
+		if r.batchDisallowed.Load() {
+			return true
+		}
+		r.depth = 1
+		return false
+	case '{':
+		r.depth = 1
+		return false
+	default:
+		r.dirty = true
+		return false
+	}
 }
 
 func (r *batchGuardReader) Close() error {
@@ -243,7 +314,7 @@ func (r *batchGuardReader) Close() error {
 
 type stdioShutdownTransport struct {
 	inner        sdkmcp.Transport
-	eofSeen      *atomic.Bool
+	cleanEOF     *atomic.Bool
 	onEOF        func()
 	onFatalRead  func()
 	onConnClosed func()
@@ -256,7 +327,7 @@ func (t *stdioShutdownTransport) Connect(ctx context.Context) (sdkmcp.Connection
 	}
 	return &stdioShutdownConn{
 		Connection:   conn,
-		eofSeen:      t.eofSeen,
+		cleanEOF:     t.cleanEOF,
 		onEOF:        t.onEOF,
 		onFatalRead:  t.onFatalRead,
 		onConnClosed: t.onConnClosed,
@@ -265,7 +336,7 @@ func (t *stdioShutdownTransport) Connect(ctx context.Context) (sdkmcp.Connection
 
 type stdioShutdownConn struct {
 	sdkmcp.Connection
-	eofSeen      *atomic.Bool
+	cleanEOF     *atomic.Bool
 	onEOF        func()
 	onFatalRead  func()
 	onConnClosed func()
@@ -277,8 +348,11 @@ func (c *stdioShutdownConn) Read(ctx context.Context) (jsonrpc.Message, error) {
 		return msg, nil
 	}
 	if errors.Is(err, io.EOF) {
-		c.eofSeen.Store(true)
-		c.onEOF()
+		if c.cleanEOF.Load() {
+			c.onEOF()
+			return nil, io.EOF
+		}
+		c.onFatalRead()
 		return nil, io.EOF
 	}
 	c.onFatalRead()
