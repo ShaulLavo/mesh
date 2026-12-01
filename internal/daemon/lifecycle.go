@@ -245,6 +245,9 @@ func newLifecycle(cfg lifecycleConfig) (*lifecycle, error) {
 		maxPendingCreations: cfg.MaxPendingCreations,
 		maxCreationBytes:    cfg.MaxCreationBytes,
 	}
+	if catalog, ok := cfg.Catalog.(*Catalog); ok {
+		catalog.executionJournal = l.executionJournal
+	}
 	l.standbys = newStandbyPool(cfg.SessionsDir, standbyExecutable(cfg.Executable), l.environment)
 	l.runs = newRunSupervisor()
 	return l, nil
