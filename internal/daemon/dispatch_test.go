@@ -178,11 +178,27 @@ func TestControlDispatchUnknownDisabledAndMalformedFrames(t *testing.T) {
 		t.Fatalf("stray caller reply = %+v", stray)
 	}
 
-	// Stray humanSessionOnly on a non-session control is rejected before dispatch.
+	// Stray humanSessionOnly on a lifecycle control is rejected by lifecycle.
 	client.pushRead(serverControlFrame(t, protocol.Control{Type: protocol.TypeHostInfo, RequestID: "human-1", HumanSessionOnly: true}))
 	human := decodeServerControl(t, client.nextWrite(t))
 	if human.Type != protocol.TypeError || human.RequestID != "human-1" || !strings.Contains(human.Message, "humanSessionOnly") {
 		t.Fatalf("stray humanSessionOnly reply = %+v", human)
+	}
+
+	// Copy control with humanSessionOnly keeps pre-lifecycle handler parity.
+	copyClosePayload, err := json.Marshal(transfer.Request{Action: "close"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.pushRead(serverControlFrame(t, protocol.Control{
+		Type:             protocol.TypeCopyRequest,
+		RequestID:        "human-copy-1",
+		HumanSessionOnly: true,
+		Copy:             copyClosePayload,
+	}))
+	humanCopy := decodeServerControl(t, client.nextWrite(t))
+	if humanCopy.Type != protocol.TypeCopyResult || humanCopy.RequestID != "human-copy-1" {
+		t.Fatalf("copy.request with humanSessionOnly = %+v, want %s", humanCopy, protocol.TypeCopyResult)
 	}
 
 	// Connection remains healthy and serves a subsequent valid request.
@@ -264,6 +280,53 @@ func TestHostInfoWakeOwnedByLifecycleNotDispatcher(t *testing.T) {
 	}
 }
 
+func TestWatchSnapshotDoesNotCacheStaleWakeGrant(t *testing.T) {
+	current := wake.Grant{
+		TargetID:  "host-a",
+		Enabled:   true,
+		Revision:  1,
+		IssuedAt:  time.Now().UTC().Add(-time.Minute),
+		ExpiresAt: time.Now().UTC().Add(time.Hour),
+	}
+	lc := mustLifecycle(t, lifecycleConfig{
+		Catalog:     &serverTestCatalog{},
+		Connector:   failingServerTestConnector(),
+		Host:        storage.Host{ID: "host-a", MeshIdentity: "mesh-key"},
+		SessionsDir: compactSocketTempDir(t),
+		WakeInfo: func() *wake.Grant {
+			copyGrant := current
+			return &copyGrant
+		},
+	})
+	broker := newStateBroker(1, time.Now)
+	broker.hostChanged(lc.declaredHostInfo())
+
+	// Revoke wake without changing host name revision, then reconcile broker.
+	current.Enabled = false
+	current.Revision = 2
+	broker.hostChanged(lc.declaredHostInfo())
+
+	sub, snapshot, err := broker.subscribe(protocol.StateWatch{Topics: []string{protocol.TopicHost}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer broker.unsubscribe(sub)
+	if snapshot.Host == nil {
+		t.Fatal("watch snapshot missing host")
+	}
+	if snapshot.Host.Wake != nil {
+		t.Fatalf("state.watch snapshot cached wake grant %+v, want nil", snapshot.Host.Wake)
+	}
+
+	info, handled, err := lc.HandleControl(context.Background(), protocol.Control{Type: protocol.TypeHostInfo, RequestID: "info-revoked"})
+	if err != nil || !handled || info.Host == nil || info.Host.Wake == nil {
+		t.Fatalf("host.info after revocation = %+v, handled=%v, err=%v", info, handled, err)
+	}
+	if info.Host.Wake.Enabled || info.Host.Wake.Revision != 2 {
+		t.Fatalf("host.info wake = %+v, want disabled revision 2", info.Host.Wake)
+	}
+}
+
 type stubControlHandler struct {
 	replyType string
 	seen      []string
@@ -323,8 +386,11 @@ func TestControlDispatchWireOutcomeParityAllSubsystems(t *testing.T) {
 		{"lifecycle.host_info", protocol.Control{Type: protocol.TypeHostInfo, RequestID: "r-host"}, protocol.TypeHostInfoResult},
 		{"lifecycle.list", protocol.Control{Type: protocol.TypeList, RequestID: "r-list"}, protocol.TypeListed},
 		{"copy.close", protocol.Control{Type: protocol.TypeCopyRequest, RequestID: "r-copy", Copy: copyClosePayload}, protocol.TypeCopyResult},
+		{"copy.close.human_flag", protocol.Control{Type: protocol.TypeCopyRequest, RequestID: "r-copy-h", Copy: copyClosePayload, HumanSessionOnly: true}, protocol.TypeCopyResult},
 		{"host.metrics", protocol.Control{Type: protocol.TypeHostMetrics, RequestID: "r-metrics"}, protocol.TypeHostMetricsResult},
+		{"host.metrics.human_flag", protocol.Control{Type: protocol.TypeHostMetrics, RequestID: "r-metrics-h", HumanSessionOnly: true}, protocol.TypeHostMetricsResult},
 		{"app.request", protocol.Control{Type: protocol.TypeAppRequest, RequestID: "r-app"}, protocol.TypeAppResult},
+		{"app.request.human_flag", protocol.Control{Type: protocol.TypeAppRequest, RequestID: "r-app-h", HumanSessionOnly: true}, protocol.TypeError},
 		{"fleet.hosts", protocol.Control{Type: protocol.TypeFleetHosts, RequestID: "r-fleet"}, protocol.TypeFleetHostsResult},
 		{"fleet.profile.sync", protocol.Control{Type: protocol.TypeFleetProfileSync, RequestID: "r-profile"}, protocol.TypeOK},
 		{"host.context", protocol.Control{Type: protocol.TypeHostContext, RequestID: "r-ctx"}, protocol.TypeHostContextResult},
@@ -334,6 +400,7 @@ func TestControlDispatchWireOutcomeParityAllSubsystems(t *testing.T) {
 		{"execution.list", protocol.Control{Type: protocol.TypeExecutionList, RequestID: "r-exec"}, protocol.TypeExecutionListed},
 		{"context.list.no_caller", protocol.Control{Type: protocol.TypeContextList, RequestID: "r-ctx-list"}, protocol.TypeError},
 		{"fs.read", protocol.Control{Type: protocol.TypeFileRead, RequestID: "r-fs"}, protocol.TypeFileReadResult},
+		{"fs.read.human_flag", protocol.Control{Type: protocol.TypeFileRead, RequestID: "r-fs-h", HumanSessionOnly: true}, protocol.TypeFileReadResult},
 	}
 
 	for _, tc := range cases {

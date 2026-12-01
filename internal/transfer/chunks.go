@@ -90,11 +90,6 @@ func readUploadChunk(ctx context.Context, reader io.Reader, buffer []byte) (int,
 // Download receives bounded chunks in order and writes them to writer. The
 // returned count is the number of bytes written before completion or error.
 func Download(ctx context.Context, writer io.Writer, receive func(context.Context, int64) (Chunk, error)) (int64, error) {
-	return DownloadBounded(ctx, writer, 0, receive)
-}
-
-// DownloadBounded is Download with an optional total byte cap (when maxBytes > 0).
-func DownloadBounded(ctx context.Context, writer io.Writer, maxBytes int64, receive func(context.Context, int64) (Chunk, error)) (int64, error) {
 	var offset int64
 	for {
 		if err := ctx.Err(); err != nil {
@@ -104,7 +99,7 @@ func DownloadBounded(ctx context.Context, writer io.Writer, maxBytes int64, rece
 		if err != nil {
 			return offset, fmt.Errorf("transfer: receive download chunk at %d: %w", offset, err)
 		}
-		if err := validateDownloadChunk(chunk, offset, maxBytes); err != nil {
+		if err := validateDownloadChunk(chunk, offset); err != nil {
 			return offset, err
 		}
 		offset, err = writeDownloadChunk(ctx, writer, offset, chunk.Data)
@@ -117,7 +112,7 @@ func DownloadBounded(ctx context.Context, writer io.Writer, maxBytes int64, rece
 	}
 }
 
-func validateDownloadChunk(chunk Chunk, offset, maxBytes int64) error {
+func validateDownloadChunk(chunk Chunk, offset int64) error {
 	if len(chunk.Data) > ChunkSize {
 		return ErrChunkTooLarge
 	}
@@ -126,9 +121,6 @@ func validateDownloadChunk(chunk Chunk, offset, maxBytes int64) error {
 	}
 	if int64(len(chunk.Data)) > math.MaxInt64-offset {
 		return ErrOffsetOverflow
-	}
-	if maxBytes > 0 && offset+int64(len(chunk.Data)) > maxBytes {
-		return ErrSizeLimit
 	}
 	return nil
 }

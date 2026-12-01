@@ -61,6 +61,31 @@ func StageChunkAt(file *os.File, offset, expectedOffset int64, data []byte, poli
 	if err := ValidateChunk(offset, expectedOffset, len(data), policy); err != nil {
 		return expectedOffset, err
 	}
+	return writeChunkAt(file, offset, expectedOffset, data)
+}
+
+// StageFileChunk validates one sequential chunk before opening path for writing
+// at offset, returning the updated offset.
+func StageFileChunk(path string, offset, expectedOffset int64, data []byte, policy ChunkPolicy) (int64, error) {
+	if err := ValidateChunk(offset, expectedOffset, len(data), policy); err != nil {
+		return expectedOffset, err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY, 0o600) //nolint:gosec // Caller supplies an already-validated local staging path.
+	if err != nil {
+		return expectedOffset, fmt.Errorf("transfer: open staging file: %w", err)
+	}
+	next, writeErr := writeChunkAt(file, offset, expectedOffset, data)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return expectedOffset, writeErr
+	}
+	if closeErr != nil {
+		return expectedOffset, fmt.Errorf("transfer: close staging file: %w", closeErr)
+	}
+	return next, nil
+}
+
+func writeChunkAt(file *os.File, offset, expectedOffset int64, data []byte) (int64, error) {
 	n, err := file.WriteAt(data, offset)
 	if err != nil {
 		return expectedOffset, fmt.Errorf("transfer: stage chunk at %d: %w", offset, err)
@@ -101,24 +126,14 @@ func VerifyFileDigest(ctx context.Context, file *os.File, expectedHex string, ma
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
-	if maxBytes > 0 {
-		info, err := file.Stat()
-		if err != nil {
-			return fmt.Errorf("transfer: stat archive: %w", err)
-		}
-		if info.Size() > maxBytes {
-			return ErrSizeLimit
-		}
+	if err := checkFileSizeLimit(file, maxBytes); err != nil {
+		return err
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("transfer: rewind archive: %w", err)
 	}
 	hash := sha256.New()
-	var reader io.Reader = contextReader{ctx: ctx, reader: file}
-	if maxBytes > 0 {
-		reader = io.LimitReader(reader, maxBytes+1)
-	}
-	written, err := io.Copy(hash, reader)
+	written, err := io.Copy(hash, boundedArchiveReader(ctx, file, maxBytes))
 	if err != nil {
 		return fmt.Errorf("transfer: hash archive: %w", err)
 	}
@@ -133,6 +148,28 @@ func VerifyFileDigest(ctx context.Context, file *os.File, expectedHex string, ma
 		return fmt.Errorf("transfer: rewind archive after verify: %w", err)
 	}
 	return nil
+}
+
+func checkFileSizeLimit(file *os.File, maxBytes int64) error {
+	if maxBytes <= 0 {
+		return nil
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("transfer: stat archive: %w", err)
+	}
+	if info.Size() > maxBytes {
+		return ErrSizeLimit
+	}
+	return nil
+}
+
+func boundedArchiveReader(ctx context.Context, file *os.File, maxBytes int64) io.Reader {
+	reader := io.Reader(contextReader{ctx: ctx, reader: file})
+	if maxBytes > 0 && maxBytes < math.MaxInt64 {
+		return io.LimitReader(reader, maxBytes+1)
+	}
+	return reader
 }
 
 // VerifyPathDigest opens path and verifies its optional maxBytes cap and

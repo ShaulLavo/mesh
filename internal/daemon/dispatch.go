@@ -318,22 +318,51 @@ func (s *clientServer) dispatchControl(ctx context.Context, session *clientSessi
 	if err := rejectStrayCaller(request); err != nil {
 		return writeOrWrapClientError(ctx, session.relay, request, err, "report stray application caller")
 	}
-	if err := rejectStrayHumanSessionOnly(request); err != nil {
-		operation := fmt.Sprintf("report %s error %v", request.Type, err)
-		return writeOrWrapClientError(ctx, session.relay, request, err, operation)
-	}
 	if stream, ok := s.dispatcher.lookupStream(request.Type); ok {
 		handled, terminate, err := stream(ctx, session, request)
 		if handled {
 			return terminate, err
 		}
 	}
+	if request.Type == protocol.TypeCopyRequest || request.Type == protocol.TypeHostMetrics {
+		return s.dispatchPreLifecycleUnary(ctx, session, request)
+	}
+	if request.HumanSessionOnly && s.lifecycle != nil {
+		response, handled, requestErr := s.lifecycle.HandleControl(ctx, request)
+		if handled || requestErr != nil {
+			return s.writeUnaryOutcome(ctx, session, request, response, requestErr)
+		}
+	}
+	return s.dispatchUnary(ctx, session, request)
+}
+
+func (s *clientServer) dispatchPreLifecycleUnary(ctx context.Context, session *clientSession, request protocol.Control) (bool, error) {
 	if unary, ok := s.dispatcher.lookupUnary(request.Type); ok {
 		response, handled, requestErr := unary(ctx, session, request)
 		if handled || requestErr != nil {
 			return s.writeUnaryOutcome(ctx, session, request, response, requestErr)
 		}
 	}
+	if request.HumanSessionOnly && s.lifecycle != nil {
+		response, handled, requestErr := s.lifecycle.HandleControl(ctx, request)
+		if handled || requestErr != nil {
+			return s.writeUnaryOutcome(ctx, session, request, response, requestErr)
+		}
+	}
+	return s.writeUnknownControl(ctx, session, request)
+}
+
+func (s *clientServer) dispatchUnary(ctx context.Context, session *clientSession, request protocol.Control) (bool, error) {
+	if unary, ok := s.dispatcher.lookupUnary(request.Type); ok {
+		response, handled, requestErr := unary(ctx, session, request)
+		if handled || requestErr != nil {
+			return s.writeUnaryOutcome(ctx, session, request, response, requestErr)
+		}
+	}
+	return s.writeUnknownControl(ctx, session, request)
+}
+
+func (s *clientServer) writeUnknownControl(ctx context.Context, session *clientSession, request protocol.Control) (bool, error) {
 	unknownErr := fmt.Errorf("%w %q", errUnknownControl, request.Type)
 	operation := fmt.Sprintf("report unknown control %q", request.Type)
 	return writeOrWrapClientError(ctx, session.relay, request, unknownErr, operation)
@@ -360,16 +389,4 @@ func writeOrWrapClientError(ctx context.Context, relay *clientRelay, request pro
 		return true, clientOperationError(ctx, operation, err)
 	}
 	return false, nil
-}
-
-func rejectStrayHumanSessionOnly(request protocol.Control) error {
-	if !request.HumanSessionOnly {
-		return nil
-	}
-	switch request.Type {
-	case protocol.TypeList, protocol.TypeInspect, protocol.TypeHibernate:
-		return nil
-	default:
-		return fmt.Errorf("daemon: %s does not take humanSessionOnly", request.Type)
-	}
 }

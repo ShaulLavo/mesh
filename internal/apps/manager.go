@@ -667,20 +667,9 @@ func (r *Runtime) handleUploadChunk(ctx context.Context, q Request) (Result, err
 		return Result{}, errors.New("app: upload already completed")
 	}
 	policy := transfer.ChunkPolicy{MaxBytes: st.MaxBytes.Bytes(), AllowEmpty: true}
-	if err := transfer.ValidateChunk(q.Offset, st.Size, len(q.Data), policy); err != nil {
-		return Result{}, mapAppChunkError(err, q.Offset, st.Size)
-	}
-	file, err := os.OpenFile(r.uploadPath(q.UploadID), os.O_WRONLY, 0o600)
+	nextSize, err := transfer.StageFileChunk(r.uploadPath(q.UploadID), q.Offset, st.Size, q.Data, policy)
 	if err != nil {
-		return Result{}, fmt.Errorf("app: open upload file: %w", err)
-	}
-	nextSize, writeErr := transfer.StageChunkAt(file, q.Offset, st.Size, q.Data, policy)
-	closeErr := file.Close()
-	if writeErr != nil {
-		return Result{}, mapAppChunkError(writeErr, q.Offset, st.Size)
-	}
-	if closeErr != nil {
-		return Result{}, fmt.Errorf("app: close upload file: %w", closeErr)
+		return Result{}, mapAppChunkError(err, q.Offset, st.Size)
 	}
 	st.Size = nextSize
 	row.StateJSON = encodeUploadState(st)

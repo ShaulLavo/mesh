@@ -162,6 +162,9 @@ func TestVerifyFileDigestAndCaps(t *testing.T) {
 	if err := VerifyPathDigest(context.Background(), path, goodHex, int64(len(data))); err != nil {
 		t.Fatalf("VerifyPathDigest valid: %v", err)
 	}
+	if err := VerifyFileDigest(context.Background(), file, goodHex, math.MaxInt64); err != nil {
+		t.Fatalf("VerifyFileDigest at math.MaxInt64 cap: %v", err)
+	}
 	if err := VerifyFileDigest(context.Background(), file, goodHex, int64(len(data))-1); !errors.Is(err, ErrSizeLimit) {
 		t.Fatalf("over-cap VerifyFileDigest = %v, want %v", err, ErrSizeLimit)
 	}
@@ -179,16 +182,22 @@ func TestVerifyFileDigestAndCaps(t *testing.T) {
 	}
 }
 
-func TestDownloadBoundedEnforcesCap(t *testing.T) {
-	var buf bytes.Buffer
-	written, err := DownloadBounded(context.Background(), &buf, 10, func(_ context.Context, offset int64) (Chunk, error) {
-		if offset == 0 {
-			return Chunk{Data: []byte("123456")}, nil
-		}
-		return Chunk{Data: []byte("78901"), Done: true}, nil
-	})
-	if !errors.Is(err, ErrSizeLimit) || written != 6 {
-		t.Fatalf("DownloadBounded over-cap = (%d, %v), want (6, %v)", written, err, ErrSizeLimit)
+func TestStageFileChunkValidatesBeforeOpen(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.bin")
+	if _, err := StageFileChunk(missing, 5, 0, []byte("x"), ChunkPolicy{MaxBytes: 10}); !errors.Is(err, ErrOffsetMismatch) {
+		t.Fatalf("StageFileChunk invalid offset on missing file = %v, want %v", err, ErrOffsetMismatch)
+	}
+	path := filepath.Join(t.TempDir(), "staged.bin")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	next, err := StageFileChunk(path, 0, 0, []byte("hello"), ChunkPolicy{MaxBytes: 10, AllowEmpty: true})
+	if err != nil || next != 5 {
+		t.Fatalf("StageFileChunk = (%d, %v), want (5, nil)", next, err)
+	}
+	got, err := os.ReadFile(path) //nolint:gosec // Test reads file inside t.TempDir().
+	if err != nil || !bytes.Equal(got, []byte("hello")) {
+		t.Fatalf("staged bytes = %q, err=%v", got, err)
 	}
 }
 

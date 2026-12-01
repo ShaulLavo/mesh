@@ -298,9 +298,11 @@ func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
 	t.Setenv("MESH_CONFIG_DIR", configDir)
 
 	daemonCtx, cancelDaemon := context.WithCancel(t.Context())
-	daemonDone := make(chan error, 1)
+	daemonExited := make(chan struct{})
+	var daemonErr error
 	go func() {
-		daemonDone <- meshdaemon.Run(daemonCtx, meshdaemon.Config{
+		defer close(daemonExited)
+		daemonErr = meshdaemon.Run(daemonCtx, meshdaemon.Config{
 			StateDir:    stateDir,
 			ConfigDir:   configDir,
 			TailnetPort: 0,
@@ -310,7 +312,7 @@ func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
 	t.Cleanup(func() {
 		cancelDaemon()
 		select {
-		case <-daemonDone:
+		case <-daemonExited:
 		case <-time.After(5 * time.Second):
 		}
 	})
@@ -322,8 +324,8 @@ func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
 			break
 		}
 		select {
-		case err := <-daemonDone:
-			t.Fatalf("local daemon exited early: %v", err)
+		case <-daemonExited:
+			t.Fatalf("local daemon exited early: %v", daemonErr)
 		default:
 		}
 		if time.Now().After(deadline) {
@@ -346,12 +348,15 @@ func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
 	if _, _, err := executeCommand(t, Dependencies{}, "ls"); err != nil {
 		t.Fatalf("ls against local daemon failed: %v", err)
 	}
+	if _, _, err := executeCommand(t, Dependencies{}, "ls", "--daemon"); err != nil {
+		t.Fatalf("ls --daemon against local daemon failed: %v", err)
+	}
 
 	cancelDaemon()
 	select {
-	case err := <-daemonDone:
-		if err != nil {
-			t.Fatalf("local daemon shutdown failed: %v", err)
+	case <-daemonExited:
+		if daemonErr != nil {
+			t.Fatalf("local daemon shutdown failed: %v", daemonErr)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("local daemon did not shut down within 5s")
