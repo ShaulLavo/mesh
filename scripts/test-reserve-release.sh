@@ -223,7 +223,8 @@ esac
 step_root=$test_root/step
 mkdir -p "$step_root/scripts"
 git -C "$step_root" init -q
-git -C "$step_root" commit -q --allow-empty -m "fixture pinned tool source"
+git -C "$step_root" -c user.name=test -c user.email=test@example.invalid \
+  commit -q --allow-empty -m "fixture pinned tool source"
 step_tool_sha=$(git -C "$step_root" rev-parse HEAD)
 printf '%s\n' "$reserve_run" >"$step_root/run.sh"
 cat >"$step_root/scripts/reserve-release.sh" <<'RESERVE'
