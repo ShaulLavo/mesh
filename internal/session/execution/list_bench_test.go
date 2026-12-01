@@ -71,6 +71,13 @@ func BenchmarkJournalListKeyedAdmission(b *testing.B) {
 	}
 	b.Cleanup(func() { _ = j.Close() })
 	query, key := seedListReceipts(b, root, 9998)
+	receipt, err := j.readRecord(key.Hash())
+	if err != nil {
+		b.Fatal(err)
+	}
+	if err := j.prepareAttempt(receipt.Binding, acceptHooks{}); err != nil {
+		b.Fatal(err)
+	}
 	if _, err := j.ListPage(b.Context(), query, nil); err != nil {
 		b.Fatal(err)
 	}
@@ -86,10 +93,6 @@ func BenchmarkJournalListKeyedAdmission(b *testing.B) {
 		})
 	})
 	b.Run("write", func(b *testing.B) {
-		receipt, err := j.readRecord(key.Hash())
-		if err != nil {
-			b.Fatal(err)
-		}
 		benchmarkListWork(b, j, func() {
 			if err := j.MarkKill(b.Context(), receipt.Binding); err != nil {
 				b.Fatal(err)
