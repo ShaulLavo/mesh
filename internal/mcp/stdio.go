@@ -3,7 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -12,31 +12,35 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const maxJSONNestingDepth = 64
+var activeShutdownGates sync.Map // map[*sdkmcp.Server]*shutdownGate
 
-var activeShutdownChannels sync.Map // map[*sdkmcp.Server]<-chan struct{}
-
-// ServeStdio runs server over stdio using the pinned SDK's newline-delimited JSON
-// framing, canceling in-flight handler contexts and unblocking backpressured stdout
+// ServeStdio runs server over stdio using the pinned SDK's IOTransport directly
+// (preserving the concrete SDK connection and negotiated protocol version rules),
+// while canceling in-flight handler contexts and unblocking backpressured stdout
 // writes on context cancellation (SIGINT/SIGTERM) or stdin EOF.
 func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser, stdout io.Writer) error {
 	shutdownCtx, cancelShutdown := context.WithCancel(ctx)
-	defer cancelShutdown()
-
-	activeShutdownChannels.Store(server, shutdownCtx.Done())
-	defer activeShutdownChannels.Delete(server)
-
-	writer := newCancelableWriter(shutdownCtx, stdout, cancelShutdown)
-	var eofSeen atomic.Bool
-	transport := &stdioShutdownTransport{
-		inner:          &sdkmcp.IOTransport{Reader: stdin, Writer: writer},
-		cancelShutdown: cancelShutdown,
-		eofSeen:        &eofSeen,
+	gate := newShutdownGate()
+	triggerShutdown := func() {
+		gate.close()
+		cancelShutdown()
 	}
+	defer triggerShutdown()
+
+	activeShutdownGates.Store(server, gate)
+	defer activeShutdownGates.Delete(server)
+
+	var eofSeen atomic.Bool
+	reader := &eofCancelReader{
+		inner:    stdin,
+		eofSeen:  &eofSeen,
+		onCancel: triggerShutdown,
+	}
+	writer := newCancelableWriter(shutdownCtx, stdout, triggerShutdown)
+	transport := &sdkmcp.IOTransport{Reader: reader, Writer: writer}
 
 	session, err := server.Connect(shutdownCtx, transport, nil)
 	if err != nil {
@@ -51,43 +55,85 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 
 	select {
 	case <-ctx.Done():
-		cancelShutdown()
+		triggerShutdown()
 		_ = session.Close()
 		<-ssClosed
 		return fmt.Errorf("mcp: serve stdio: %w", ctx.Err())
 	case waitErr := <-ssClosed:
-		cancelShutdown()
+		triggerShutdown()
 		_ = writer.Close()
 		if writeErr := writer.writeError(); writeErr != nil {
 			return fmt.Errorf("mcp: serve stdio: %w", writeErr)
 		}
-		if eofSeen.Load() {
+		if eofSeen.Load() && waitErr == nil {
 			return nil
 		}
 		if waitErr != nil {
+			if eofSeen.Load() && errors.Is(waitErr, context.Canceled) {
+				return nil
+			}
 			return fmt.Errorf("mcp: serve stdio: %w", waitErr)
 		}
 		return nil
 	}
 }
 
+type shutdownGate struct {
+	mu      sync.Mutex
+	closed  bool
+	nextID  uint64
+	cancels map[uint64]context.CancelFunc
+}
+
+func newShutdownGate() *shutdownGate {
+	return &shutdownGate{cancels: make(map[uint64]context.CancelFunc)}
+}
+
+func (g *shutdownGate) register(cancel context.CancelFunc) func() {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		cancel()
+		return func() {}
+	}
+	g.nextID++
+	id := g.nextID
+	g.cancels[id] = cancel
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		delete(g.cancels, id)
+		g.mu.Unlock()
+	}
+}
+
+func (g *shutdownGate) close() {
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return
+	}
+	g.closed = true
+	pending := g.cancels
+	g.cancels = nil
+	g.mu.Unlock()
+	for _, cancel := range pending {
+		cancel()
+	}
+}
+
 func shutdownContextMiddleware(server *sdkmcp.Server) sdkmcp.Middleware {
 	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
-			raw, ok := activeShutdownChannels.Load(server)
+			raw, ok := activeShutdownGates.Load(server)
 			if !ok {
 				return next(ctx, method, req)
 			}
-			shutdownDone := raw.(<-chan struct{})
+			gate := raw.(*shutdownGate)
 			callCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
-			go func() {
-				select {
-				case <-shutdownDone:
-					cancel()
-				case <-callCtx.Done():
-				}
-			}()
+			unregister := gate.register(cancel)
+			defer unregister()
 			return next(callCtx, method, req)
 		}
 	}
@@ -103,13 +149,12 @@ func strictToolArgsMiddleware() sdkmcp.Middleware {
 			if !ok || callReq.Params == nil || len(callReq.Params.Arguments) == 0 {
 				return next(ctx, method, req)
 			}
-			if err := validateNoDuplicateJSONKeys(callReq.Params.Arguments); err != nil {
+			if !jsontext.Value(callReq.Params.Arguments).IsValid() {
 				op := toolOperationName(callReq.Params.Name)
-				res, env, resErr := usageResult(op, err)
+				res, _, resErr := usageResult(op, errors.New("invalid or duplicate JSON argument keys"))
 				if resErr != nil {
 					return nil, resErr
 				}
-				res.StructuredContent = env
 				return res, nil
 			}
 			return next(ctx, method, req)
@@ -132,119 +177,33 @@ func toolOperationName(tool string) string {
 	}
 }
 
-func validateNoDuplicateJSONKeys(raw json.RawMessage) error {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := validateJSONValue(dec, 0); err != nil {
-		return err
-	}
-	if tok, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("unexpected trailing JSON token %v", tok)
-	}
-	return nil
+type eofCancelReader struct {
+	inner    io.ReadCloser
+	eofSeen  *atomic.Bool
+	onCancel func()
 }
 
-func validateJSONValue(dec *json.Decoder, depth int) error {
-	if depth > maxJSONNestingDepth {
-		return fmt.Errorf("arguments exceed maximum JSON nesting depth")
+func (r *eofCancelReader) Read(p []byte) (int, error) {
+	n, err := r.inner.Read(p)
+	if err == nil {
+		return n, nil
 	}
-	tok, err := dec.Token()
-	if err != nil {
-		return fmt.Errorf("invalid JSON arguments: %w", err)
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	if delim == '{' {
-		return validateJSONObject(dec, depth+1)
-	}
-	if delim == '[' {
-		return validateJSONArray(dec, depth+1)
-	}
-	return fmt.Errorf("unexpected JSON delimiter %q", delim)
-}
-
-func validateJSONObject(dec *json.Decoder, depth int) error {
-	seen := make(map[string]struct{})
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return fmt.Errorf("invalid JSON object key: %w", err)
+	if errors.Is(err, io.EOF) {
+		if n > 0 {
+			return n, nil
 		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return fmt.Errorf("JSON object key must be a string")
-		}
-		if _, exists := seen[key]; exists {
-			return fmt.Errorf("duplicate JSON argument key %q", key)
-		}
-		seen[key] = struct{}{}
-		if err := validateJSONValue(dec, depth); err != nil {
-			return err
-		}
+		r.eofSeen.Store(true)
+		r.onCancel()
+		return 0, io.EOF
 	}
-	endTok, err := dec.Token()
-	if err != nil || endTok != json.Delim('}') {
-		return fmt.Errorf("unterminated JSON object")
-	}
-	return nil
+	r.onCancel()
+	return n, fmt.Errorf("read stdio: %w", err)
 }
 
-func validateJSONArray(dec *json.Decoder, depth int) error {
-	for dec.More() {
-		if err := validateJSONValue(dec, depth); err != nil {
-			return err
-		}
-	}
-	endTok, err := dec.Token()
-	if err != nil || endTok != json.Delim(']') {
-		return fmt.Errorf("unterminated JSON array")
-	}
-	return nil
-}
-
-type stdioShutdownTransport struct {
-	inner          sdkmcp.Transport
-	cancelShutdown context.CancelFunc
-	eofSeen        *atomic.Bool
-}
-
-func (t *stdioShutdownTransport) Connect(ctx context.Context) (sdkmcp.Connection, error) {
-	conn, err := t.inner.Connect(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("connect stdio transport: %w", err)
-	}
-	return &stdioShutdownConn{
-		Connection:     conn,
-		cancelShutdown: t.cancelShutdown,
-		eofSeen:        t.eofSeen,
-	}, nil
-}
-
-type stdioShutdownConn struct {
-	sdkmcp.Connection
-	cancelShutdown context.CancelFunc
-	eofSeen        *atomic.Bool
-}
-
-func (c *stdioShutdownConn) Read(ctx context.Context) (jsonrpc.Message, error) {
-	msg, err := c.Connection.Read(ctx)
-	if err != nil {
-		c.cancelShutdown()
-		if errors.Is(err, io.EOF) {
-			c.eofSeen.Store(true)
-			return nil, io.EOF
-		}
-		return nil, fmt.Errorf("read stdio message: %w", err)
-	}
-	return msg, nil
-}
-
-func (c *stdioShutdownConn) Close() error {
-	c.cancelShutdown()
-	if err := c.Connection.Close(); err != nil {
-		return fmt.Errorf("close stdio connection: %w", err)
+func (r *eofCancelReader) Close() error {
+	r.onCancel()
+	if err := r.inner.Close(); err != nil {
+		return fmt.Errorf("close stdio reader: %w", err)
 	}
 	return nil
 }
@@ -254,12 +213,12 @@ type writeResult struct {
 	err error
 }
 
-// cancelableWriter runs stdout writes on one dedicated goroutine so shutdown
-// (stdin EOF or SIGTERM) can immediately unblock a backpressured pipe without
-// hanging the MCP server or allocating a goroutine per frame.
+// cancelableWriter runs stdout writes on one dedicated goroutine with explicit
+// owned copies so shutdown (stdin EOF or SIGTERM) can immediately unblock a
+// backpressured pipe without hanging the server or mutating borrowed slices.
 type cancelableWriter struct {
 	shutdown       context.Context
-	cancelShutdown context.CancelFunc
+	cancelShutdown func()
 	dst            io.Writer
 
 	reqs      chan []byte
@@ -271,7 +230,7 @@ type cancelableWriter struct {
 	writeErr error
 }
 
-func newCancelableWriter(shutdown context.Context, dst io.Writer, cancelShutdown context.CancelFunc) *cancelableWriter {
+func newCancelableWriter(shutdown context.Context, dst io.Writer, cancelShutdown func()) *cancelableWriter {
 	w := &cancelableWriter{
 		shutdown:       shutdown,
 		cancelShutdown: cancelShutdown,
@@ -300,8 +259,9 @@ func (w *cancelableWriter) Write(p []byte) (int, error) {
 	if err := w.shutdown.Err(); err != nil {
 		return 0, fmt.Errorf("write stdio: %w", err)
 	}
+	buf := bytes.Clone(p)
 	select {
-	case w.reqs <- p:
+	case w.reqs <- buf:
 	case <-w.shutdown.Done():
 		return 0, fmt.Errorf("write stdio: %w", w.shutdown.Err())
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/agentapi"
+	"github.com/shaul/mesh/internal/fleetshare"
 	"github.com/shaul/mesh/internal/hostprofile"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/machinename"
@@ -391,27 +392,60 @@ func (c *mcpControls) resolveJobScopeHost(ctx context.Context, hostArg string, c
 }
 
 func (c *mcpControls) resolveExactHostID(hostID string) (HostRecord, error) {
-	hosts, err := LoadHosts()
-	if err != nil {
-		return HostRecord{}, err
-	}
 	state, err := paths.StateDirPath()
 	if err != nil {
 		return HostRecord{}, fmt.Errorf("locate passive target state: %w", err)
 	}
-	local, err := agentLocalHost(state)
-	if err != nil {
-		return HostRecord{}, err
+	owner, _, err := identity.LoadPrivate(state)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return HostRecord{}, agentapi.Fail(agentapi.StateUnavailable, "", "", err.Error())
 	}
-	if local.ID != "" {
-		hosts = agentHostsWithLocal(hosts, local)
+	if err == nil && owner.ID != "" && owner.ID == hostID {
+		return agentLocalHost(state)
 	}
-	for _, host := range hosts {
-		if host.ID != "" && host.ID == hostID {
-			return host, nil
-		}
+	if host, found, err := findExactConfiguredHost(hostID); err != nil || found {
+		return host, err
+	}
+	if host, found, err := findExactSharedHost(hostID); err != nil || found {
+		return host, err
 	}
 	return HostRecord{}, agentapi.Fail(agentapi.HostUnknown, "", hostID, "No configured host has this exact host ID.")
+}
+
+func findExactConfiguredHost(hostID string) (HostRecord, bool, error) {
+	config, err := loadHostConfig()
+	if err != nil {
+		return HostRecord{}, false, err
+	}
+	for _, host := range config.Hosts {
+		if host.ID != "" && host.ID == hostID {
+			return host, true, nil
+		}
+	}
+	return HostRecord{}, false, nil
+}
+
+func findExactSharedHost(hostID string) (HostRecord, bool, error) {
+	path, err := ConfigPath()
+	if err != nil {
+		return HostRecord{}, false, err
+	}
+	shared, err := fleetshare.Hosts(filepath.Dir(path))
+	if err != nil {
+		return HostRecord{}, false, fmt.Errorf("load shared connections: %w", err)
+	}
+	for _, host := range shared {
+		if host.ID != "" && host.ID == hostID {
+			return HostRecord{
+				ID:            host.ID,
+				MeshIdentity:  host.MeshIdentity,
+				TailscaleName: host.TailscaleName,
+				Addresses:     host.Addresses,
+				Endpoint:      host.Endpoint,
+			}, true, nil
+		}
+	}
+	return HostRecord{}, false, nil
 }
 
 func (c *mcpControls) resolveSessionHost(ctx context.Context, value string) (HostRecord, error) {

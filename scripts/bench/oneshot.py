@@ -2104,10 +2104,6 @@ MESH_TOOL = "run"
 RUN_PACE_SECONDS = 0.15
 
 
-def time_mcp_exec(mcp_client, ctx_handle, true_path, _request_key):
-    return time_mcp_run(mcp_client, ctx_handle, true_path)
-
-
 def time_mcp_run(mcp_client, ctx_handle, true_path):
     time.sleep(RUN_PACE_SECONDS)
     args = {"context": ctx_handle, "argv": [true_path], "timeout_ms": DEFAULT_WAIT_MS}
@@ -2220,36 +2216,36 @@ def run_paired_samples(
     ssh_cmd = build_ssh_exec_command(cwd, true_path)
     warmups = collect_phase(
         mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes,
-        args.warmups, args.seed, helpers, f"{run_id}-{host_name}-w",
+        args.warmups, args.seed, helpers,
     )
     measured = collect_phase(
         mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes,
-        args.pairs, args.seed + 1, helpers, f"{run_id}-{host_name}-m",
+        args.pairs, args.seed + 1, helpers,
     )
     return warmups, measured
 
 
-def collect_one_pair(order, mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes, key):
+def collect_one_pair(order, mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes):
     pair = {"order": order}
     for mode in order:
         if mode == "mesh":
-            pair["mesh"] = time_mcp_exec(mcp_client, ctx_handle, true_path, key)
+            pair["mesh"] = time_mcp_run(mcp_client, ctx_handle, true_path)
         else:
             pair["ssh"] = time_warm_ssh(ssh_master, ssh_cmd, expected_tcp_inodes)
     return pair
 
 
 def collect_phase(
-    mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes, count, seed, helpers, prefix
+    mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes, count, seed, helpers
 ):
     if ssh_master is None:
         return [
-            {"order": ["mesh"], "mesh": time_mcp_exec(mcp_client, ctx_handle, true_path, f"{prefix}-{index}")}
-            for index in range(count)
+            {"order": ["mesh"], "mesh": time_mcp_run(mcp_client, ctx_handle, true_path)}
+            for _ in range(count)
         ]
     return [
-        collect_one_pair(order, mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes, f"{prefix}-{index}")
-        for index, order in enumerate(helpers.ssh_command.orders(count, seed))
+        collect_one_pair(order, mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes)
+        for order in helpers.ssh_command.orders(count, seed)
     ]
 
 

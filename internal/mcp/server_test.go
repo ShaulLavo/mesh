@@ -379,6 +379,46 @@ func TestServerRejectsDuplicateJSONArgumentKeys(t *testing.T) {
 	}
 }
 
+func TestServeStdioRejectsBatchAfterNegotiating20251125(t *testing.T) {
+	server, err := NewServer(ServerOptions{Version: "0.1.0-test", Controls: &stubControls{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverIn, clientOut := io.Pipe()
+	clientIn, serverOut := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeStdio(t.Context(), server, serverIn, serverOut)
+	}()
+	t.Cleanup(func() {
+		_ = clientOut.Close()
+		_ = clientIn.Close()
+	})
+
+	scanner := bufio.NewScanner(clientIn)
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"batch","version":"1"}}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if !scanner.Scan() || strings.Contains(scanner.Text(), `"error"`) {
+		t.Fatalf("initialize failed: text=%q err=%v", scanner.Text(), scanner.Err())
+	}
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	// JSON-RPC batching is disallowed after negotiating 2025-11-25.
+	if _, err := io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":2,"method":"ping"}]`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "batching") {
+			t.Fatalf("ServeStdio err = %v, want batching rejection error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeStdio did not reject JSON-RPC batch after negotiating 2025-11-25")
+	}
+}
+
 func TestServeStdioCancelsInFlightHandlerOnContextCancel(t *testing.T) {
 	started := make(chan struct{})
 	cancelled := make(chan struct{})

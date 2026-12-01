@@ -70,7 +70,7 @@ func registerTools(server *sdkmcp.Server, controls Controls) {
 		Title:       "List Mesh hosts, reachability, and capabilities",
 		Description: "List configured Mesh hosts with reachability, freshness, protocol capabilities, and summary notes. Never wakes a host or starts a daemon.",
 		Annotations: readOnlyAnnotations(),
-	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in HostsInput) (*sdkmcp.CallToolResult, agentapi.Envelope, error) {
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in HostsInput) (*sdkmcp.CallToolResult, any, error) {
 		req, err := parseHostsRequest(in)
 		if err != nil {
 			return usageResult("hosts.list", err)
@@ -84,7 +84,7 @@ func registerTools(server *sdkmcp.Server, controls Controls) {
 		Title:       "List terminal sessions on a host",
 		Description: "Read a bounded page of human terminal sessions on one Mesh host without attaching or waking the host.",
 		Annotations: readOnlyAnnotations(),
-	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in SessionsInput) (*sdkmcp.CallToolResult, agentapi.Envelope, error) {
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in SessionsInput) (*sdkmcp.CallToolResult, any, error) {
 		req, err := parseSessionsRequest(in)
 		if err != nil {
 			return usageResult("sessions.list", err)
@@ -98,7 +98,7 @@ func registerTools(server *sdkmcp.Server, controls Controls) {
 		Title:       "Run a quick bounded command with no receipt",
 		Description: "Run one request-scoped command in an execution context (requires mesh mcp --identity NAME). Pass exactly one of command or argv. Bounds stdout and stderr to output_bytes (default 16384, max 262144), honors cancellation and timeout_ms (default 10000, max 60000), and never retries after dispatch.",
 		Annotations: runAnnotations(),
-	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in RunInput) (*sdkmcp.CallToolResult, agentapi.Envelope, error) {
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in RunInput) (*sdkmcp.CallToolResult, any, error) {
 		req, err := parseRunRequest(in)
 		if err != nil {
 			return usageResult(RunOperation, err)
@@ -112,7 +112,7 @@ func registerTools(server *sdkmcp.Server, controls Controls) {
 		Title:       "List keyed execution jobs on a host",
 		Description: "List cursor-paged keyed execution jobs on one Mesh host or scoped to one context handle without touching any running process.",
 		Annotations: readOnlyAnnotations(),
-	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in JobsInput) (*sdkmcp.CallToolResult, agentapi.Envelope, error) {
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in JobsInput) (*sdkmcp.CallToolResult, any, error) {
 		req, err := parseJobsRequest(in)
 		if err != nil {
 			return usageResult("jobs.list", err)
@@ -122,7 +122,7 @@ func registerTools(server *sdkmcp.Server, controls Controls) {
 	})
 }
 
-func usageResult(operation string, err error) (*sdkmcp.CallToolResult, agentapi.Envelope, error) {
+func usageResult(operation string, err error) (*sdkmcp.CallToolResult, any, error) {
 	return buildToolResult(CallOutcome{
 		Envelope: agentapi.Envelope{
 			Operation: operation,
@@ -133,14 +133,14 @@ func usageResult(operation string, err error) (*sdkmcp.CallToolResult, agentapi.
 	}, operation)
 }
 
-func finishToolCall(operation string, outcome CallOutcome, err error) (*sdkmcp.CallToolResult, agentapi.Envelope, error) {
+func finishToolCall(operation string, outcome CallOutcome, err error) (*sdkmcp.CallToolResult, any, error) {
 	if err != nil {
 		return errorResult(operation, err)
 	}
 	return buildToolResult(outcome, operation)
 }
 
-func errorResult(operation string, err error) (*sdkmcp.CallToolResult, agentapi.Envelope, error) {
+func errorResult(operation string, err error) (*sdkmcp.CallToolResult, any, error) {
 	var failure *agentapi.Failure
 	if errors.As(err, &failure) {
 		item := failure.Err
@@ -185,17 +185,18 @@ func normalizeEnvelope(envelope agentapi.Envelope, fallbackOp string) agentapi.E
 	return envelope
 }
 
-func buildToolResult(outcome CallOutcome, fallbackOp string) (*sdkmcp.CallToolResult, agentapi.Envelope, error) {
+func buildToolResult(outcome CallOutcome, fallbackOp string) (*sdkmcp.CallToolResult, any, error) {
 	envelope := normalizeEnvelope(outcome.Envelope, fallbackOp)
 	isError := outcome.IsError || envelope.Status == agentapi.StatusError
 	result := &sdkmcp.CallToolResult{
 		Content: []sdkmcp.Content{
 			&sdkmcp.TextContent{Text: renderOutcomeText(envelope, isError)},
 		},
-		IsError: isError,
+		StructuredContent: envelope,
+		IsError:           isError,
 	}
 	if outcome.Target != nil && outcome.Target.HostID != "" {
 		result.Meta = sdkmcp.Meta{MetaTargetKey: outcome.Target}
 	}
-	return result, envelope, nil
+	return result, nil, nil
 }

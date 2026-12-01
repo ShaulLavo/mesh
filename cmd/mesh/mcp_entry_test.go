@@ -388,10 +388,13 @@ func TestMCPSDKChildLifecycleAndControls(t *testing.T) {
 	// 9. Raw-wire duplicate JSON keys are rejected before execution.
 	assertRawDuplicateKeyRejected(t, meshBin, localEnv, localCtxA, workDir)
 
-	// 10. Stdin EOF with a backpressured (full, unread) stdout response exits cleanly.
+	// 10. Raw-wire JSON-RPC batch is rejected after negotiating MCP 2025-11-25.
+	assertRawBatchRejectedAfterNegotiation(t, meshBin, localEnv)
+
+	// 11. Stdin EOF with a backpressured (full, unread) stdout response exits cleanly.
 	assertBackpressuredStdoutEOFExits(t, meshBin, localEnv, localCtxA, workDir)
 
-	// 11. SIGTERM with an active mesh_run and both pipes open terminates both child and command.
+	// 12. SIGTERM with an active mesh_run and both pipes open terminates both child and command.
 	assertSIGTERMStopsActiveRun(t, meshBin, localEnv, localCtxA, workDir)
 }
 
@@ -472,6 +475,27 @@ func assertRawDuplicateKeyRejected(t *testing.T, meshBin string, env []string, c
 	_ = stdin.Close()
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("raw child exit after duplicate key test: %v (stderr=%q)", err, stderr.String())
+	}
+}
+
+func assertRawBatchRejectedAfterNegotiation(t *testing.T, meshBin string, env []string) {
+	t.Helper()
+	cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env)
+	scanner := bufio.NewScanner(stdout)
+	handshakeRawMCPChild(t, stdin, scanner)
+
+	if _, err := io.WriteString(stdin, `[{"jsonrpc":"2.0","id":2,"method":"ping"}]`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatalf("expected non-zero exit when batch is sent after negotiating 2025-11-25 (stderr=%q)", stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("mesh mcp did not reject batch after negotiating 2025-11-25 (stderr=%q)", stderr.String())
 	}
 }
 
