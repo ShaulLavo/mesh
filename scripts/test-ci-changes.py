@@ -92,7 +92,7 @@ class ClassifyTests(unittest.TestCase):
         deleted = commit("delete")
         self.assertEqual(decisions(renamed, deleted), CLASSIFIER["ALL"])
         (repo / "scripts/fixtures").mkdir(parents=True)
-        (repo / "scripts/fixtures/installed_pr.py").write_text("# Shared native fixture change\n")
+        (repo / "scripts/fixtures/signed_successor_fixture.py").write_text("# Shared native fixture change\n")
         fixture_only = commit("installed fixture only")
         self.assertEqual(decisions(deleted, fixture_only), {"code", "packaging", "installed"})
 

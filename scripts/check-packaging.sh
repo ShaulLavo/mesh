@@ -155,8 +155,8 @@ check_source_contract() {
   contains .github/workflows/release.yml 'contents: write'
   contains .github/workflows/release.yml 'args: release --clean --skip=publish'
   contains .github/workflows/release.yml 'scripts/reserve-release.sh'
-  contains .github/workflows/release.yml 'SOURCE_SHA: ${{ inputs.source_sha }}'
-  does_not_contain .github/workflows/release.yml "run: scripts/reserve-release.sh '\${{ inputs.source_sha }}'"
+  contains .github/workflows/release.yml "SOURCE_SHA: \${{ github.sha }}"
+  does_not_contain .github/workflows/release.yml 'inputs.source_sha'
   contains .github/workflows/ci.yml 'scripts/prove-signed-successor.py'
   for installer in scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh; do
     does_not_contain "$installer" 'prepare-updates'
@@ -187,6 +187,8 @@ check_source_contract() {
   scripts/test-plan-release.sh
   scripts/test-reserve-release.sh
   bash scripts/test-finalize-release.sh
+  bash scripts/test-ci-status.sh
+  python3 -B scripts/test-paged-listing.py
   MESH_SHORT_TMP=${TMPDIR:-/tmp} python3 -B scripts/bench/test_ssh_command.py
 
   [[ -x integration/reboot_simulation.sh ]] || fail 'reboot_simulation.sh is not executable'

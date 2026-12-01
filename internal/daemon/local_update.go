@@ -20,11 +20,11 @@ func localUpdater(stateDir string) *local.Updater {
 	if err != nil {
 		return nil
 	}
-	managed, err := local.ManagedExecutable()
-	if err != nil || executable != managed {
+	managed, err := local.ManagedExecutable(executable)
+	if err != nil || managed == "" {
 		return nil
 	}
-	return local.New(stateDir, executable, release.Metadata())
+	return local.New(stateDir, managed, release.Metadata())
 }
 
 func serveUpdateCheck(ctx context.Context, relay *clientRelay, updater *local.Updater, request protocol.Control) error {

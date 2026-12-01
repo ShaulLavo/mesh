@@ -146,7 +146,11 @@ func dashboardManagedFixture(t *testing.T) (string, release.Build) {
 	if err := os.WriteFile(path, contents, 0600); err != nil {
 		t.Fatal(err)
 	}
-	return path, release.Build{Digest: hex.EncodeToString(sum[:])}
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canonical, release.Build{Digest: hex.EncodeToString(sum[:])}
 }
 
 func TestDashboardWatchPublishesVerifiedBuildWithSnapshot(t *testing.T) {

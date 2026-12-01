@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/release"
+	"github.com/shaul/mesh/internal/updategate"
 )
 
 const (
@@ -42,13 +43,41 @@ type Updater struct {
 	restartReady   bool
 }
 
-// ManagedExecutable returns the command path installed by Mesh's daemon installer.
-func ManagedExecutable() (string, error) {
+// ManagedExecutable identifies the running command in the installer-owned directory.
+func ManagedExecutable(executingPath string) (string, error) {
+	if !filepath.IsAbs(executingPath) || filepath.Base(executingPath) != "mesh" {
+		return "", nil
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("locate managed Mesh installation: %w", err)
 	}
-	return filepath.Join(home, ".local", "bin", "mesh"), nil
+	managedDir, err := filepath.EvalSymlinks(filepath.Join(home, ".local", "bin"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("resolve the managed command directory: %w", err)
+	}
+	executingDir, err := filepath.EvalSymlinks(filepath.Dir(executingPath))
+	if err != nil {
+		return "", fmt.Errorf("resolve the running command directory: %w", err)
+	}
+	if executingDir != managedDir {
+		return "", nil
+	}
+	managedPath := filepath.Join(managedDir, "mesh")
+	info, err := os.Lstat(managedPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("inspect the managed command: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil
+	}
+	return managedPath, nil
 }
 
 func New(stateDir, executable string, build release.Build) *Updater {
@@ -67,6 +96,9 @@ func New(stateDir, executable string, build release.Build) *Updater {
 
 // CanRequest reports why this installation cannot run a signed update check.
 func (u *Updater) CanRequest() error {
+	if err := updategate.Check(u.stateDir); err != nil {
+		return fmt.Errorf("check bridge activation: %w", err)
+	}
 	key, err := u.readKey()
 	if err != nil {
 		return err
@@ -117,6 +149,12 @@ func (u *Updater) Check(ctx context.Context) (bool, error) {
 	}
 	if u.waitingForSync {
 		return u.syncReplacement()
+	}
+	if err := updategate.Check(u.stateDir); err != nil {
+		if errors.Is(err, updategate.ErrUpdating) {
+			return false, nil
+		}
+		return false, fmt.Errorf("check bridge activation: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkBudget)
 	defer cancel()

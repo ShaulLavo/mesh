@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -140,7 +141,7 @@ func probeCandidate(ctx context.Context, tag, path string, asset Asset) error {
 		return fmt.Errorf("probe verified Mesh version: %w", err)
 	}
 	var build release.Build
-	if err := decodeJSON(output.buffer.Bytes(), &build); err != nil {
+	if err := json.Unmarshal(output.buffer.Bytes(), &build); err != nil {
 		return fmt.Errorf("decode verified Mesh version: %w", err)
 	}
 	if build.Version != tag || build.Platform != asset.Platform || build.Digest != asset.SHA256 || build.Modified {

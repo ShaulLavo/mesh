@@ -209,5 +209,3 @@ LATEST_TAG=v0.1.3 run_finalize
 [[ $(wc -l <"$test_root/gh.log") -eq $((before + 1)) ]]
 [[ $(grep -c '^workflow run ' "$test_root/gh.log") -ge 3 ]]
 echo 'PASS: Cask PR handoff and retry contract'
-
-bash "$repo_root/scripts/test-report-update-status.sh"

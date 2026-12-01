@@ -5,10 +5,6 @@ on:
   # dispatch only, with no automatic trigger.
   workflow_dispatch:
     inputs:
-      source_sha:
-        description: Exact tested commit on main (defaults to the workflow main commit; skips if its main CI is not green)
-        required: false
-        type: string
       version:
         description: Optional explicit stable version for a non-patch release
         required: false
@@ -57,7 +53,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           WORKFLOW_SHA: ${{ github.sha }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
+          SOURCE_SHA: ${{ github.sha }}
           EXPLICIT_VERSION: ${{ inputs.version }}
         # Explicit bash adds pipefail, so a failed reservation fails the step
         # instead of taking tee's status and skipping publication silently.

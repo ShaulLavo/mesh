@@ -84,7 +84,7 @@ var coreOperations = []Operation{
 
 const mcpSurfaceCommand = "mesh mcp"
 
-var Legacy = []string{"mesh version --json", "mesh update --json", "mesh app --json", "mesh device identity --json", "mesh update-helper --json", "mesh wake arm --json"}
+var Legacy = []string{"mesh version --json", "mesh app --json", "mesh device identity --json", "mesh wake arm --json"}
 
 // Classify recognizes implemented entry points before Cobra and deployment initialization.
 func Classify(args []string) string {

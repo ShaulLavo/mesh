@@ -82,7 +82,7 @@ mesh runs terminal sessions on the machines in your tailnet and opens any of the
 - serve a dev server or folder on your tailnet: `mesh serve pc 5173 --at /dev`. [serve on demand](docs/guides/serve-on-demand.md)
 - host a disposable website: `mesh app create pc ./site`. [temporary apps](docs/guides/temporary-apps.md)
 - wake a sleeping machine: `mesh wake pc`. [wake](docs/guides/power.md)
-- update every machine: `mesh update`. [updates](docs/guides/updates.md)
+- check for a signed update on this machine: `mesh update`. [updates](docs/guides/updates.md)
 - let another device control a host: `mesh device approve`. [approve devices](docs/guides/approve-devices.md)
 - record or share your screen safely: `mesh --privacy`. [privacy mode](docs/guides/privacy.md)
 
@@ -96,7 +96,7 @@ every machine runs `mesh daemon`. when the daemon creates a session it starts a 
 
 ## status
 
-pre-1.0, on [v0.1.x releases](https://github.com/ShaulLavo/mesh/releases) that arrive often. Commands, flags and the daemon protocol can change between releases, so run `mesh update` on every machine together.
+pre-1.0, on [v0.1.x releases](https://github.com/ShaulLavo/mesh/releases) that arrive often. Commands, flags and the daemon protocol can change between releases. Managed daemons check for signed updates locally.
 
 - macOS, Apple silicon: release builds, tested in CI
 - macOS, Intel: not supported, the installer refuses it

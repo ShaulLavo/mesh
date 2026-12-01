@@ -3,7 +3,6 @@ package cli
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/shaul/mesh/internal/release"
@@ -100,11 +99,11 @@ func dashboardChangedBuild(view DashboardHostView, current release.Build) bool {
 }
 
 func dashboardInstalledTarget(ctx context.Context, build release.Build, executingPath string) (string, error) {
-	path, err := local.ManagedExecutable()
+	path, err := local.ManagedExecutable(executingPath)
 	if err != nil {
 		return "", fmt.Errorf("find dashboard restart command: %w", err)
 	}
-	if executingPath == "" || path != filepath.Clean(executingPath) {
+	if path == "" {
 		return "", nil
 	}
 	if err := verifyDashboardImage(ctx, path, build); err != nil {

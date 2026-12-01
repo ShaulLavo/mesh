@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/shaul/mesh/internal/release"
+	"github.com/shaul/mesh/internal/updategate"
 )
 
 const (
@@ -74,7 +76,7 @@ if command -v sha256sum >/dev/null; then
 else
   sha=$(shasum -a 256 "$0")
 fi
-printf '{"version":"%s","platform":{"os":"%s","arch":"%s"},"digest":"%%s"}\n' "${sha%%%% *}"
+printf '{"version":"%s","platform":{"os":"%s","arch":"%s"},"digest":"%%s","releaseChannel":"future"}\n' "${sha%%%% *}"
 `, reportedTag, platform.OS, platform.Arch)
 	sum := sha256.Sum256([]byte(f.binary))
 	f.manifest = Manifest{Project: Project, Tag: f.tag}
@@ -228,6 +230,70 @@ func TestOfflineBridgeFetchesOnlyTheLatestSignedSuccessor(t *testing.T) {
 	}
 	if got := f.paths(); len(got) != 4 || got[0] != "/latest" || !strings.HasPrefix(got[3], "/v0.1.12/") {
 		t.Fatalf("offline bridge requested intermediate releases: %v", got)
+	}
+}
+
+func TestUpdateWaitsForBridgeActivation(t *testing.T) {
+	f := newUpdateFixture(t)
+	gate := updategate.Path(f.u.stateDir)
+	if err := os.MkdirAll(filepath.Dir(gate), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gate, []byte("bridge-fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.u.CanRequest(); !errors.Is(err, updategate.ErrUpdating) {
+		t.Fatalf("manual check during activation: %v", err)
+	}
+	if installed, err := f.u.Check(t.Context()); installed || err != nil {
+		t.Fatalf("poll during activation: installed=%v, err=%v", installed, err)
+	}
+	if requests := f.paths(); len(requests) != 0 {
+		t.Fatalf("poll contacted release origin while the helper owned activation: %v", requests)
+	}
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
+	if installed, err := f.u.Check(t.Context()); !installed || err != nil {
+		t.Fatalf("poll after bridge settlement: installed=%v, err=%v", installed, err)
+	}
+}
+
+func TestManagedExecutableResolvesDirectorySymlinks(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(filepath.Join(home, ".local"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bin, filepath.Join(home, ".local", "bin")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	actual := filepath.Join(bin, "mesh")
+	if err := os.WriteFile(actual, []byte(oldBinary), 0600); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(actual)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{actual, filepath.Join(home, ".local", "bin", "mesh")} {
+		if managed, err := ManagedExecutable(path); err != nil || managed != canonical {
+			t.Fatalf("managed binary %s: path=%s, err=%v", path, managed, err)
+		}
+	}
+	if err := os.Remove(actual); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "package-mesh"), actual); err != nil {
+		t.Fatal(err)
+	}
+	if managed, err := ManagedExecutable(actual); err != nil || managed != "" {
+		t.Fatalf("managed command accepted file symlink: path=%s, err=%v", managed, err)
 	}
 }
 

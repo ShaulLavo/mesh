@@ -126,7 +126,6 @@ class ProcessTest(unittest.IsolatedAsyncioTestCase):
 
     async def check_failure_cleanup(self, root):
         (root / "scripts").mkdir()
-        (root / "scripts/test-helper-recovery-paths.py").write_text("raise SystemExit(6)\n")
         for error in (RuntimeError("compile failed"), None):
             await self.check_setup_failure(root, error)
 

@@ -16,54 +16,52 @@ import (
 
 // Control message type names.
 const (
-	TypeAppRequest           = "app.request"
-	TypeAppResult            = "app.result"
-	TypeAppRegistry          = "app.registry"
-	TypeAttach               = "session.attach"
-	TypeAttachDetached       = "session.attach-detached"
-	TypeAttached             = "session.attached"
-	TypeDetach               = "session.detach"
-	TypeExit                 = "session.exit"
-	TypeResize               = "terminal.resize"
-	TypeSignal               = "session.signal"
-	TypeKill                 = "session.kill"
-	TypeCreate               = "session.create"
-	TypeCreated              = "session.created"
-	TypeList                 = "session.list"
-	TypeListed               = "session.listed"
-	TypeCatalogContinue      = "catalog.continue"
-	TypeInspect              = "session.inspect"
-	TypeInspected            = "session.inspected"
-	TypeContainment          = "session.containment"
-	TypeContained            = "session.contained"
-	TypeNest                 = "session.nest"
-	TypeNesting              = "session.nesting"
-	TypeLogs                 = "session.logs"
-	TypeRemove               = "session.remove"
-	TypeLogged               = "session.logged"
-	TypeHostInfo             = "host.info"
-	TypeUpdateCheck          = "update.check"
-	TypeUpdateScheduled      = "update.scheduled"
-	TypeUpdateEvidence       = "update.evidence"
-	TypeUpdateEvidenceResult = "update.evidence.result"
-	TypeFleetProfileSync     = "fleet.profile.sync"
-	TypeFleetProfilePut      = "fleet.profile.put"
-	TypeFleetProfileResult   = "fleet.profile.result"
-	TypeHostContext          = "host.context"
-	TypeHostContextResult    = "host.context.result"
-	TypeHostRename           = "host.rename"
-	TypeHostRenamed          = "host.renamed"
-	TypeServicePreview       = "service.preview"
-	TypeServicePreviewed     = "service.previewed"
-	TypeServiceUpsert        = "service.upsert"
-	TypeServiceLabel         = "service.label"
-	TypeServiceList          = "service.list"
-	TypeServiceDelete        = "service.delete"
-	TypeServiceStart         = "service.start"
-	TypeServiceStop          = "service.stop"
-	TypeCertificateInstall   = "certificate.install"
-	TypeCopyRequest          = "copy.request"
-	TypeCopyResult           = "copy.result"
+	TypeAppRequest         = "app.request"
+	TypeAppResult          = "app.result"
+	TypeAppRegistry        = "app.registry"
+	TypeAttach             = "session.attach"
+	TypeAttachDetached     = "session.attach-detached"
+	TypeAttached           = "session.attached"
+	TypeDetach             = "session.detach"
+	TypeExit               = "session.exit"
+	TypeResize             = "terminal.resize"
+	TypeSignal             = "session.signal"
+	TypeKill               = "session.kill"
+	TypeCreate             = "session.create"
+	TypeCreated            = "session.created"
+	TypeList               = "session.list"
+	TypeListed             = "session.listed"
+	TypeCatalogContinue    = "catalog.continue"
+	TypeInspect            = "session.inspect"
+	TypeInspected          = "session.inspected"
+	TypeContainment        = "session.containment"
+	TypeContained          = "session.contained"
+	TypeNest               = "session.nest"
+	TypeNesting            = "session.nesting"
+	TypeLogs               = "session.logs"
+	TypeRemove             = "session.remove"
+	TypeLogged             = "session.logged"
+	TypeHostInfo           = "host.info"
+	TypeUpdateCheck        = "update.check"
+	TypeUpdateScheduled    = "update.scheduled"
+	TypeFleetProfileSync   = "fleet.profile.sync"
+	TypeFleetProfilePut    = "fleet.profile.put"
+	TypeFleetProfileResult = "fleet.profile.result"
+	TypeHostContext        = "host.context"
+	TypeHostContextResult  = "host.context.result"
+	TypeHostRename         = "host.rename"
+	TypeHostRenamed        = "host.renamed"
+	TypeServicePreview     = "service.preview"
+	TypeServicePreviewed   = "service.previewed"
+	TypeServiceUpsert      = "service.upsert"
+	TypeServiceLabel       = "service.label"
+	TypeServiceList        = "service.list"
+	TypeServiceDelete      = "service.delete"
+	TypeServiceStart       = "service.start"
+	TypeServiceStop        = "service.stop"
+	TypeCertificateInstall = "certificate.install"
+	TypeCopyRequest        = "copy.request"
+	TypeCopyResult         = "copy.result"
 
 	TypeHostInfoResult       = "host.info.result"
 	TypeServiceUpserted      = "service.upserted"
@@ -192,9 +190,7 @@ type HostInfo struct {
 	MachineName               string             `json:"machineName,omitempty"`
 	NameRevision              uint64             `json:"nameRevision,omitempty"`
 	Build                     *release.Build     `json:"build,omitempty"`
-	UpdateEvidenceSupported   bool               `json:"updateEvidenceSupported,omitempty"`
 	HostUpdate                *HostUpdateSummary `json:"hostUpdate,omitempty"`
-	UpdateSupported           bool               `json:"updateSupported,omitempty"`
 	RecoverySupported         bool               `json:"recoverySupported,omitempty"`
 	ServiceHealthSupported    bool               `json:"serviceHealthSupported,omitempty"`
 	FilesSupported            bool               `json:"filesSupported,omitempty"`
@@ -301,7 +297,6 @@ type Control struct {
 	App                  json.RawMessage       `json:"app,omitempty"`
 	Copy                 json.RawMessage       `json:"copy,omitempty"`
 	Files                json.RawMessage       `json:"files,omitempty"`
-	Update               json.RawMessage       `json:"update,omitempty"`
 	AgentLaunch          *agentresume.Launch   `json:"agentLaunch,omitempty"`
 	AgentEvent           *agentresume.Event    `json:"agentEvent,omitempty"`
 	AgentPID             int                   `json:"agentPid,omitempty"`

@@ -294,7 +294,7 @@ class Proof:
         self.observed_exit = None
 
     def control(self, operation):
-        return installed_native.Installation.control(self, operation)
+        return installed_native.control(self, operation)
 
     def running(self, expected, previous=0):
         try:
@@ -324,7 +324,7 @@ class Proof:
                                           timeout=installed_clock.timeout(), stderr_path=self.root / "client.err")
 
     def seed(self):
-        self.client_environment = installed_native.Installation.prepare_client(self)
+        self.client_environment = installed_native.prepare_client(self)
         self.open(self.remote_id, "--", str(HELPERS / "window_shell.sh"))
         self.terminal.expect(TERM.PROMPT)
         sessions = self.control("session.list")["sessions"]
