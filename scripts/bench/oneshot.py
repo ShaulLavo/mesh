@@ -313,21 +313,6 @@ def drop_warmups(samples, warmups):
     return samples[:warmups], samples[warmups:]
 
 
-def validate_mcp_exec_reply(reply):
-    if "error" in reply:
-        raise RuntimeError(f"MCP mesh_exec protocol error: {reply}")
-    result = reply.get("result")
-    if not isinstance(result, dict) or result.get("isError"):
-        raise RuntimeError(f"MCP mesh_exec returned tool error: {reply}")
-    data = result.get("structuredContent", {}).get("data", {})
-    if data.get("state") != "exited" or data.get("wait") != "completed":
-        raise RuntimeError(f"MCP mesh_exec did not complete cleanly: {data}")
-    termination = (data.get("result") or {}).get("termination") or {}
-    if termination.get("kind") != "exit" or termination.get("code") != 0:
-        raise RuntimeError(f"MCP mesh_exec exited non-zero: {data}")
-    return data
-
-
 def validate_server_wait_reply(reply):
     if reply.get("type") != "execution.receipt":
         raise RuntimeError(f"execution.wait unexpected reply type: {reply}")
@@ -2068,20 +2053,35 @@ def write_hosts_json(config_dir, ready, host_name):
 
 
 def open_mcp_context(mcp_client, host_id, cwd, run_id, host_name):
-    reply = mcp_client.call_tool(
-        "mesh_context_open",
-        {
-            "host": host_id,
-            "request_key": f"ctx-{run_id}-{host_name}",
-            "cwd": cwd,
-            "shell": "none",
-            "timeout_ms": 30000,
-        },
+    res = subprocess.run(
+        [
+            str(mcp_client.binary),
+            "context",
+            "open",
+            "--host",
+            host_id,
+            "--identity",
+            "bench",
+            "--request-key",
+            f"ctx-{run_id}-{host_name}",
+            "--cwd",
+            cwd,
+            "--shell",
+            "none",
+            "--timeout",
+            "30s",
+            "--json",
+        ],
+        env=mcp_client.env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
         timeout=45.0,
     )
-    if "error" in reply or reply.get("result", {}).get("isError"):
-        raise RuntimeError(f"mesh_context_open failed on {host_name}: {reply}")
-    return reply["result"]["structuredContent"]["data"]["handle"]
+    if res.returncode != 0:
+        raise RuntimeError(f"mesh context open failed on {host_name}: {res.stdout} {res.stderr}")
+    payload = json.loads(res.stdout)
+    return payload["data"]["handle"]
 
 
 def validate_mcp_run_reply(reply):
@@ -2097,27 +2097,11 @@ def validate_mcp_run_reply(reply):
     return data
 
 
-# MESH_TOOL picks the measured tool: "exec" (keyed, durable) or "run" (no
-# receipt). RUN_PACE_SECONDS spaces runs outside the timed region so the
+# MESH_TOOL is always "run" (bounded, no receipt).
+# RUN_PACE_SECONDS spaces runs outside the timed region so the
 # daemon's 10-per-second run rate never refuses a sample.
-MESH_TOOL = "exec"
+MESH_TOOL = "run"
 RUN_PACE_SECONDS = 0.15
-
-
-def time_mcp_exec(mcp_client, ctx_handle, true_path, request_key):
-    if MESH_TOOL == "run":
-        return time_mcp_run(mcp_client, ctx_handle, true_path)
-    args = {
-        "context": ctx_handle,
-        "request_key": request_key,
-        "argv": [true_path],
-        "wait_ms": DEFAULT_WAIT_MS,
-    }
-    started = time.perf_counter_ns()
-    reply = mcp_client.call_tool("mesh_exec", args, timeout=HANG_CAP)
-    elapsed = (time.perf_counter_ns() - started) / 1_000_000_000
-    data = validate_mcp_exec_reply(reply)
-    return {"seconds": elapsed, "exit": 0, "state": data["state"], "wait": data["wait"]}
 
 
 def time_mcp_run(mcp_client, ctx_handle, true_path):
@@ -2227,41 +2211,41 @@ def strip_control_options(argv):
 
 
 def run_paired_samples(
-    mcp_client, ctx_handle, true_path, cwd, ssh_master, expected_tcp_inodes, args, helpers, run_id, host_name
+    mcp_client, ctx_handle, true_path, cwd, ssh_master, expected_tcp_inodes, args, helpers
 ):
     ssh_cmd = build_ssh_exec_command(cwd, true_path)
     warmups = collect_phase(
         mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes,
-        args.warmups, args.seed, helpers, f"{run_id}-{host_name}-w",
+        args.warmups, args.seed, helpers,
     )
     measured = collect_phase(
         mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes,
-        args.pairs, args.seed + 1, helpers, f"{run_id}-{host_name}-m",
+        args.pairs, args.seed + 1, helpers,
     )
     return warmups, measured
 
 
-def collect_one_pair(order, mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes, key):
+def collect_one_pair(order, mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes):
     pair = {"order": order}
     for mode in order:
         if mode == "mesh":
-            pair["mesh"] = time_mcp_exec(mcp_client, ctx_handle, true_path, key)
+            pair["mesh"] = time_mcp_run(mcp_client, ctx_handle, true_path)
         else:
             pair["ssh"] = time_warm_ssh(ssh_master, ssh_cmd, expected_tcp_inodes)
     return pair
 
 
 def collect_phase(
-    mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes, count, seed, helpers, prefix
+    mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes, count, seed, helpers
 ):
     if ssh_master is None:
         return [
-            {"order": ["mesh"], "mesh": time_mcp_exec(mcp_client, ctx_handle, true_path, f"{prefix}-{index}")}
-            for index in range(count)
+            {"order": ["mesh"], "mesh": time_mcp_run(mcp_client, ctx_handle, true_path)}
+            for _ in range(count)
         ]
     return [
-        collect_one_pair(order, mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes, f"{prefix}-{index}")
-        for index, order in enumerate(helpers.ssh_command.orders(count, seed))
+        collect_one_pair(order, mcp_client, ctx_handle, true_path, ssh_master, ssh_cmd, expected_tcp_inodes)
+        for order in helpers.ssh_command.orders(count, seed)
     ]
 
 
@@ -2322,7 +2306,7 @@ def benchmark_local(pc_binary, client_env, client_config, client_id, pc_scratch,
         ctx_handle = open_mcp_context(mcp_client, ready["host_id"], ready["cwd"], run_id, "local")
         warmups, measured = run_paired_samples(
             mcp_client, ctx_handle, ready["true_path"], ready["cwd"],
-            ssh_master, expected_tcp_inodes, args, helpers, run_id, "local",
+            ssh_master, expected_tcp_inodes, args, helpers,
         )
         if ssh_master is not None:
             finalize_mux_proof(ssh_master, mux_proof)
@@ -2584,7 +2568,7 @@ def execute_remote_measurements(
         ctx_handle = open_mcp_context(mcp_client, ready["host_id"], ready["cwd"], run_id, host_name)
         warmups, measured = run_paired_samples(
             mcp_client, ctx_handle, ready["true_path"], ready["cwd"],
-            ssh_master, expected_tcp_inodes, args, helpers, run_id, host_name,
+            ssh_master, expected_tcp_inodes, args, helpers,
         )
         finalize_mux_proof(ssh_master, mux_proof)
         close_mcp_client(mcp_client)
@@ -2871,7 +2855,6 @@ def parse_args(argv=None):
     parser.add_argument("--mac-thread", default=os.environ.get("T3_THREAD_ID", "oneshot-bench"), help="thread ID for mac-queue.ts")
 
     # Internal flags used on remote hosts (agent and cleanup).
-    parser.add_argument("--tool", choices=("exec", "run"), default="exec", help="MCP tool to measure: exec (keyed, durable) or run (no receipt)")
     parser.add_argument("--remote-agent", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--cleanup-scratch", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--self-clean", action="store_true", help=argparse.SUPPRESS)
@@ -2904,9 +2887,7 @@ def parse_args(argv=None):
 
 
 def main(argv=None):
-    global MESH_TOOL
     args = parse_args(argv)
-    MESH_TOOL = args.tool
     if args.cleanup_scratch:
         return run_cleanup_scratch(args)
     if args.remote_agent:

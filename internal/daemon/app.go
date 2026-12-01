@@ -522,12 +522,6 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	files.contexts = lifecycle.fileContext
 	server.files = files
 	server.context = &agentContextController{configDir: cfg.ConfigDir, stateDir: stateDir, hostID: meshHost.ID, trusted: profileAdministrator}
-	if mcpHost, err := startMCPHost(daemonCtx, lifecycle, store, stateDir, state.mcpListingChanged); err != nil {
-		reporter.report(err)
-	} else {
-		defer mcpHost.Close()
-		server.mcp = mcpHost
-	}
 
 	controlAddrs := tailnetAddrs
 	if cfg.TailnetPort == 0 {

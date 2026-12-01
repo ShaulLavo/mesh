@@ -19,7 +19,7 @@ func (w *Worker) exactExecution(req protocol.Control) bool {
 	return req.SessionID == w.cfg.ID && req.Instance != "" && w.cfg.Execution != nil && req.Instance == w.cfg.Execution.Reservation.Instance
 }
 
-func (w *Worker) servePipe(conn net.Conn, reader *protocol.Reader, req protocol.Control) {
+func (w *Worker) servePipe(conn net.Conn, _ *protocol.Reader, req protocol.Control) {
 	switch req.Type {
 	case protocol.TypeExecutionSignal, protocol.TypeExecutionKill:
 		w.executionControl(conn, req)
@@ -27,8 +27,6 @@ func (w *Worker) servePipe(conn net.Conn, reader *protocol.Reader, req protocol.
 		w.probePipe(conn, req)
 	case protocol.TypeExecutionInput:
 		w.servePipeInput(conn, req)
-	case protocol.TypeWorkerLineAttach:
-		w.serveLineAttach(conn, reader, req)
 	default:
 		reply := protocol.Control{Type: protocol.TypeError, RequestID: req.RequestID, SessionID: w.cfg.ID, ErrorCode: protocol.ErrorCodeInstanceMismatch, Message: "pipe execution requires an exact instance control"}
 		_ = conn.SetWriteDeadline(time.Now().Add(attachmentWriteTimeout))

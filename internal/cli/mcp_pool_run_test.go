@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,71 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
 )
+
+const inlineTestHost = "khI9qfAZ1eqQXe4C2JhMIfS8lwSL_GC5Aef-MsKEYZE"
+
+type poolFixtureConn struct {
+	mu      sync.Mutex
+	closed  bool
+	handler func(protocol.Control) (protocol.Control, error)
+	replies chan protocol.Frame
+	done    chan struct{}
+}
+
+func newPoolFixtureConn(handler func(protocol.Control) (protocol.Control, error)) *poolFixtureConn {
+	return &poolFixtureConn{
+		handler: handler,
+		replies: make(chan protocol.Frame, 4),
+		done:    make(chan struct{}),
+	}
+}
+
+func (c *poolFixtureConn) WriteFrame(frame protocol.Frame) error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return io.EOF
+	}
+	c.mu.Unlock()
+	req, err := protocol.DecodeControl(frame.Payload)
+	if err != nil {
+		return fmt.Errorf("decode fixture control: %w", err)
+	}
+	resp, err := c.handler(req)
+	if err != nil {
+		return err
+	}
+	resp.RequestID = req.RequestID
+	payload, err := resp.Encode()
+	if err != nil {
+		return fmt.Errorf("encode fixture control: %w", err)
+	}
+	select {
+	case c.replies <- protocol.Frame{Kind: protocol.KindControl, Payload: payload}:
+		return nil
+	case <-c.done:
+		return io.EOF
+	}
+}
+
+func (c *poolFixtureConn) ReadFrame() (protocol.Frame, error) {
+	select {
+	case frame := <-c.replies:
+		return frame, nil
+	case <-c.done:
+		return protocol.Frame{}, io.EOF
+	}
+}
+
+func (c *poolFixtureConn) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed {
+		c.closed = true
+		close(c.done)
+	}
+	return nil
+}
 
 // runPoolFixture dials fixture connections that answer host.info and
 // execution.run, counting dials and probes.

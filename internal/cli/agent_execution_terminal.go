@@ -1,11 +1,18 @@
 package cli
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/spf13/cobra"
+)
+
+const (
+	executionPhaseTerminal = "terminal"
+	screenSourceLive       = "live"
+	screenSourceSaved      = "saved"
 )
 
 // sessionResizeCommand and sessionScreenCommand are the CLI half of the
@@ -78,4 +85,58 @@ func terminalAgentData(response, request protocol.Control, host string) (any, bo
 	}
 	screen, err := agentTerminalScreen(response, request, host)
 	return &screen, true, err
+}
+
+func agentTerminalSize(response, request protocol.Control, host string) (agentapi.TerminalSize, error) {
+	if err := sameExecutionInstance(response, request); err != nil {
+		return agentapi.TerminalSize{}, err
+	}
+	if response.Cols != request.Cols || response.Rows != request.Rows {
+		return agentapi.TerminalSize{}, fmt.Errorf("host reported size %dx%d, not %dx%d", response.Cols, response.Rows, request.Cols, request.Rows)
+	}
+	return agentapi.TerminalSize{HostID: host, SessionID: request.SessionID, Instance: request.Instance, Cols: response.Cols, Rows: response.Rows}, nil
+}
+
+func agentTerminalScreen(response, request protocol.Control, host string) (agentapi.TerminalScreen, error) {
+	if err := sameExecutionInstance(response, request); err != nil {
+		return agentapi.TerminalScreen{}, err
+	}
+	inspection := response.Inspection
+	if inspection == nil {
+		return agentapi.TerminalScreen{}, fmt.Errorf("host returned no screen")
+	}
+	lines := inspection.Preview
+	if lines == nil {
+		lines = []string{}
+	}
+	screen := agentapi.TerminalScreen{
+		HostID:    host,
+		SessionID: request.SessionID,
+		Instance:  request.Instance,
+		Attached:  inspection.Attached,
+		Title:     safeRemoteText(inspection.TerminalTitle),
+		Lines:     lines,
+		Cols:      request.PreviewCols,
+		Rows:      request.PreviewRows,
+	}
+	if screen.Cols == 0 {
+		screen.Cols, screen.Rows = 80, 24
+	}
+	if !inspection.ObservedAt.IsZero() {
+		at := inspection.ObservedAt.UTC()
+		screen.ObservedAt = &at
+	}
+	screen.Source = response.ScreenSource
+	if screen.Source != screenSourceLive && screen.Source != screenSourceSaved {
+		return agentapi.TerminalScreen{}, fmt.Errorf("host returned a screen without its source")
+	}
+	return screen, nil
+}
+
+func sameExecutionInstance(response, request protocol.Control) error {
+	receipt := response.ExecutionReceipt
+	if receipt != nil && (receipt.SessionID != request.SessionID || receipt.Instance != request.Instance) {
+		return fmt.Errorf("host returned another execution instance")
+	}
+	return nil
 }

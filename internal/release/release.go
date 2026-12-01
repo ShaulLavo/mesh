@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	CurrentStateVersion   = 17
+	CurrentStateVersion   = 18
 	CurrentWorkerProtocol = 1
 	CurrentUpdateProtocol = 1
 )

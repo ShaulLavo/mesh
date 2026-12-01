@@ -21,7 +21,6 @@ import (
 
 type pipeExecution struct {
 	input      *pipeInput
-	lines      *lineOutput
 	cancelling atomic.Bool
 }
 
@@ -156,9 +155,6 @@ func (w *Worker) runPipe(attempt *execution.Attempt, mode, sockPath string) (int
 		return 0, err
 	}
 	defer abortPipeCaptures(readers)
-	if mode == execution.KindLine {
-		w.pipe.lines = newLineOutput()
-	}
 	build := buildPointer()
 	executionBoundary(w.cfg.Dir, "before_spawn")
 	if err := w.cmd.Start(); err != nil {
@@ -183,11 +179,7 @@ func (w *Worker) serveStartedPipe(attempt *execution.Attempt, p *childPipes, rea
 	}
 	defer func() { _ = ln.Close(); _ = os.Remove(sockPath) }()
 	if p.stdin != nil {
-		capacity := session.MaxInputBytes
-		if w.pipe.lines != nil {
-			capacity = lineOutputBytes
-		}
-		w.pipe.input = newPipeInput(p.stdin, attempt, capacity, w.pipe.lines != nil)
+		w.pipe.input = newPipeInput(p.stdin, attempt, session.MaxInputBytes)
 		defer w.pipe.input.stop()
 	}
 	readCtx, stopReaders := context.WithCancel(context.Background())
@@ -195,14 +187,10 @@ func (w *Worker) serveStartedPipe(attempt *execution.Attempt, p *childPipes, rea
 	for _, reader := range readers {
 		go reader.read(readCtx)
 	}
-	var lineDone <-chan struct{}
-	if w.pipe.lines != nil {
-		lineDone = w.pipe.lines.readFrom(p.stdout)
-	}
 	servingDone := make(chan struct{})
 	go func() { defer close(servingDone); w.acceptLoop(ln) }()
 	defer w.stopExecutionServing(ln, servingDone)
-	return w.finishPipe(attempt, readers, p.stdout, lineDone, stopReaders, meta)
+	return w.finishPipe(attempt, readers, stopReaders, meta)
 }
 
 func (w *Worker) publishPipe(attempt *execution.Attempt, sockPath string, meta Meta, startRecorded <-chan error) (net.Listener, error) {
@@ -285,7 +273,7 @@ func (w *Worker) abortPipe() {
 	w.finish(-1)
 }
 
-func (w *Worker) finishPipe(attempt *execution.Attempt, readers []*pipeReader, stdout *os.File, lineDone <-chan struct{}, stopReaders context.CancelFunc, meta Meta) (int, error) {
+func (w *Worker) finishPipe(attempt *execution.Attempt, readers []*pipeReader, stopReaders context.CancelFunc, meta Meta) (int, error) {
 	if err := observeChildExit(w.cmd.Process.Pid); err != nil {
 		// Unblock any control awaiting completion while we still own the group.
 		w.abortPipe()
@@ -294,7 +282,7 @@ func (w *Worker) finishPipe(attempt *execution.Attempt, readers []*pipeReader, s
 	if w.pipe.input != nil {
 		w.pipe.input.stopWriting()
 	}
-	reasons := drainPipe(readers, stdout, lineDone, stopReaders, pipeDrainLimits{silence: ptyDrainTimeout, total: pipeDrainTotal})
+	reasons := drainPipe(readers, stopReaders, pipeDrainLimits{silence: ptyDrainTimeout, total: pipeDrainTotal})
 	state, err := w.reapChild()
 	code := -1
 	if state != nil {
@@ -313,9 +301,6 @@ func (w *Worker) finishPipe(attempt *execution.Attempt, readers []*pipeReader, s
 	meta.State, meta.ExitCode, meta.ExitedAt = StateExited, &code, &ended
 	if err := w.recordExit(meta); err != nil {
 		return code, err
-	}
-	if w.pipe.lines != nil {
-		w.flushLineAttachment()
 	}
 	return code, nil
 }
@@ -379,7 +364,7 @@ type pipeDrainLimits struct {
 
 // drainPipe waits for every descriptor at once, so each one is cut off by its
 // own silence window and a busy stream cannot keep a silent one open.
-func drainPipe(readers []*pipeReader, stdout *os.File, lineDone <-chan struct{}, stopReaders context.CancelFunc, limits pipeDrainLimits) []string {
+func drainPipe(readers []*pipeReader, stopReaders context.CancelFunc, limits pipeDrainLimits) []string {
 	start := time.Now()
 	hard, cancel := context.WithTimeout(context.Background(), limits.total)
 	defer cancel()
@@ -399,28 +384,8 @@ func drainPipe(readers []*pipeReader, stdout *os.File, lineDone <-chan struct{},
 			}
 		})
 	}
-	if lineDone != nil {
-		waiting.Go(func() { drainLineStdout(hard, stdout, lineDone, stopReaders, limits.silence) })
-	}
 	waiting.Wait()
 	return reasons
-}
-
-// drainLineStdout gives the line reader the silence window from the start of
-// the drain, concurrently with the other streams.
-func drainLineStdout(hard context.Context, stdout *os.File, lineDone <-chan struct{}, stopReaders context.CancelFunc, silence time.Duration) {
-	window := time.NewTimer(silence)
-	defer window.Stop()
-	select {
-	case <-lineDone:
-		return
-	case <-window.C:
-	case <-hard.Done():
-	}
-	_ = stdout.Close()
-	if hard.Err() != nil {
-		stopReaders()
-	}
 }
 
 func pipeDrainResult(hard context.Context, reader *pipeReader, start time.Time, silence time.Duration) string {
@@ -449,18 +414,5 @@ func finishedOrCut(done <-chan string) string {
 		return reason
 	default:
 		return pipeDrainCutoff
-	}
-}
-
-func (w *Worker) flushLineAttachment() {
-	done := w.pipe.lines.attachmentDone()
-	if done == nil {
-		return
-	}
-	timer := time.NewTimer(finalFlushTimeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
 	}
 }

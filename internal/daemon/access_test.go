@@ -602,7 +602,6 @@ func denyScopedExecutionRequests(t *testing.T, loose bool) {
 		protocol.Control{Type: protocol.TypeExecutionResize, RequestID: "resize-denied", SessionID: "7K3D", Instance: instance, Cols: 100, Rows: 30},
 		protocol.Control{Type: protocol.TypeExecutionScreen, RequestID: "screen-denied", SessionID: "7K3D", Instance: instance},
 		protocol.Control{Type: protocol.TypeExecutionList, RequestID: "list-denied"},
-		protocol.Control{Type: protocol.TypeWorkerLineAttach, RequestID: "line-denied", SessionID: "7K3D", Instance: instance},
 	)
 	for _, request := range requests {
 		data, err := request.Encode()

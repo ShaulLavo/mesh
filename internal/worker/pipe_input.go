@@ -5,7 +5,6 @@ import (
 	"os"
 	"sync"
 
-	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
 )
@@ -24,7 +23,6 @@ type pipeInput struct {
 	offset       uint64
 	buffered     int
 	capacity     int
-	lineMode     bool
 	receiptLimit int
 	closed       bool
 	uncertain    bool
@@ -36,16 +34,13 @@ type inputAdmission struct {
 	digest  string
 }
 
-func newPipeInput(file *os.File, attempt *execution.Attempt, capacity int, lineMode bool) *pipeInput {
-	input := &pipeInput{file: file, attempt: attempt, capacity: capacity, lineMode: lineMode, receiptLimit: pipeInputReceipts, queue: make(chan []byte, pipeInputFrames), done: make(chan struct{}), stopped: make(chan struct{}), receipts: make(map[string]inputAdmission)}
+func newPipeInput(file *os.File, attempt *execution.Attempt, capacity int) *pipeInput {
+	input := &pipeInput{file: file, attempt: attempt, capacity: capacity, receiptLimit: pipeInputReceipts, queue: make(chan []byte, pipeInputFrames), done: make(chan struct{}), stopped: make(chan struct{}), receipts: make(map[string]inputAdmission)}
 	go input.write()
 	return input
 }
 
 func (p *pipeInput) admit(receipt session.InputReceipt, data []byte) (*session.InputReceipt, error) {
-	if err := p.validateLineOffset(receipt); err != nil {
-		return nil, err
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if previous, ok := p.receipts[receipt.WriteKey]; ok {
@@ -73,9 +68,6 @@ func (p *pipeInput) validateNewWrite(receipt session.InputReceipt, size int) err
 	default:
 	}
 	if receipt.Offset != p.offset {
-		if p.lineMode && receipt.Offset < p.offset {
-			return execution.ErrInputUnknown
-		}
 		return execution.ErrInputOffset
 	}
 	if len(p.receipts) >= p.receiptLimit && (!receipt.Closed || size != 0) {
@@ -84,40 +76,6 @@ func (p *pipeInput) validateNewWrite(receipt session.InputReceipt, size int) err
 	if size > p.capacity-p.buffered || (size != 0 && len(p.queue) == cap(p.queue)) {
 		return execution.ErrInputFull
 	}
-	return nil
-}
-
-func (p *pipeInput) validateLineOffset(receipt session.InputReceipt) error {
-	if !p.lineMode {
-		return nil
-	}
-	offset, err := protocol.LineWriteOffset(receipt.WriteKey)
-	if err != nil {
-		return workerExecutionError("read framed input key", err)
-	}
-	if offset != receipt.Offset {
-		return execution.ErrInputConflict
-	}
-	return nil
-}
-
-func (p *pipeInput) retireLine(key string) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	offset, err := protocol.LineWriteOffset(key)
-	if err != nil {
-		return workerExecutionError("read framed receipt key", err)
-	}
-	if offset >= p.offset {
-		return execution.ErrInputUnknown
-	}
-	if _, ok := p.receipts[key]; !ok {
-		return nil
-	}
-	if err := p.attempt.RetireLineInput(key); err != nil {
-		return workerExecutionError("retire framed receipt", err)
-	}
-	delete(p.receipts, key)
 	return nil
 }
 
@@ -148,18 +106,6 @@ func (p *pipeInput) enqueue(receipt session.InputReceipt, data []byte) {
 	if receipt.Closed {
 		close(p.queue)
 	}
-}
-
-func (p *pipeInput) nextOffset() uint64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.offset
-}
-
-func (p *pipeInput) admissionUncertain() bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.uncertain
 }
 
 func (p *pipeInput) lookup(key string) (*session.InputReceipt, error) {

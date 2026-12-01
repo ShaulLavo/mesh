@@ -8,21 +8,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/hostprofile"
-	"github.com/shaul/mesh/internal/mcpconnect"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
 )
 
 const (
 	mcpPoolShortLimit  = 8
-	mcpPoolStreamLimit = 4
-	// Creates that wait on the host get their own budget, so they never hold
-	// the short slots a signal or kill for those same jobs needs.
-	mcpPoolInlineLimit = 4
-	// Request-scoped runs hold their connection until the command ends, so
-	// they get their own budget too.
 	mcpPoolRunLimit    = 8
 	mcpPoolIdleTimeout = 60 * time.Second
 )
@@ -64,10 +56,8 @@ type mcpPooledConn struct {
 }
 
 type mcpHostBucket struct {
-	shortSlots  chan struct{}
-	streamSlots chan struct{}
-	inlineSlots chan struct{}
-	runSlots    chan struct{}
+	shortSlots chan struct{}
+	runSlots   chan struct{}
 
 	mu   sync.Mutex
 	idle []*mcpPooledConn
@@ -75,15 +65,13 @@ type mcpHostBucket struct {
 
 func newMCPHostBucket() *mcpHostBucket {
 	return &mcpHostBucket{
-		shortSlots:  make(chan struct{}, mcpPoolShortLimit),
-		streamSlots: make(chan struct{}, mcpPoolStreamLimit),
-		inlineSlots: make(chan struct{}, mcpPoolInlineLimit),
-		runSlots:    make(chan struct{}, mcpPoolRunLimit),
+		shortSlots: make(chan struct{}, mcpPoolShortLimit),
+		runSlots:   make(chan struct{}, mcpPoolRunLimit),
 	}
 }
 
 // mcpHostPool pools pinned authenticated connections per host with independent
-// short-control and long-stream concurrency budgets and deadline-driven idle retirement.
+// short-control and run concurrency budgets and deadline-driven idle retirement.
 type mcpHostPool struct {
 	dial        HostDialer
 	idleTimeout time.Duration
@@ -162,180 +150,18 @@ func (p *mcpHostPool) drainAllConnectionsLocked() []transport.Conn {
 	return conns
 }
 
-// ExchangeShort sends one short control request using the host's 8-slot short budget.
-// When retryRead is true, a stale idle connection is redialed once before returning an error.
-func (p *mcpHostPool) ExchangeShort(ctx context.Context, host HostRecord, req protocol.Control, retryRead bool) (protocol.Control, protocol.HostInfo, error) {
-	return p.exchangeShort(ctx, host, req, retryRead)
-}
-
-type pooledMCPStream struct {
-	pool  *mcpHostPool
-	slots chan struct{}
-	entry *mcpPooledConn
-	once  sync.Once
-}
-
-func (s *pooledMCPStream) Conn() transport.Conn      { return s.entry.conn }
-func (s *pooledMCPStream) HostID() string            { return s.entry.info.ID }
-func (s *pooledMCPStream) MCPHostingSupported() bool { return s.entry.info.MCPHostingSupported }
-func (s *pooledMCPStream) Close() {
-	s.once.Do(func() {
-		s.pool.discard(s.entry.conn)
-		<-s.slots
-	})
-}
-
-// OpenMCPStream acquires a pinned connection for one H3 mcp.forward stream
-// using the host's 4-slot stream budget for listens or 8-slot short budget for
-// ordinary requests. Because mcp.forward consumes the connection, Close discards it.
-func (p *mcpHostPool) OpenMCPStream(ctx context.Context, host HostRecord, listen bool) (mcpconnect.Stream, error) {
+// ExchangeShort sends one short read control request using the host's short-control budget,
+// redialing once if a pooled idle connection turns out to be stale.
+func (p *mcpHostPool) ExchangeShort(ctx context.Context, host HostRecord, req protocol.Control) (protocol.Control, protocol.HostInfo, error) {
 	bucket, err := p.bucket(host)
 	if err != nil {
-		return nil, &preDispatchError{err: err}
-	}
-	slots := bucket.shortSlots
-	if listen {
-		slots = bucket.streamSlots
-	}
-	if err := acquireSlot(ctx, slots); err != nil {
-		return nil, &preDispatchError{err: err}
-	}
-	entry, _, err := p.checkoutFresh(ctx, host)
-	if err != nil {
-		<-slots
-		return nil, &preDispatchError{err: err}
-	}
-	return &pooledMCPStream{pool: p, slots: slots, entry: entry}, nil
-}
-
-// ExchangeMCP sends one hosted MCP management or catalog control over the host's
-// pooled short-control budget, validating MCP hosting support from host.info.
-func (p *mcpHostPool) ExchangeMCP(ctx context.Context, host HostRecord, req protocol.MCPServiceRequest, retryRead bool) (protocol.MCPServiceResponse, protocol.HostInfo, error) {
-	bucket, err := p.bucket(host)
-	if err != nil {
-		return protocol.MCPServiceResponse{}, protocol.HostInfo{}, &preDispatchError{err: err}
+		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
 	}
 	if err := acquireSlot(ctx, bucket.shortSlots); err != nil {
-		return protocol.MCPServiceResponse{}, protocol.HostInfo{}, &preDispatchError{err: err}
+		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
 	}
 	defer func() { <-bucket.shortSlots }()
-
-	if req.RequestID == "" {
-		req.RequestID, err = newDaemonRequestID()
-		if err != nil {
-			return protocol.MCPServiceResponse{}, protocol.HostInfo{}, &preDispatchError{err: err}
-		}
-	}
-	entry, reused, err := p.checkout(ctx, bucket, host)
-	if err != nil {
-		return protocol.MCPServiceResponse{}, protocol.HostInfo{}, &preDispatchError{err: err}
-	}
-	if !entry.info.MCPHostingSupported {
-		p.checkin(bucket, entry)
-		return protocol.MCPServiceResponse{}, entry.info, agentapi.Fail(agentapi.ProtocolUnsupported, "", host.ID, "Host does not support hosted MCP servers.")
-	}
-	resp, err := exchangeMCPContext(ctx, entry.conn, req)
-	if err == nil {
-		p.checkin(bucket, entry)
-		return resp, entry.info, nil
-	}
-	p.discard(entry.conn)
-	if !reused || !retryRead || ctx.Err() != nil {
-		return protocol.MCPServiceResponse{}, entry.info, err
-	}
-	fresh, _, dialErr := p.checkoutFresh(ctx, host)
-	if dialErr != nil {
-		return protocol.MCPServiceResponse{}, protocol.HostInfo{}, &preDispatchError{err: dialErr}
-	}
-	if !fresh.info.MCPHostingSupported {
-		p.checkin(bucket, fresh)
-		return protocol.MCPServiceResponse{}, fresh.info, agentapi.Fail(agentapi.ProtocolUnsupported, "", host.ID, "Host does not support hosted MCP servers.")
-	}
-	resp, err = exchangeMCPContext(ctx, fresh.conn, req)
-	if err != nil {
-		p.discard(fresh.conn)
-		return protocol.MCPServiceResponse{}, fresh.info, err
-	}
-	p.checkin(bucket, fresh)
-	return resp, fresh.info, nil
-}
-
-func exchangeMCPContext(ctx context.Context, conn transport.Conn, req protocol.MCPServiceRequest) (protocol.MCPServiceResponse, error) {
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	resp, err := exchangeMCP(conn, req)
-	if err != nil {
-		return resp, daemonOperationError(ctx, req.Type, err)
-	}
-	return resp, nil
-}
-
-var errWaitBudgetExpired = errors.New("wait budget expired before dispatch")
-
-// AcquireStream reserves one of the host's separate long-operation slots until
-// release is called. A caller that dials its own connection, such as a file
-// transfer, holds one for the whole transfer so it counts against the same
-// limit as every other stream.
-func (p *mcpHostPool) AcquireStream(ctx context.Context, host HostRecord) (func(), error) {
-	bucket, err := p.bucket(host)
-	if err != nil {
-		return nil, &preDispatchError{err: err}
-	}
-	if err := acquireSlot(ctx, bucket.streamSlots); err != nil {
-		return nil, &preDispatchError{err: err}
-	}
-	return func() { <-bucket.streamSlots }, nil
-}
-
-// ExchangeStreamBudgeted acquires a stream slot and pooled connection within
-// deadline, then computes the remaining host wait timeout against deadline so
-// slot queuing or a cold dial counts against wait_ms and never sends a wait
-// RPC after the caller's budget has already expired.
-func (p *mcpHostPool) ExchangeStreamBudgeted(ctx context.Context, host HostRecord, deadline time.Time, build func(timeoutMS int) protocol.Control) (protocol.Control, protocol.HostInfo, error) {
-	bucket, err := p.bucket(host)
-	if err != nil {
-		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
-	}
-	admitCtx, cancelAdmit := context.WithDeadline(ctx, deadline)
-	defer cancelAdmit()
-	if err := acquireSlot(admitCtx, bucket.streamSlots); err != nil {
-		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return protocol.Control{}, protocol.HostInfo{}, errWaitBudgetExpired
-		}
-		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
-	}
-	defer func() { <-bucket.streamSlots }()
-
-	entry, _, err := p.checkout(admitCtx, bucket, host)
-	if err != nil {
-		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
-			return protocol.Control{}, protocol.HostInfo{}, errWaitBudgetExpired
-		}
-		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
-	}
-	remaining := time.Until(deadline)
-	if remaining <= 0 {
-		p.checkin(bucket, entry)
-		return protocol.Control{}, entry.info, errWaitBudgetExpired
-	}
-	timeoutMS := max(1, int(remaining/time.Millisecond))
-	req := build(timeoutMS)
-	if req.RequestID == "" {
-		req.RequestID, err = newDaemonRequestID()
-		if err != nil {
-			p.checkin(bucket, entry)
-			return protocol.Control{}, entry.info, &preDispatchError{err: err}
-		}
-	}
-	rpcCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond+5*time.Second)
-	defer cancel()
-	resp, err := controlRequest(rpcCtx, entry.conn, req)
-	if err != nil {
-		p.discard(entry.conn)
-		return protocol.Control{}, entry.info, err
-	}
-	p.checkin(bucket, entry)
-	return resp, entry.info, nil
+	return p.exchangeIn(ctx, bucket, host, req)
 }
 
 // HostInfo probes or reuses a pinned connection to read host.info capabilities.
@@ -354,9 +180,14 @@ func (p *mcpHostPool) HostInfo(ctx context.Context, host HostRecord) (protocol.H
 		return protocol.HostInfo{}, &preDispatchError{err: err}
 	}
 	if !reused {
+		info := entry.info
 		p.checkin(bucket, entry)
-		return entry.info, nil
+		return info, nil
 	}
+	return p.refreshPooledHostInfo(ctx, bucket, host, entry)
+}
+
+func (p *mcpHostPool) refreshPooledHostInfo(ctx context.Context, bucket *mcpHostBucket, host HostRecord, entry *mcpPooledConn) (protocol.HostInfo, error) {
 	reqID, err := newDaemonRequestID()
 	if err != nil {
 		p.discard(entry.conn)
@@ -369,16 +200,18 @@ func (p *mcpHostPool) HostInfo(ctx context.Context, host HostRecord) (protocol.H
 		if dialErr != nil {
 			return protocol.HostInfo{}, &preDispatchError{err: dialErr}
 		}
+		info := fresh.info
 		p.checkin(bucket, fresh)
-		return fresh.info, nil
+		return info, nil
 	}
 	if err := validateAgentHostInfo(host, resp); err != nil {
 		p.discard(entry.conn)
 		return protocol.HostInfo{}, &preDispatchError{err: err}
 	}
-	entry.info = *resp.Host
+	info := *resp.Host
+	entry.info = info
 	p.checkin(bucket, entry)
-	return entry.info, nil
+	return info, nil
 }
 
 // HostContext reads host.context through the host's pooled short-control budget,
@@ -388,7 +221,7 @@ func (p *mcpHostPool) HostContext(ctx context.Context, host HostRecord, full boo
 	if err != nil {
 		return hostprofile.ContextReply{}, nil, fmt.Errorf("encode host context request: %w", err)
 	}
-	response, info, err := p.ExchangeShort(ctx, host, protocol.Control{Type: protocol.TypeHostContext, Context: data}, true)
+	response, info, err := p.ExchangeShort(ctx, host, protocol.Control{Type: protocol.TypeHostContext, Context: data})
 	if err != nil {
 		if info.ID != "" {
 			return hostprofile.ContextReply{}, &info, err
@@ -414,39 +247,7 @@ func (p *mcpHostPool) HostContext(ctx context.Context, host HostRecord, full boo
 	return reply, &info, nil
 }
 
-func (p *mcpHostPool) exchangeShort(ctx context.Context, host HostRecord, req protocol.Control, retryRead bool) (protocol.Control, protocol.HostInfo, error) {
-	bucket, err := p.bucket(host)
-	if err != nil {
-		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
-	}
-	if err := acquireSlot(ctx, bucket.shortSlots); err != nil {
-		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
-	}
-	defer func() { <-bucket.shortSlots }()
-	return p.exchangeIn(ctx, bucket, host, req, retryRead)
-}
-
-// ExchangeInline sends a create that waits on the host through the inline
-// budget. admitted is false, with nothing sent, when every inline slot is
-// busy; the caller then sends a plain create instead of waiting for one.
-func (p *mcpHostPool) ExchangeInline(ctx context.Context, host HostRecord, req protocol.Control) (resp protocol.Control, info protocol.HostInfo, admitted bool, err error) {
-	bucket, err := p.bucket(host)
-	if err != nil {
-		return protocol.Control{}, protocol.HostInfo{}, true, &preDispatchError{err: err}
-	}
-	select {
-	case bucket.inlineSlots <- struct{}{}:
-	default:
-		return protocol.Control{}, protocol.HostInfo{}, false, nil
-	}
-	defer func() { <-bucket.inlineSlots }()
-	resp, info, err = p.exchangeIn(ctx, bucket, host, req, false)
-	return resp, info, true, err
-}
-
-// exchangeIn sends one request on a pooled connection; the caller holds the
-// slot that admits it.
-func (p *mcpHostPool) exchangeIn(ctx context.Context, bucket *mcpHostBucket, host HostRecord, req protocol.Control, retryRead bool) (protocol.Control, protocol.HostInfo, error) {
+func (p *mcpHostPool) exchangeIn(ctx context.Context, bucket *mcpHostBucket, host HostRecord, req protocol.Control) (protocol.Control, protocol.HostInfo, error) {
 	var err error
 	if req.RequestID == "" {
 		req.RequestID, err = newDaemonRequestID()
@@ -458,26 +259,28 @@ func (p *mcpHostPool) exchangeIn(ctx context.Context, bucket *mcpHostBucket, hos
 	if err != nil {
 		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: err}
 	}
+	info := entry.info
 	resp, err := controlRequest(ctx, entry.conn, req)
 	if err == nil {
 		p.checkin(bucket, entry)
-		return resp, entry.info, nil
+		return resp, info, nil
 	}
 	p.discard(entry.conn)
-	if !reused || !retryRead || ctx.Err() != nil {
-		return protocol.Control{}, entry.info, err
+	if !reused || ctx.Err() != nil {
+		return protocol.Control{}, info, err
 	}
 	fresh, _, dialErr := p.checkoutFresh(ctx, host)
 	if dialErr != nil {
 		return protocol.Control{}, protocol.HostInfo{}, &preDispatchError{err: dialErr}
 	}
+	freshInfo := fresh.info
 	resp, err = controlRequest(ctx, fresh.conn, req)
 	if err != nil {
 		p.discard(fresh.conn)
-		return protocol.Control{}, fresh.info, err
+		return protocol.Control{}, freshInfo, err
 	}
 	p.checkin(bucket, fresh)
-	return resp, fresh.info, nil
+	return resp, freshInfo, nil
 }
 
 func (p *mcpHostPool) bucket(host HostRecord) (*mcpHostBucket, error) {
@@ -630,8 +433,7 @@ func (p *mcpHostPool) expireAndNextDelay() (time.Duration, bool) {
 	if earliest.IsZero() {
 		return 0, false
 	}
-	delay := max(earliest.Sub(now), time.Millisecond)
-	return delay, true
+	return max(earliest.Sub(now), time.Millisecond), true
 }
 
 func expireBucket(b *mcpHostBucket, now time.Time, idleTimeout time.Duration) ([]transport.Conn, time.Time) {

@@ -144,7 +144,7 @@ bun "$heavy" --class bench mesh-pi-profile -- scripts/bench/profile-pi.sh "$scra
 
 `oneshot.py` compares one-off command execution across the fleet (`local`, `vps`,
 `pi`, `mac`) through a persistent `mesh mcp --identity bench` stdio client
-(`mesh_exec` with `wait_ms=10000`, timed as a black box including initial output
+(`mesh_run` with `timeout_ms=10000`, timed as a black box including initial output
 retrieval) against an explicitly owned warm OpenSSH ControlMaster (`-N -M`,
 `-O check`, and `-o ProxyCommand=false` so clients cannot fall back to a fresh
 connection). Both arms execute the exact same absolute `true` binary

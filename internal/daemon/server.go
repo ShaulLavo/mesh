@@ -38,7 +38,6 @@ type clientServer struct {
 	context      controlHandler
 	files        controlHandler
 	fleetProfile controlHandler
-	mcp          *mcpController
 }
 
 type controlHandler interface {
@@ -102,13 +101,6 @@ func (s *clientServer) Handle(ctx context.Context, conn transport.Conn) (resultE
 		}
 		if ctx.Err() != nil {
 			return nil
-		}
-
-		if kind, ok := protocol.MCPControlType(frame); ok && s.mcp != nil {
-			if ended, err := s.mcp.serve(ctx, client, relay, frame, kind); ended || err != nil {
-				return err
-			}
-			continue
 		}
 
 		handled, requestErr := relay.HandleFrame(ctx, frame)
@@ -199,9 +191,6 @@ func (s *clientServer) Handle(ctx context.Context, conn transport.Conn) (resultE
 		}
 		if response.Host != nil && s.wake != nil {
 			response.Host.Wake = s.wake.info()
-		}
-		if response.Host != nil && s.mcp != nil {
-			response.Host.MCPHostingSupported = true
 		}
 		if requestErr != nil {
 			if err := writeClientRequestError(relay, request, requestErr); err != nil {
