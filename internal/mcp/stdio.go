@@ -27,9 +27,11 @@ var activeShutdownGates sync.Map // map[*sdkmcp.Server]*shutdownGate
 // writes on context cancellation (SIGINT/SIGTERM), stdin EOF, or fatal framing errors.
 func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser, stdout io.Writer) error {
 	shutdownCtx, cancelShutdown := context.WithCancel(ctx)
+	writerCtx, cancelWriter := context.WithCancel(shutdownCtx)
 	gate := newShutdownGate()
 	triggerShutdown := func() {
 		gate.close()
+		cancelWriter()
 		cancelShutdown()
 	}
 	defer triggerShutdown()
@@ -39,10 +41,10 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 
 	var eofSeen atomic.Bool
 	var fatalFrameSeen atomic.Bool
-	pipeR, stopPump := startStdinPump(stdin, &eofSeen, &fatalFrameSeen, &gate.batchDisallowed, triggerShutdown, sdkmcp.DefaultMaxLineLength)
+	pipeR, stopPump := startStdinPump(stdin, &eofSeen, &fatalFrameSeen, &gate.batchDisallowed, triggerShutdown, cancelWriter, sdkmcp.DefaultMaxLineLength)
 	defer stopPump()
 
-	writer := newCancelableWriter(shutdownCtx, stdout, triggerShutdown)
+	writer := newCancelableWriter(writerCtx, stdout, triggerShutdown)
 	transport := &sdkmcp.IOTransport{Reader: pipeR, Writer: writer}
 
 	session, err := server.Connect(shutdownCtx, transport, nil)
@@ -196,10 +198,11 @@ func startStdinPump(
 	fatalFrameSeen *atomic.Bool,
 	batchDisallowed *atomic.Bool,
 	onCancel func(),
+	onFatalFrame func(),
 	maxLineLength int,
 ) (io.ReadCloser, func()) {
 	pipeR, pipeW := io.Pipe()
-	go pumpStdinLoop(stdin, pipeW, eofSeen, fatalFrameSeen, batchDisallowed, onCancel, maxLineLength)
+	go pumpStdinLoop(stdin, pipeW, eofSeen, fatalFrameSeen, batchDisallowed, onCancel, onFatalFrame, maxLineLength)
 	stop := func() {
 		_ = pipeR.Close()
 		_ = pipeW.Close()
@@ -217,6 +220,7 @@ func pumpStdinLoop(
 	fatalFrameSeen *atomic.Bool,
 	batchDisallowed *atomic.Bool,
 	onCancel func(),
+	onFatalFrame func(),
 	maxLineLength int,
 ) {
 	var lineBuf []byte
@@ -231,7 +235,7 @@ func pumpStdinLoop(
 			}
 			if fatalFrame {
 				fatalFrameSeen.Store(true)
-				onCancel()
+				onFatalFrame()
 			}
 		}
 		if err != nil {
