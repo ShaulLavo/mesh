@@ -425,6 +425,49 @@ func TestMCPResolveExactHostIDValidationAndPrecedence(t *testing.T) {
 	if _, err := controls.resolveExactHostID(localID.ID); err == nil {
 		t.Fatal("expected error for malformed hosts.json even on local host ID")
 	}
+
+	// Restore valid hosts.json, warm the cache, then verify config dir permission change invalidates it.
+	writeHosts([]HostRecord{
+		{ID: inlineTestHost, MeshIdentity: inlineTestHost, Endpoint: "ws://127.0.0.1:1/mesh"},
+	})
+	if _, err := controls.resolveExactHostID(inlineTestHost); err != nil {
+		t.Fatalf("warm after restore: %v", err)
+	}
+	if err := os.Chmod(cfg, 0o770); err != nil { //nolint:gosec // intentional overly permissive mode to test invalidation
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cfg, 0o700) }) //nolint:gosec // restoring private test config dir mode
+	if _, err := controls.resolveExactHostID(inlineTestHost); err == nil {
+		t.Fatal("expected error when config directory mode becomes 0770 after warm hit")
+	}
+	if err := os.Chmod(cfg, 0o700); err != nil { //nolint:gosec // restoring private test config dir mode
+		t.Fatal(err)
+	}
+
+	// Symlinked hosts.json must never bypass target edits on warm lookups.
+	targetPath := filepath.Join(root, "hosts-target.json")
+	validHostsRaw, err := os.ReadFile(hostsPath) //nolint:gosec // test temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(targetPath, validHostsRaw, 0o600); err != nil { //nolint:gosec // test temp file
+		t.Fatal(err)
+	}
+	if err := os.Remove(hostsPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(targetPath, hostsPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls.resolveExactHostID(inlineTestHost); err != nil {
+		t.Fatalf("symlinked hosts.json valid lookup: %v", err)
+	}
+	if err := os.WriteFile(targetPath, []byte("{broken-symlink-target"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controls.resolveExactHostID(inlineTestHost); err == nil {
+		t.Fatal("expected error after editing symlinked hosts.json target to malformed JSON")
+	}
 }
 
 func BenchmarkN9WarmStdio(b *testing.B) {

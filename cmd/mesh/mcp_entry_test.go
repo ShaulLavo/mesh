@@ -540,40 +540,47 @@ func assertBackpressuredStdoutEOFExits(t *testing.T, meshBin string, env []strin
 
 func assertMalformedFrameWithBackpressuredStdoutExits(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {
 	t.Helper()
-	cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
-	scanner := bufio.NewScanner(stdout)
-	handshakeRawMCPChild(t, stdin, scanner)
+	for _, tc := range []struct {
+		name  string
+		frame string
+	}{
+		{name: "invalid_json", frame: "{not-valid-json\n"},
+		{name: "trailing_space_separator", frame: `{"jsonrpc":"2.0","id":3,"method":"ping"} ` + "\n"},
+	} {
+		cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
+		scanner := bufio.NewScanner(stdout)
+		handshakeRawMCPChild(t, stdin, scanner)
 
-	marker := filepath.Join(workDir, "bp-malformed-ran")
-	runCmd := fmt.Sprintf("touch %s && head -c 204800 /dev/zero | tr '\\0' 'b'", marker)
-	line := fmt.Sprintf(
-		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"output_bytes":262144}}}`+"\n",
-		ctxHandle, runCmd,
-	)
-	if _, err := io.WriteString(stdin, line); err != nil {
-		t.Fatal(err)
-	}
-	waitForFileExists(t, marker)
-	time.Sleep(150 * time.Millisecond)
-
-	// Send a malformed frame while stdout is blocked and close stdin without draining stdout.
-	if _, err := io.WriteString(stdin, "{not-valid-json\n"); err != nil {
-		t.Fatal(err)
-	}
-	if err := stdin.Close(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatalf("expected non-zero exit after malformed frame with backpressured stdout (stderr=%q)", stderr.String())
+		marker := filepath.Join(workDir, "bp-malformed-"+tc.name)
+		runCmd := fmt.Sprintf("touch %s && head -c 204800 /dev/zero | tr '\\0' 'b'", marker)
+		line := fmt.Sprintf(
+			`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_run","arguments":{"context":%q,"command":%q,"output_bytes":262144}}}`+"\n",
+			ctxHandle, runCmd,
+		)
+		if _, err := io.WriteString(stdin, line); err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("mesh mcp hung after malformed frame + stdin EOF with unread 200 KiB stdout (stderr=%q)", stderr.String())
+		waitForFileExists(t, marker)
+		time.Sleep(150 * time.Millisecond)
+
+		if _, err := io.WriteString(stdin, tc.frame); err != nil {
+			t.Fatal(err)
+		}
+		if err := stdin.Close(); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() { done <- cmd.Wait() }()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatalf("%s: expected non-zero exit after bad frame with backpressured stdout (stderr=%q)", tc.name, stderr.String())
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("%s: mesh mcp hung after bad frame + stdin EOF with unread 200 KiB stdout (stderr=%q)", tc.name, stderr.String())
+		}
+		_ = stdout.Close()
 	}
-	_ = stdout.Close()
 }
 
 func assertSIGTERMStopsActiveRun(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {

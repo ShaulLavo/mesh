@@ -537,9 +537,11 @@ func (b *mcpHostBook) invalidate() {
 func hostBookBasePaths(configPath, stateDir string) []string {
 	configDir := filepath.Dir(configPath)
 	return []string{
+		configDir,
 		configPath,
 		filepath.Join(configDir, "connection-sharing.json"),
 		filepath.Join(configDir, "machine-names"),
+		stateDir,
 		filepath.Join(stateDir, "identity.key"),
 		filepath.Join(stateDir, "machine-name.json"),
 	}
@@ -599,6 +601,11 @@ func lstatFingerprint(path string) (fileStatKey, bool) {
 		return fileStatKey{exists: false}, true
 	}
 	if err != nil {
+		return fileStatKey{}, false
+	}
+	// Never cache through symlinks: edits to a symlink target do not change the
+	// symlink's own Lstat metadata, so fall back directly to canonical loading.
+	if info.Mode()&os.ModeSymlink != 0 {
 		return fileStatKey{}, false
 	}
 	key := fileStatKey{

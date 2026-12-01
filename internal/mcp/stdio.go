@@ -36,15 +36,11 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	defer activeShutdownGates.Delete(server)
 
 	var eofSeen atomic.Bool
-	reader := &eofCancelReader{
-		inner:           stdin,
-		eofSeen:         &eofSeen,
-		batchDisallowed: &gate.batchDisallowed,
-		onCancel:        triggerShutdown,
-		maxLineLength:   sdkmcp.DefaultMaxLineLength,
-	}
+	pipeR, stopPump := startStdinPump(stdin, &eofSeen, &gate.batchDisallowed, triggerShutdown, sdkmcp.DefaultMaxLineLength)
+	defer stopPump()
+
 	writer := newCancelableWriter(shutdownCtx, stdout, triggerShutdown)
-	transport := &sdkmcp.IOTransport{Reader: reader, Writer: writer}
+	transport := &sdkmcp.IOTransport{Reader: pipeR, Writer: writer}
 
 	session, err := server.Connect(shutdownCtx, transport, nil)
 	if err != nil {
@@ -185,90 +181,113 @@ func toolOperationName(tool string) string {
 	}
 }
 
-type eofCancelReader struct {
-	inner           io.ReadCloser
-	eofSeen         *atomic.Bool
-	batchDisallowed *atomic.Bool
-	onCancel        func()
-	maxLineLength   int
-	lineBuf         []byte
-}
-
-func (r *eofCancelReader) Read(p []byte) (int, error) {
-	n, err := r.inner.Read(p)
-	if n > 0 {
-		r.inspectInbound(p[:n])
-	}
-	if err == nil {
-		return n, nil
-	}
-	if errors.Is(err, io.EOF) {
-		if n > 0 {
-			return n, nil
+// startStdinPump forwards stdin into an io.Pipe for sdkmcp.IOTransport so stdin
+// EOF is always observed even if the SDK decoder already exited on a framing
+// error while stdout is backpressured.
+func startStdinPump(
+	stdin io.ReadCloser,
+	eofSeen *atomic.Bool,
+	batchDisallowed *atomic.Bool,
+	onCancel func(),
+	maxLineLength int,
+) (io.ReadCloser, func()) {
+	pipeR, pipeW := io.Pipe()
+	go pumpStdinLoop(stdin, pipeW, eofSeen, batchDisallowed, onCancel, maxLineLength)
+	stop := func() {
+		_ = pipeR.Close()
+		_ = pipeW.Close()
+		if file, ok := stdin.(*os.File); ok {
+			_ = file.SetReadDeadline(time.Now())
 		}
-		r.eofSeen.Store(true)
-		r.onCancel()
-		return 0, io.EOF
 	}
-	r.onCancel()
-	return n, fmt.Errorf("read stdio: %w", err)
+	return pipeR, stop
 }
 
-func (r *eofCancelReader) inspectInbound(chunk []byte) {
+func pumpStdinLoop(
+	stdin io.Reader,
+	pipeW *io.PipeWriter,
+	eofSeen *atomic.Bool,
+	batchDisallowed *atomic.Bool,
+	onCancel func(),
+	maxLineLength int,
+) {
+	var lineBuf []byte
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := stdin.Read(buf)
+		if n > 0 {
+			var fatalFrame bool
+			lineBuf, fatalFrame = inspectInboundChunk(lineBuf, buf[:n], maxLineLength, batchDisallowed)
+			if _, wErr := pipeW.Write(buf[:n]); wErr != nil {
+				return
+			}
+			if fatalFrame {
+				onCancel()
+			}
+		}
+		if err != nil {
+			finishStdinPump(pipeW, eofSeen, onCancel, err)
+			return
+		}
+	}
+}
+
+func finishStdinPump(pipeW *io.PipeWriter, eofSeen *atomic.Bool, onCancel func(), err error) {
+	if errors.Is(err, io.EOF) {
+		eofSeen.Store(true)
+		_ = pipeW.Close()
+	} else {
+		_ = pipeW.CloseWithError(err)
+	}
+	onCancel()
+}
+
+func inspectInboundChunk(lineBuf, chunk []byte, maxLineLength int, batchDisallowed *atomic.Bool) ([]byte, bool) {
+	fatal := false
 	for len(chunk) > 0 {
 		idx := bytes.IndexByte(chunk, '\n')
 		if idx < 0 {
-			r.appendLineFragment(chunk)
-			return
+			if maxLineLength > 0 && len(lineBuf)+len(chunk) > maxLineLength {
+				return lineBuf[:0], true
+			}
+			return append(lineBuf, chunk...), fatal
 		}
 		line := chunk[:idx]
-		if len(r.lineBuf) > 0 {
-			r.appendLineFragment(line)
-			line = r.lineBuf
+		if len(lineBuf) > 0 {
+			if maxLineLength > 0 && len(lineBuf)+len(line) > maxLineLength {
+				return lineBuf[:0], true
+			}
+			lineBuf = append(lineBuf, line...)
+			line = lineBuf
 		}
-		r.checkCompleteFrame(line)
-		r.lineBuf = r.lineBuf[:0]
+		if isFatalSDKFrame(line, maxLineLength, batchDisallowed) {
+			fatal = true
+		}
+		lineBuf = lineBuf[:0]
 		chunk = chunk[idx+1:]
 	}
+	return lineBuf, fatal
 }
 
-func (r *eofCancelReader) appendLineFragment(fragment []byte) {
-	if r.maxLineLength > 0 && len(r.lineBuf)+len(fragment) > r.maxLineLength {
-		r.lineBuf = r.lineBuf[:0]
-		r.onCancel()
-		return
+func isFatalSDKFrame(line []byte, maxLineLength int, batchDisallowed *atomic.Bool) bool {
+	if maxLineLength > 0 && len(line) > maxLineLength {
+		return true
 	}
-	r.lineBuf = append(r.lineBuf, fragment...)
-}
-
-func (r *eofCancelReader) checkCompleteFrame(line []byte) {
-	trimmed := bytes.TrimSpace(line)
+	noCR := bytes.TrimSuffix(line, []byte{'\r'})
+	trimmed := bytes.TrimSpace(noCR)
 	if len(trimmed) == 0 {
-		return
+		return false
 	}
-	if r.maxLineLength > 0 && len(line) > r.maxLineLength {
-		r.onCancel()
-		return
+	// Match go-sdk's ioConn framing check: any trailing byte other than \r or \n
+	// after the closing JSON value (including trailing spaces/tabs) causes the
+	// SDK decoder to abort with an invalid trailing data error.
+	if len(noCR) > 0 && noCR[len(noCR)-1] != trimmed[len(trimmed)-1] {
+		return true
 	}
-	// Trigger shutdown immediately on fatal framing errors (malformed JSON or
-	// post-2025-06-18 batches) so a blocked stdout write unblocks before the SDK
-	// drains pending replies. Allow duplicate keys here so strictToolArgsMiddleware
-	// returns a structured usage.invalid tool error on the wire.
 	if !jsontext.Value(trimmed).IsValid(jsontext.AllowDuplicateNames(true)) {
-		r.onCancel()
-		return
+		return true
 	}
-	if trimmed[0] == '[' && r.batchDisallowed != nil && r.batchDisallowed.Load() {
-		r.onCancel()
-	}
-}
-
-func (r *eofCancelReader) Close() error {
-	r.onCancel()
-	if err := r.inner.Close(); err != nil {
-		return fmt.Errorf("close stdio reader: %w", err)
-	}
-	return nil
+	return trimmed[0] == '[' && batchDisallowed != nil && batchDisallowed.Load()
 }
 
 type writeResult struct {
