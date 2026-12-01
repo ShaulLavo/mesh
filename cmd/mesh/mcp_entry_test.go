@@ -541,11 +541,13 @@ func assertBackpressuredStdoutEOFExits(t *testing.T, meshBin string, env []strin
 func assertMalformedFrameWithBackpressuredStdoutExits(t *testing.T, meshBin string, env []string, ctxHandle, workDir string) {
 	t.Helper()
 	for _, tc := range []struct {
-		name  string
-		frame string
+		name       string
+		frame      string
+		closeStdin bool
 	}{
-		{name: "invalid_json", frame: "{not-valid-json\n"},
-		{name: "trailing_space_separator", frame: `{"jsonrpc":"2.0","id":3,"method":"ping"} ` + "\n"},
+		{name: "invalid_json", frame: "{not-valid-json\n", closeStdin: true},
+		{name: "trailing_space_separator", frame: `{"jsonrpc":"2.0","id":3,"method":"ping"} ` + "\n", closeStdin: true},
+		{name: "invalid_jsonrpc_stdin_open", frame: `{"jsonrpc":"1.0","id":3,"method":"ping"}` + "\n", closeStdin: false},
 	} {
 		cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
 		scanner := bufio.NewScanner(stdout)
@@ -566,8 +568,10 @@ func assertMalformedFrameWithBackpressuredStdoutExits(t *testing.T, meshBin stri
 		if _, err := io.WriteString(stdin, tc.frame); err != nil {
 			t.Fatal(err)
 		}
-		if err := stdin.Close(); err != nil {
-			t.Fatal(err)
+		if tc.closeStdin {
+			if err := stdin.Close(); err != nil {
+				t.Fatal(err)
+			}
 		}
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
@@ -577,8 +581,9 @@ func assertMalformedFrameWithBackpressuredStdoutExits(t *testing.T, meshBin stri
 				t.Fatalf("%s: expected non-zero exit after bad frame with backpressured stdout (stderr=%q)", tc.name, stderr.String())
 			}
 		case <-time.After(3 * time.Second):
-			t.Fatalf("%s: mesh mcp hung after bad frame + stdin EOF with unread 200 KiB stdout (stderr=%q)", tc.name, stderr.String())
+			t.Fatalf("%s: mesh mcp hung after bad frame with unread 200 KiB stdout (stderr=%q)", tc.name, stderr.String())
 		}
+		_ = stdin.Close()
 		_ = stdout.Close()
 	}
 }

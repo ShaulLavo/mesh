@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -36,7 +38,8 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	defer activeShutdownGates.Delete(server)
 
 	var eofSeen atomic.Bool
-	pipeR, stopPump := startStdinPump(stdin, &eofSeen, &gate.batchDisallowed, triggerShutdown, sdkmcp.DefaultMaxLineLength)
+	var fatalFrameSeen atomic.Bool
+	pipeR, stopPump := startStdinPump(stdin, &eofSeen, &fatalFrameSeen, &gate.batchDisallowed, triggerShutdown, sdkmcp.DefaultMaxLineLength)
 	defer stopPump()
 
 	writer := newCancelableWriter(shutdownCtx, stdout, triggerShutdown)
@@ -66,10 +69,13 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 			return fmt.Errorf("mcp: serve stdio: %w", writeErr)
 		}
 		if waitErr != nil {
-			if eofSeen.Load() && errors.Is(waitErr, context.Canceled) {
+			if eofSeen.Load() && !fatalFrameSeen.Load() && errors.Is(waitErr, context.Canceled) {
 				return nil
 			}
 			return fmt.Errorf("mcp: serve stdio: %w", waitErr)
+		}
+		if fatalFrameSeen.Load() {
+			return errors.New("mcp: serve stdio: malformed inbound frame")
 		}
 		return nil
 	}
@@ -187,12 +193,13 @@ func toolOperationName(tool string) string {
 func startStdinPump(
 	stdin io.ReadCloser,
 	eofSeen *atomic.Bool,
+	fatalFrameSeen *atomic.Bool,
 	batchDisallowed *atomic.Bool,
 	onCancel func(),
 	maxLineLength int,
 ) (io.ReadCloser, func()) {
 	pipeR, pipeW := io.Pipe()
-	go pumpStdinLoop(stdin, pipeW, eofSeen, batchDisallowed, onCancel, maxLineLength)
+	go pumpStdinLoop(stdin, pipeW, eofSeen, fatalFrameSeen, batchDisallowed, onCancel, maxLineLength)
 	stop := func() {
 		_ = pipeR.Close()
 		_ = pipeW.Close()
@@ -207,6 +214,7 @@ func pumpStdinLoop(
 	stdin io.Reader,
 	pipeW *io.PipeWriter,
 	eofSeen *atomic.Bool,
+	fatalFrameSeen *atomic.Bool,
 	batchDisallowed *atomic.Bool,
 	onCancel func(),
 	maxLineLength int,
@@ -222,6 +230,7 @@ func pumpStdinLoop(
 				return
 			}
 			if fatalFrame {
+				fatalFrameSeen.Store(true)
 				onCancel()
 			}
 		}
@@ -278,16 +287,36 @@ func isFatalSDKFrame(line []byte, maxLineLength int, batchDisallowed *atomic.Boo
 	if len(trimmed) == 0 {
 		return false
 	}
-	// Match go-sdk's ioConn framing check: any trailing byte other than \r or \n
-	// after the closing JSON value (including trailing spaces/tabs) causes the
-	// SDK decoder to abort with an invalid trailing data error.
+	// Match go-sdk's ioConn framing and JSON-RPC decode checks: any trailing
+	// separator other than \r/\n, invalid JSON, disallowed batch, or invalid
+	// JSON-RPC message causes the SDK reader to exit fatally.
 	if len(noCR) > 0 && noCR[len(noCR)-1] != trimmed[len(trimmed)-1] {
 		return true
 	}
 	if !jsontext.Value(trimmed).IsValid(jsontext.AllowDuplicateNames(true)) {
 		return true
 	}
-	return trimmed[0] == '[' && batchDisallowed != nil && batchDisallowed.Load()
+	if trimmed[0] == '[' {
+		return isFatalBatchFrame(trimmed, batchDisallowed)
+	}
+	_, err := jsonrpc.DecodeMessage(trimmed)
+	return err != nil
+}
+
+func isFatalBatchFrame(trimmed []byte, batchDisallowed *atomic.Bool) bool {
+	if batchDisallowed != nil && batchDisallowed.Load() {
+		return true
+	}
+	var rawBatch []json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawBatch); err != nil || len(rawBatch) == 0 {
+		return true
+	}
+	for _, raw := range rawBatch {
+		if _, err := jsonrpc.DecodeMessage(raw); err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 type writeResult struct {
