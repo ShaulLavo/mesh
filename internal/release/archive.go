@@ -11,13 +11,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/andybalholm/brotli"
 )
 
 // ArchiveFormat is the compression of a release tar archive.
 type ArchiveFormat string
+
+const (
+	maximumArchive         = 128 << 20
+	maximumBinary          = 128 << 20
+	maximumArchiveTrailer  = 1 << 20
+	maximumExpandedArchive = maximumBinary + 512 + 511 + 1024 + maximumArchiveTrailer
+)
 
 const (
 	ArchiveGzip   ArchiveFormat = "tar.gz"
@@ -30,19 +36,6 @@ const (
 // ArchiveName names the fixed archive for a platform and compression format.
 func ArchiveName(platform Platform, format ArchiveFormat) string {
 	return "mesh_" + platform.OS + "_" + platform.Arch + "." + string(format)
-}
-
-// Format validates the exact platform-specific archive name.
-func (a Artifact) Format() (ArchiveFormat, error) {
-	if !supportedPlatform(a.Platform) {
-		return "", fmt.Errorf("release: unsupported artifact platform %s", a.Platform)
-	}
-	for _, format := range []ArchiveFormat{ArchiveGzip, ArchiveBrotli} {
-		if a.Archive == ArchiveName(a.Platform, format) {
-			return format, nil
-		}
-	}
-	return "", fmt.Errorf("release: artifact for %s has unsupported archive name %q", a.Platform, a.Archive)
 }
 
 // Executable describes the single member of a verified release archive.
@@ -199,45 +192,4 @@ func validateArchiveTail(source io.Reader) error {
 			return fmt.Errorf("release: read archive trailer: %w", err)
 		}
 	}
-}
-
-func extractBinary(ctx context.Context, archivePath string, format ArchiveFormat, directory, wantDigest string) (string, error) {
-	archive, err := os.Open(archivePath) //nolint:gosec // freshly downloaded and digest-verified archive
-	if err != nil {
-		return "", fmt.Errorf("release: extract executable: %w", err)
-	}
-	defer archive.Close() //nolint:errcheck // read-only
-	temporary, err := os.CreateTemp(directory, ".mesh-*")
-	if err != nil {
-		return "", fmt.Errorf("release: create cached executable: %w", err)
-	}
-	path := temporary.Name()
-	success := false
-	defer func() {
-		_ = temporary.Close()
-		if !success {
-			_ = os.Remove(path)
-		}
-	}()
-	executable, err := ReadExecutable(ctx, archive, format, temporary)
-	if err != nil {
-		return "", fmt.Errorf("release: extract executable: %w", err)
-	}
-	if executable.SHA256 != wantDigest {
-		return "", fmt.Errorf("release: binary SHA-256 is %s, want %s", executable.SHA256, wantDigest)
-	}
-	if err := temporary.Chmod(0o700); err != nil {
-		return "", fmt.Errorf("release: extract executable: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		return "", fmt.Errorf("release: extract executable: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return "", fmt.Errorf("release: extract executable: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("release: extract executable: %w", err)
-	}
-	success = true
-	return path, nil
 }

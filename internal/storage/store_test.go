@@ -52,6 +52,26 @@ func TestOpenAppliesMigrationsIdempotently(t *testing.T) {
 	}
 }
 
+func TestOpenRefusesNewerDatabaseWithNoPendingMigrations(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mesh.db")
+	db, err := Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	futureVersion := release.CurrentStateVersion + 1
+	_, err = db.db.ExecContext(t.Context(), "INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)", futureVersion)
+	if err := errors.Join(err, db.Close()); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(t.Context(), path)
+	if reopened != nil {
+		_ = reopened.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "newer than this Mesh build supports") {
+		t.Fatalf("open with future schema = %v, want newer version refusal", err)
+	}
+}
+
 func TestStoreSessionLifecycle(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)

@@ -12,8 +12,6 @@ import (
 	"testing"
 
 	"github.com/shaul/mesh/internal/identity"
-	"github.com/shaul/mesh/internal/update"
-	"github.com/shaul/mesh/internal/updateinstall"
 )
 
 func TestBootstrapUnprovenOwnerCannotSaveClaim(t *testing.T) {
@@ -111,52 +109,6 @@ func TestAppNameVerificationPrecedesSSH(t *testing.T) {
 	}
 }
 
-func TestPublishedCoordinatorRefusalPrecedesPlan(t *testing.T) {
-	for _, current := range []bool{false, true} {
-		t.Run(map[bool]string{false: "published", true: "current"}[current], func(t *testing.T) {
-			_, local := setupUpdateCLI(t)
-			remoteIdentity, _, err := identity.LoadOrCreate(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			remote := HostRecord{ID: remoteIdentity.ID, MeshIdentity: remoteIdentity.ID, Endpoint: "ws://coordinator.invalid/mesh", MachineName: "coordinator", NameRevision: 1}
-			if err := saveNamedTestHost(t, remote); err != nil {
-				t.Fatal(err)
-			}
-			client, _ := updateTestRelease(t)
-			var plans atomic.Int32
-			caller := updateCallFunc(func(_ context.Context, host update.Host, action string, input, output any) error {
-				if action == "info" {
-					build := updateTestBuild()
-					build.Version = "v0.1.167"
-					data, _ := json.Marshal(map[string]any{"health": updateinstall.Health{HostID: host.ID, Build: build}, "acceptsIdentityFleet": current})
-					return json.Unmarshal(data, output)
-				}
-				if action != "plan" {
-					return errors.New("unexpected update effect")
-				}
-				plans.Add(1)
-				if !current {
-					return errors.New("update: invalid host alias")
-				}
-				plan := input.(update.Plan)
-				*output.(*update.Run) = update.Run{ID: strings.Repeat("a", 32), Fleet: plan.Fleet, Release: plan.Manifest, Targets: []update.Target{{Host: local, State: update.Updated}}}
-				return nil
-			})
-			_, _, err = executeCommand(t, Dependencies{UpdateRelease: client, UpdateCaller: caller}, "update", "--local", "--coordinator", remote.ID, "--yes", "--json")
-			if current {
-				if err != nil || plans.Load() != 1 {
-					t.Fatalf("current coordinator rejected: %v plans=%d", err, plans.Load())
-				}
-				return
-			}
-			if err == nil || plans.Load() != 0 || !strings.Contains(err.Error(), "v0.1.167") || !strings.Contains(err.Error(), "older Mesh") || !strings.Contains(err.Error(), "mesh update --local on that machine first") {
-				t.Fatalf("published coordinator guidance/effect: err=%v plans=%d", err, plans.Load())
-			}
-		})
-	}
-}
-
 func TestHostConfigUnknownFieldsAreRefused(t *testing.T) {
 	for _, field := range []string{"alias", "unknown", "root", "dashboard"} {
 		t.Run(field, func(t *testing.T) {
@@ -185,26 +137,6 @@ func TestHostConfigUnknownFieldsAreRefused(t *testing.T) {
 				t.Fatalf("unknown %s accepted", field)
 			}
 		})
-	}
-}
-
-func TestLocalClientUpgradeRefusesPublishedDaemonBeforePlan(t *testing.T) {
-	_, local := setupUpdateCLI(t)
-	client, requests := updateTestRelease(t)
-	var plans atomic.Int32
-	caller := updateCallFunc(func(_ context.Context, host update.Host, action string, _, output any) error {
-		if action != "info" {
-			plans.Add(1)
-			return errors.New("unexpected plan effect")
-		}
-		build := updateTestBuild()
-		build.Version = "v0.1.167"
-		*output.(*update.Info) = update.Info{Health: updateinstall.Health{HostID: local.ID, Build: build}}
-		return nil
-	})
-	_, _, err := executeCommand(t, Dependencies{UpdateRelease: client, UpdateCaller: caller}, "update", "--local", "--yes", "--json")
-	if err == nil || plans.Load() != 0 || requests.Load() != 0 || !strings.Contains(err.Error(), "older Mesh v0.1.167") || !strings.Contains(err.Error(), "mesh daemon install") {
-		t.Fatalf("client-only upgrade reached old plan or omitted restart guidance: %v effects=%d releases=%d", err, plans.Load(), requests.Load())
 	}
 }
 

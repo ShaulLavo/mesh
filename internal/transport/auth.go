@@ -79,7 +79,7 @@ type Admission uint8
 
 const (
 	FullAdmission Admission = iota
-	SignedUpdateAdmission
+	ProfileAdmission
 	ScopedAdmission
 )
 
@@ -87,7 +87,7 @@ func (a Admission) accepts(class byte) bool {
 	switch a {
 	case FullAdmission:
 		return class == 1
-	case SignedUpdateAdmission:
+	case ProfileAdmission:
 		return class == 1 || class == 2
 	case ScopedAdmission:
 		return class == 3
@@ -325,8 +325,8 @@ func observeGrant(ctx context.Context, class access.Class) {
 	switch class {
 	case access.FullDevice:
 		stage = transporttrace.GrantFull
-	case access.UpdateCarrier:
-		stage = transporttrace.GrantUpdate
+	case access.ProfileCarrier:
+		stage = transporttrace.GrantProfile
 	case access.Scoped:
 		stage = transporttrace.GrantScoped
 	case access.Unauthenticated, access.LocalAccount:
@@ -447,7 +447,7 @@ func serverAcceptance(ctx context.Context, peer AuthenticatedPeer) (byte, error)
 	switch peer.grant.Class {
 	case access.FullDevice:
 		return 1, nil
-	case access.UpdateCarrier:
+	case access.ProfileCarrier:
 		return 2, nil
 	case access.Scoped:
 		return 3, nil

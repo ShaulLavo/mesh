@@ -15,16 +15,15 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 )
 
 func generationRegressionPublishPolicy(t *testing.T, policy domainpolicy.Policy) {
 	t.Helper()
-	err := withDomainConfiguration(t.Context(), func(file update.DomainFile) error {
+	err := withDomainConfiguration(t.Context(), func(file *domainConfigFile) error {
 		if _, err := file.Prepare(policy.Digest()); err != nil {
 			return fmt.Errorf("prepare regression policy: %w", err)
 		}
-		if err := file.Save(update.DomainValue{Present: true, Policy: policy}); err != nil {
+		if err := file.Save(localDomainValue{Present: true, Policy: policy}); err != nil {
 			return fmt.Errorf("save regression policy: %w", err)
 		}
 		return nil

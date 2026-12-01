@@ -26,7 +26,7 @@ const (
 	AuthorizeAllow       Stage = "authorize.allow"
 	AuthorizeDeny        Stage = "authorize.deny"
 	GrantFull            Stage = "grant.full"
-	GrantUpdate          Stage = "grant.update"
+	GrantProfile         Stage = "grant.profile"
 	GrantScoped          Stage = "grant.scoped"
 	GrantNone            Stage = "grant.none"
 	GrantCurrent         Stage = "grant.current"

@@ -7,7 +7,6 @@ import (
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
-	"github.com/shaul/mesh/internal/update"
 )
 
 func fileFrames(t *testing.T, root string) map[string]protocol.Frame {
@@ -55,8 +54,8 @@ func TestScopedGrantsAreDeniedEveryFileControl(t *testing.T) {
 	}
 }
 
-// The update carrier role admits only update.control frames.
-func TestUpdateCarrierIsAdmittedNoFileControl(t *testing.T) {
+// The profile carrier admits only fleet profile publication.
+func TestProfileCarrierIsAdmittedNoFileControl(t *testing.T) {
 	state := t.TempDir()
 	if _, _, err := identity.LoadOrCreate(state); err != nil {
 		t.Fatal(err)
@@ -65,7 +64,7 @@ func TestUpdateCarrierIsAdmittedNoFileControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := update.Trust(t.Context(), state, actor.ID, true); err != nil {
+	if err := identity.TrustProfileAdministrator(t.Context(), state, actor.ID); err != nil {
 		t.Fatal(err)
 	}
 	auth, err := controlAuthentication(state)
@@ -76,7 +75,7 @@ func TestUpdateCarrierIsAdmittedNoFileControl(t *testing.T) {
 	if grant.Admit == nil {
 		t.Fatal("the update carrier has no frame admission")
 	}
-	if !grant.Admit(serverControlFrame(t, protocol.Control{Type: update.ControlType, RequestID: "ok"})) {
+	if !grant.Admit(serverControlFrame(t, protocol.Control{Type: protocol.TypeFleetProfilePut, RequestID: "ok"})) {
 		t.Fatal("the update carrier lost its own control")
 	}
 	for requestType, frame := range fileFrames(t, t.TempDir()) {

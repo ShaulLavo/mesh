@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"testing"
 
 	meshrelease "github.com/shaul/mesh/internal/release"
+	"github.com/shaul/mesh/internal/update/local"
 )
 
 func TestResolvePlatformBinaryRefusesImplicitReleaseFromDevelopmentBuild(t *testing.T) {
@@ -88,79 +90,71 @@ func TestResolvePlatformBinaryStillUsesMatchingDevelopmentExecutable(t *testing.
 	}
 }
 
-func TestFetchReleaseBinaryVerifiesChecksumBeforeExtraction(t *testing.T) {
-	t.Parallel()
-
-	archive := releaseArchive(t, []byte("mesh-binary"))
-	assetName := "mesh_linux_arm64.tar.gz"
-	manifest := bootstrapTestManifest([]byte("mesh-binary"), archive, meshrelease.Platform{OS: "linux", Arch: "arm64"})
-	manifestJSON, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/releases/download/v1.2.3/"+meshrelease.ManifestAssetName, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(manifestJSON)
-	})
-	mux.HandleFunc("/releases/download/v1.2.3/"+assetName, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(archive)
-	})
-	server := httptest.NewTLSServer(mux)
-	t.Cleanup(server.Close)
-
-	path, cleanup, err := fetchReleaseBinary(context.Background(), Platform{OS: Linux, Arch: ARM64}, releaseOptions{
-		baseURL:    server.URL + "/releases",
-		version:    "v1.2.3",
-		httpClient: server.Client(),
-	})
-	if err != nil {
-		t.Fatalf("fetchReleaseBinary() error = %v", err)
-	}
-	defer cleanup()
-	contents, err := os.ReadFile(path) //nolint:gosec // path is the temporary binary returned by the extractor under test
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(contents) != "mesh-binary" {
-		t.Fatalf("fetched binary = %q", contents)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o700 {
-		t.Fatalf("fetched binary mode = %v, want 0700", info.Mode().Perm())
+func TestFetchReleaseBinaryVerifiesSignedAsset(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		name := "exact asset"
+		if damaged {
+			name = "damaged asset"
+		}
+		t.Run(name, func(t *testing.T) { testFetchSignedBinary(t, damaged) })
 	}
 }
 
-func TestFetchReleaseBinaryRejectsChecksumMismatch(t *testing.T) {
-	t.Parallel()
-
-	archive := releaseArchive(t, []byte("mesh-binary"))
-	manifest := bootstrapTestManifest([]byte("mesh-binary"), archive, meshrelease.Platform{OS: "linux", Arch: "amd64"})
-	manifest.Artifacts[1].SHA256 = strings.Repeat("0", 64)
-	manifestJSON, err := json.Marshal(manifest)
+func testFetchSignedBinary(t *testing.T, damaged bool) {
+	t.Helper()
+	const binary = "mesh-binary"
+	const tag = "v1.2.3"
+	manifest := local.Manifest{Project: local.Project, Tag: tag}
+	sum := sha256.Sum256([]byte(binary))
+	for _, p := range []meshrelease.Platform{{OS: "darwin", Arch: "arm64"}, {OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "arm64"}} {
+		manifest.Assets = append(manifest.Assets, local.Asset{
+			Platform: p, Filename: "mesh-" + p.OS + "-" + p.Arch, Size: int64(len(binary)), SHA256: hex.EncodeToString(sum[:]),
+		})
+	}
+	raw, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
+	public, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset := binary
+	if damaged {
+		asset = "mesh-tamper"
+	}
+	const prefix = "/releases/download/" + tag + "/"
 	mux := http.NewServeMux()
-	mux.HandleFunc("/releases/latest/download/"+meshrelease.ManifestAssetName, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(manifestJSON)
-	})
-	mux.HandleFunc("/releases/download/v1.2.3/mesh_linux_amd64.tar.gz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write(archive)
-	})
+	mux.HandleFunc(prefix+local.ManifestName, serveReleaseFixture(raw))
+	mux.HandleFunc(prefix+local.SignatureName, serveReleaseFixture(ed25519.Sign(private, raw)))
+	mux.HandleFunc(prefix+"mesh-linux-arm64", serveReleaseFixture([]byte(asset)))
 	server := httptest.NewTLSServer(mux)
 	t.Cleanup(server.Close)
-
-	_, _, err = fetchReleaseBinary(context.Background(), Platform{OS: Linux, Arch: AMD64}, releaseOptions{
-		baseURL:    server.URL + "/releases",
-		version:    "latest",
-		httpClient: server.Client(),
+	path, cleanup, err := fetchReleaseBinary(t.Context(), Platform{OS: Linux, Arch: ARM64}, releaseOptions{
+		baseURL: server.URL + "/releases", version: tag, httpClient: server.Client(), publicKey: public,
 	})
-	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("SHA-256")) {
-		t.Fatalf("fetchReleaseBinary() error = %v", err)
+	defer cleanup()
+	if damaged {
+		if err == nil || !strings.Contains(err.Error(), "differs from signed manifest") {
+			t.Fatalf("damaged binary download: %v", err)
+		}
+		return
 	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path) //nolint:gosec // the downloader created this path inside the temporary fixture
+	if err != nil || string(contents) != binary {
+		t.Fatalf("download = %q, %v", contents, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0700 {
+		t.Fatalf("download permissions: %v, %v", info, err)
+	}
+}
+
+func serveReleaseFixture(data []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }
 }
 
 func releaseArchive(t *testing.T, binary []byte) []byte {
@@ -181,33 +175,4 @@ func releaseArchive(t *testing.T, binary []byte) []byte {
 		t.Fatal(err)
 	}
 	return output.Bytes()
-}
-
-func bootstrapTestManifest(binary, archive []byte, selected meshrelease.Platform) meshrelease.Manifest {
-	platforms := []meshrelease.Platform{{OS: "darwin", Arch: "arm64"}, {OS: "linux", Arch: "amd64"}, {OS: "linux", Arch: "arm64"}}
-	artifacts := make([]meshrelease.Artifact, len(platforms))
-	for index, platform := range platforms {
-		archiveDigest := strings.Repeat(string(rune('1'+index)), 64)
-		binaryDigest := strings.Repeat(string(rune('4'+index)), 64)
-		if platform == selected {
-			archiveDigest = digestHex(archive)
-			binaryDigest = digestHex(binary)
-		}
-		artifacts[index] = meshrelease.Artifact{
-			Platform: platform, Archive: "mesh_" + platform.OS + "_" + platform.Arch + ".tar.gz",
-			SHA256: archiveDigest, BinarySHA256: binaryDigest,
-		}
-	}
-	return meshrelease.Manifest{
-		Schema: meshrelease.ManifestSchema, Version: "v1.2.3", Commit: strings.Repeat("a", 40), Artifacts: artifacts,
-		Compatibility: meshrelease.Compatibility{
-			StateReadMin: 7, StateReadMax: 7, StateWrite: 7,
-			WorkerMin: 1, WorkerMax: 1, WorkerWrite: 1, JournalVersion: 1,
-		},
-	}
-}
-
-func digestHex(contents []byte) string {
-	digest := sha256.Sum256(contents)
-	return hex.EncodeToString(digest[:])
 }

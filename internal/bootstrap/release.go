@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,7 +14,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/shaul/mesh/internal/paths"
 	meshrelease "github.com/shaul/mesh/internal/release"
+	"github.com/shaul/mesh/internal/update/local"
 )
 
 const (
@@ -36,6 +39,7 @@ type resolvedBinary struct {
 }
 
 type releaseOptions struct {
+	publicKey  ed25519.PublicKey
 	baseURL    string
 	version    string
 	httpClient *http.Client
@@ -105,7 +109,7 @@ func resolvePlatformBinary(ctx context.Context, selection binarySelection, platf
 func normalizeReleaseOptions(selection binarySelection) (releaseOptions, error) {
 	baseURL := strings.TrimRight(selection.baseURL, "/")
 	if baseURL == "" {
-		baseURL = meshrelease.OfficialBaseURL
+		baseURL = local.ReleaseBaseURL
 	}
 	version := selection.version
 	if version == "" {
@@ -115,7 +119,15 @@ func normalizeReleaseOptions(selection binarySelection) (releaseOptions, error) 
 			return releaseOptions{}, err
 		}
 	}
-	return releaseOptions{baseURL: baseURL, version: version, httpClient: selection.httpClient}, nil
+	state, err := paths.StateDirPath()
+	if err != nil {
+		return releaseOptions{}, fmt.Errorf("locate the Mesh release public key: %w", err)
+	}
+	public, err := local.ReadPublicKey(state)
+	if err != nil {
+		return releaseOptions{}, fmt.Errorf("read the Mesh release public key: %w", err)
+	}
+	return releaseOptions{baseURL: baseURL, version: version, httpClient: selection.httpClient, publicKey: public}, nil
 }
 
 func runningVersion() (string, error) {
@@ -126,19 +138,16 @@ func runningVersion() (string, error) {
 }
 
 func fetchReleaseBinary(ctx context.Context, platform Platform, opts releaseOptions) (string, func(), error) {
-	client := meshrelease.Client{BaseURL: opts.baseURL, HTTPClient: opts.httpClient}
-	manifest, err := client.Manifest(ctx, opts.version)
-	if err != nil {
-		return "", func() {}, err
-	}
 	cache, err := os.MkdirTemp("", "mesh-bootstrap-release-*")
 	if err != nil {
 		return "", func() {}, fmt.Errorf("create release cache: %w", err)
 	}
-	binaryPath, err := client.Download(ctx, manifest, meshrelease.Platform{OS: platform.OS.String(), Arch: platform.Arch.String()}, cache)
+	binaryPath := filepath.Join(cache, "mesh")
+	source := local.InstallSource{BaseURL: opts.baseURL, Tag: opts.version, PublicKey: opts.publicKey, HTTP: opts.httpClient}
+	err = source.Fetch(ctx, meshrelease.Platform{OS: platform.OS.String(), Arch: platform.Arch.String()}, binaryPath)
 	if err != nil {
 		_ = os.RemoveAll(cache)
-		return "", func() {}, err
+		return "", func() {}, fmt.Errorf("fetch signed installation binary: %w", err)
 	}
 	return binaryPath, func() { _ = os.RemoveAll(cache) }, nil
 }

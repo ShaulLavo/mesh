@@ -46,7 +46,7 @@ Run `mesh COMMAND --help` for the same text. A bare name is a host or a session,
 | [`mesh private-names`](#mesh-private-names) | Manage private DNS and wildcard certificates |
 | [`mesh shell-init`](#mesh-shell-init) | Print opt-in directory and history recovery hooks |
 | [`mesh skill`](#mesh-skill) | Show and manage the embedded Mesh agent skill |
-| [`mesh update`](#mesh-update) | Review and update Mesh on this machine or your saved fleet |
+| [`mesh update`](#mesh-update) | Check for a signed update on this machine |
 | [`mesh version`](#mesh-version) | Show the executing Mesh build |
 
 ## mesh
@@ -129,7 +129,7 @@ SETUP
   private-names [command]                               Manage private DNS and wildcard certificates
   shell-init bash|zsh [--flags]                         Print opt-in directory and history recovery hooks
   skill [command] [--flags]                             Show and manage the embedded Mesh agent skill
-  update [command] [--flags]                            Review and update Mesh on this machine or your saved fleet
+  update                                                Check for a signed update on this machine
   version [--flags]                                     Show the executing Mesh build
 
 FLAGS
@@ -1160,6 +1160,7 @@ COMMANDS
   set [--flags]     Replace host or fleet notes at an expected revision
   show [--flags]    Read the local host or fleet profile without contacting peers
   status [--flags]  Read local fleet delivery state without contacting members
+  trust ID          Allow a device to publish fleet profiles
 
 FLAGS
 
@@ -1242,6 +1243,22 @@ FLAGS
   --leave-key  Key that leaves all nested sessions, or none (ctrl+^)
   --privacy    Mask personal data for recording and screen sharing (MESH_PRIVACY)
   --retry      Reset pending and stale delivery age and retry
+```
+
+## mesh profile trust
+
+```text
+Allow a device to publish fleet profiles
+
+USAGE
+
+  mesh profile trust ID [--flags]
+
+FLAGS
+
+  -h --help    Help for trust
+  --leave-key  Key that leaves all nested sessions, or none (ctrl+^)
+  --privacy    Mask personal data for recording and screen sharing (MESH_PRIVACY)
 ```
 
 ## mesh rename
@@ -2761,513 +2778,17 @@ FLAGS
 ## mesh update
 
 ```text
-Review and update Mesh on this machine or your saved fleet
+Check for a signed update on this machine
 
 Usage:
   mesh update [flags]
-  mesh update [command]
-
-Available Commands:
-  adopt       Bring an existing installation into automatic updates
-  cancel      Stop pending updates; issued activation grants may still finish
-  config      Deliver explicitly approved feed and domain settings
-  fleet       Read update status from every machine in your saved fleet
-  policy      Manage automatic updates on this machine
-  retry       Retry unfinished targets at the originally approved release
-  status      Show persisted fleet update progress
-  trust       Authorize an update administrator on this machine
 
 Flags:
-      --all                  update the machines in your saved fleet
-      --check                check published and installed versions without installing
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --fleet string         use an explicit fleet manifest
-  -h, --help                 help for update
-      --host stringArray     update a named machine; may repeat
-      --json                 write structured results
-      --local                update this machine only
-      --version string       exact published release tag, or latest (default "latest")
-      --yes                  approve the selected scope without prompting
+  -h, --help   help for update
 
 Global Flags:
       --leave-key string   key that leaves all nested sessions, or none (default "ctrl+^")
       --privacy            mask personal data for recording and screen sharing (MESH_PRIVACY)
-
-Use "mesh update [command] --help" for more information about a command.
-```
-
-## mesh update adopt
-
-```text
-Bring an existing installation into automatic updates
-
-Usage:
-  mesh update adopt [command]
-
-Available Commands:
-  abandon     Withdraw an adoption that has not reached any remote or activated this host
-  start       Start one durable adoption from a verified release executable
-  status      Read this host's durable adoption progress
-
-Flags:
-  -h, --help   help for adopt
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-
-Use "mesh update adopt [command] --help" for more information about a command.
-```
-
-## mesh update adopt abandon
-
-```text
-Withdraw an adoption that has not reached any remote or activated this host
-
-Usage:
-  mesh update adopt abandon [flags]
-
-Flags:
-  -h, --help   help for abandon
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update adopt start
-
-```text
-Start one durable adoption from a verified release executable
-
-Usage:
-  mesh update adopt start [--notice -- COMMAND ARG...] [flags]
-
-Flags:
-      --canary stringArray     host identity that adopts first; may repeat
-      --fleet string           fleet manifest to adopt
-  -h, --help                   help for start
-      --last string            local host identity that adopts last (default "LOCAL")
-      --local                  receive this host's pinned adoption input on stdin
-      --notice                 run the argv after -- before the last host activates
-      --notice-lead duration   time between successful notice and local activation (default 30m0s)
-      --release string         exact signed activation release
-      --ssh stringArray        system SSH alias as ID=ALIAS; may repeat
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update adopt status
-
-```text
-Read this host's durable adoption progress
-
-Usage:
-  mesh update adopt status [flags]
-
-Flags:
-  -h, --help   help for status
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update cancel
-
-```text
-Stop pending updates; issued activation grants may still finish
-
-Usage:
-  mesh update cancel [RUN] [flags]
-
-Flags:
-  -h, --help    help for cancel
-      --local   read or control this machine's approved update target
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update config
-
-```text
-Deliver explicitly approved feed and domain settings
-
-Usage:
-  mesh update config [command]
-
-Available Commands:
-  allow       Allow selected configuration groups from an exact coordinator
-  apply       Approve the exact verified proposal for durable delivery
-  cancel      Stop new dispatch intentions; earlier issued work may still finish
-  preview     Capture exact targets, selected values and recipient grants without delivery
-  retry       Explicitly retry the same approver's unchanged configuration
-  revoke      Withdraw this account's configuration grant
-  status      Show saved, issued and actual dashboard observations separately
-
-Flags:
-  -h, --help   help for config
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-
-Use "mesh update config [command] --help" for more information about a command.
-```
-
-## mesh update config allow
-
-```text
-Allow selected configuration groups from an exact coordinator
-
-Usage:
-  mesh update config allow COORDINATOR_ID [flags]
-
-Flags:
-      --domain-policy            allow primary domain and complete aliases; preserve existing accepted domains
-      --expected-revision uint   expected target-local configuration grant revision
-  -h, --help                     help for allow
-      --usage-feed               allow dashboard usage-feed URL delivery
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update config apply
-
-```text
-Approve the exact verified proposal for durable delivery
-
-Usage:
-  mesh update config apply [flags]
-
-Flags:
-      --command-id string   administrative identity to reuse after response loss
-      --file string         exact selection or previously returned proposal JSON file
-  -h, --help                help for apply
-      --yes                 approve the exact verified proposal
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update config cancel
-
-```text
-Stop new dispatch intentions; earlier issued work may still finish
-
-Usage:
-  mesh update config cancel CHANGE_ID [flags]
-
-Flags:
-      --command-id string        administrative identity to reuse after response loss
-      --expected-revision uint   expected configuration administrative revision
-  -h, --help                     help for cancel
-      --retire                   local coordinator only: cancel, settle and archive without taking ownership
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update config preview
-
-```text
-Capture exact targets, selected values and recipient grants without delivery
-
-Usage:
-  mesh update config preview [flags]
-
-Flags:
-      --file string   exact selection or previously returned proposal JSON file
-  -h, --help          help for preview
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update config retry
-
-```text
-Explicitly retry the same approver's unchanged configuration
-
-Usage:
-  mesh update config retry CHANGE_ID [flags]
-
-Flags:
-      --command-id string        administrative identity to reuse after response loss
-      --expected-revision uint   expected configuration administrative revision
-  -h, --help                     help for retry
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update config revoke
-
-```text
-Withdraw this account's configuration grant
-
-Usage:
-  mesh update config revoke [flags]
-
-Flags:
-      --expected-revision uint   expected target-local configuration grant revision
-  -h, --help                     help for revoke
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update config status
-
-```text
-Show saved, issued and actual dashboard observations separately
-
-Usage:
-  mesh update config status [CHANGE_ID] [flags]
-
-Flags:
-  -h, --help   help for status
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update fleet
-
-```text
-Read update status from every machine in your saved fleet
-
-Usage:
-  mesh update fleet [flags]
-
-Flags:
-  -h, --help   help for fleet
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update policy
-
-```text
-Manage automatic updates on this machine
-
-Usage:
-  mesh update policy [command]
-
-Available Commands:
-  forget      Release update history retained for one machine
-  off         Stop granting automatic updates on this machine
-  set         Enable automatic updates on this machine
-  show        Show this machine's update policy
-
-Flags:
-  -h, --help   help for policy
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-
-Use "mesh update policy [command] --help" for more information about a command.
-```
-
-## mesh update policy forget
-
-```text
-Release update history retained for one machine
-
-Usage:
-  mesh update policy forget DEPENDENT_ID [flags]
-
-Flags:
-  -h, --help   help for forget
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update policy off
-
-```text
-Stop granting automatic updates on this machine
-
-Usage:
-  mesh update policy off [flags]
-
-Flags:
-      --expected-revision uint   policy revision reported by policy show
-  -h, --help                     help for off
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update policy set
-
-```text
-Enable automatic updates on this machine
-
-Usage:
-  mesh update policy set [flags]
-
-Flags:
-      --after stringArray        wait for a named machine before updating; may repeat
-      --expected-revision uint   policy revision reported by policy show
-  -h, --help                     help for set
-      --soak duration            time to wait after each predecessor updates
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update policy show
-
-```text
-Show this machine's update policy
-
-Usage:
-  mesh update policy show [flags]
-
-Flags:
-  -h, --help   help for show
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update retry
-
-```text
-Retry unfinished targets at the originally approved release
-
-Usage:
-  mesh update retry [RUN] [flags]
-
-Flags:
-  -h, --help    help for retry
-      --local   read or control this machine's approved update target
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update status
-
-```text
-Show persisted fleet update progress
-
-Usage:
-  mesh update status [RUN] [flags]
-
-Flags:
-  -h, --help    help for status
-      --local   read or control this machine's approved update target
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
-```
-
-## mesh update trust
-
-```text
-Authorize an update administrator on this machine
-
-Usage:
-  mesh update trust ID [flags]
-
-Flags:
-  -h, --help       help for trust
-      --if-empty   enroll only when no administrator policy exists
-
-Global Flags:
-      --coordinator string   adopted host holding the operation; defaults to this machine
-      --details              show release identifiers, selected machines, and update checks
-      --json                 write structured results
-      --leave-key string     key that leaves all nested sessions, or none (default "ctrl+^")
-      --privacy              mask personal data for recording and screen sharing (MESH_PRIVACY)
 ```
 
 ## mesh version

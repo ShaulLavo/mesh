@@ -34,7 +34,7 @@ class ClassifyTests(unittest.TestCase):
             "Casks/mesh.rb": ("code", "packaging", "installed"),
             "go.mod": CLASSIFIER["ALL"],
             ".github/actions/apt-packages/install.sh": CLASSIFIER["ALL"],
-            ".github/workflows/installed-catchup.yml": CLASSIFIER["ALL"],
+            ".github/workflows/update-proofs.yml": CLASSIFIER["ALL"],
             "unfamiliar/input.bin": CLASSIFIER["ALL"],
         }
         for path, selected in cases.items():
@@ -92,7 +92,7 @@ class ClassifyTests(unittest.TestCase):
         deleted = commit("delete")
         self.assertEqual(decisions(renamed, deleted), CLASSIFIER["ALL"])
         (repo / "scripts/fixtures").mkdir(parents=True)
-        (repo / "scripts/fixtures/installed_pr.py").write_text("# Shared native fixture change\n")
+        (repo / "scripts/fixtures/signed_successor_fixture.py").write_text("# Shared native fixture change\n")
         fixture_only = commit("installed fixture only")
         self.assertEqual(decisions(deleted, fixture_only), {"code", "packaging", "installed"})
 

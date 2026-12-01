@@ -17,12 +17,9 @@ const installFixtureBinary = `#!/bin/sh
 set -eu
 case "$*" in
   'device approve '*) printf '{"changed":false}\n' ;;
-  'daemon prepare-updates '*)
-    printf 'helper %s\n' "$MESH_STATE_DIR" >> "$INSTALL_LOG"
-    test "${FAIL_HELPER:-0}" != 1 ;;
-  'daemon installation-check '*)
-    printf 'check %s\n' "$MESH_STATE_DIR" >> "$INSTALL_LOG"
-    test "${FAIL_CHECK:-0}" != 1 ;;
+  'daemon prepare-updates '*|'daemon installation-check '*)
+    printf 'retired helper command: %s\n' "$*" >> "$INSTALL_LOG"
+    exit 99 ;;
 esac
 `
 
@@ -40,11 +37,13 @@ func newInstallerDefaultsFixture(t *testing.T, goos string) installerDefaultsFix
 	}
 	f.write(t, filepath.Join(f.tools, "id"), "#!/bin/sh\ncase \"$1\" in -u) echo 501 ;; -un) echo fixture ;; esac\n")
 	f.write(t, filepath.Join(f.tools, "loginctl"), "#!/bin/sh\ncase \"$*\" in *--value*) echo yes ;; *) echo Linger=yes ;; esac\n")
+	f.write(t, filepath.Join(f.tools, "sleep"), "#!/bin/sh\nexit 0\n")
 	f.write(t, filepath.Join(f.tools, "systemctl"), `#!/bin/sh
 set -eu
 case "$*" in
   '--user is-active '*) test -f "$INSTALL_ACTIVE" ;;
   '--user start mesh.service'|'--user restart mesh.service')
+    test "${FAIL_ACTIVATION:-0}" != 1
     printf 'daemon\n' >> "$INSTALL_LOG"; touch "$INSTALL_ACTIVE" ;;
 esac
 `)
@@ -57,7 +56,9 @@ case "$1" in
       gui/501/dev.shaulavo.mesh) test -f "$INSTALL_ACTIVE" ;;
       *) exit 113 ;;
     esac ;;
-  bootstrap) printf 'daemon\n' >> "$INSTALL_LOG"; touch "$INSTALL_ACTIVE" ;;
+  bootstrap)
+    test "${FAIL_ACTIVATION:-0}" != 1
+    printf 'daemon\n' >> "$INSTALL_LOG"; touch "$INSTALL_ACTIVE" ;;
   bootout) rm -f "$INSTALL_ACTIVE" ;;
 esac
 `)
@@ -71,7 +72,7 @@ func (f installerDefaultsFixture) write(t *testing.T, path, data string) {
 	}
 }
 
-func (f installerDefaultsFixture) run(t *testing.T, failure string) (string, error) {
+func (f installerDefaultsFixture) run(t *testing.T, failActivation bool) (string, error) {
 	t.Helper()
 	service, err := RenderService(f.goos, ServiceOptions{DaemonPort: 8444, SSHPort: 2223, WebSocketPath: "/custom"})
 	if err != nil {
@@ -82,81 +83,61 @@ func (f installerDefaultsFixture) run(t *testing.T, failure string) (string, err
 	script, _ := Script(f.goos)
 	run := exec.CommandContext(t.Context(), "/bin/sh", "-s", "--", source, "8444", "2223", "/custom", base64.StdEncoding.EncodeToString([]byte("fixture-key")), base64.StdEncoding.EncodeToString([]byte(service))) //nolint:gosec // embedded installer and isolated test arguments
 	run.Stdin = strings.NewReader(script)
-	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, "FAIL_HELPER=0", "FAIL_CHECK=0", failure+"=1")
+	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)))
 	output, err := run.CombinedOutput()
 	return string(output), err
 }
 
-func TestInstallersPrepareHelperBeforeFirstDaemonStart(t *testing.T) {
+func TestInstallersStartDaemonWithoutHelper(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
-		t.Run(goos, func(t *testing.T) { checkInstallerFirstStart(t, goos) })
+		t.Run(goos, func(t *testing.T) {
+			f := newInstallerDefaultsFixture(t, goos)
+			if output, err := f.run(t, false); err != nil {
+				t.Fatalf("install: %v\n%s", err, output)
+			}
+			checkDaemonStartedOnce(t, f)
+		})
 	}
 }
 
-func checkInstallerFirstStart(t *testing.T, goos string) {
-	t.Helper()
-	f := newInstallerDefaultsFixture(t, goos)
-	if output, err := f.run(t, "NO_FAILURE"); err != nil {
-		t.Fatalf("install: %v\n%s", err, output)
+func TestInstallersRetainPendingMarkerUntilDaemonStarts(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			f := newInstallerDefaultsFixture(t, goos)
+			checkActivationRetry(t, f, func(failed bool) (string, error) { return f.run(t, failed) })
+		})
 	}
+}
+
+func checkActivationRetry(t *testing.T, f installerDefaultsFixture, run func(bool) (string, error)) {
+	t.Helper()
+	if output, err := run(true); err == nil {
+		t.Fatalf("failed activation was accepted: %s", output)
+	}
+	marker := filepath.Join(f.home, ".local", "state", "mesh", "activation.pending")
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatalf("failed activation cleared retry marker: %v", err)
+	}
+	if _, err := os.Stat(f.log); !os.IsNotExist(err) {
+		t.Fatalf("failed activation started a service or invoked a retired helper: %v", err)
+	}
+	if output, err := run(false); err != nil {
+		t.Fatalf("retry activation: %v\n%s", err, output)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("successful activation retained retry marker: %v", err)
+	}
+	checkDaemonStartedOnce(t, f)
+}
+
+func checkDaemonStartedOnce(t *testing.T, f installerDefaultsFixture) {
+	t.Helper()
 	log, err := os.ReadFile(f.log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := filepath.Join(f.home, ".local", "state", "mesh")
-	want := "helper " + state + "\ndaemon\ncheck " + state + "\n"
-	if string(log) != want {
-		t.Fatalf("first-start ordering/state changed: %q, want %q", log, want)
-	}
-	if _, err := os.Stat(filepath.Join(state, "updates", "host-policy.json")); !os.IsNotExist(err) {
-		t.Fatalf("installer wrote over policy defaults: %v", err)
-	}
-}
-
-func TestInstallersHoldDaemonUntilHelperReadyAndRetry(t *testing.T) {
-	for _, goos := range []string{"linux", "darwin"} {
-		t.Run(goos, func(t *testing.T) { checkInstallerHelperFailure(t, goos) })
-	}
-}
-
-func checkInstallerHelperFailure(t *testing.T, goos string) {
-	t.Helper()
-	f := newInstallerDefaultsFixture(t, goos)
-	if output, err := f.run(t, "FAIL_HELPER"); err == nil || !strings.Contains(output, "cannot prepare") {
-		t.Fatalf("failed helper was accepted: %v\n%s", err, output)
-	}
-	if _, err := os.Stat(f.active); !os.IsNotExist(err) {
-		t.Fatalf("daemon started before helper readiness: %v", err)
-	}
-	if output, err := f.run(t, "NO_FAILURE"); err != nil {
-		t.Fatalf("retry: %v\n%s", err, output)
-	}
-	if _, err := os.Stat(f.active); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestInstallersRetainPendingMarkerWhenHelperCheckFails(t *testing.T) {
-	for _, goos := range []string{"linux", "darwin"} {
-		t.Run(goos, func(t *testing.T) { checkInstallerReadinessMarker(t, goos) })
-	}
-}
-
-func checkInstallerReadinessMarker(t *testing.T, goos string) {
-	t.Helper()
-	f := newInstallerDefaultsFixture(t, goos)
-	if output, err := f.run(t, "FAIL_CHECK"); err == nil {
-		t.Fatalf("failed installation check was accepted: %s", output)
-	}
-	marker := filepath.Join(f.home, ".local", "state", "mesh", "activation.pending")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("failed helper check cleared retry marker: %v", err)
-	}
-	if output, err := f.run(t, "NO_FAILURE"); err != nil {
-		t.Fatalf("check retry: %v\n%s", err, output)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("successful retry retained marker: %v", err)
+	if string(log) != "daemon\n" {
+		t.Fatalf("expected one daemon start and no retired helper calls, got %q", log)
 	}
 }
 
@@ -202,7 +183,7 @@ func (f installerDefaultsFixture) rootRelease(t *testing.T) string {
 	return directory
 }
 
-func (f installerDefaultsFixture) runRoot(t *testing.T, failure string, clientOnly bool) (string, error) {
+func (f installerDefaultsFixture) runRoot(t *testing.T, failActivation bool, clientOnly bool) (string, error) {
 	t.Helper()
 	release := f.rootRelease(t)
 	assets, err := filepath.Abs("assets")
@@ -210,7 +191,7 @@ func (f installerDefaultsFixture) runRoot(t *testing.T, failure string, clientOn
 		t.Fatal(err)
 	}
 	run := exec.CommandContext(t.Context(), "/bin/sh", "../install.sh")
-	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, "MESH_INSTALL_YES=1", "MESH_VERSION=v0.1.400", "MESH_RELEASE_DIR="+release, "MESH_SERVICE_ASSET_DIR="+assets, "FAIL_HELPER=0", "FAIL_CHECK=0", failure+"=1", fmt.Sprintf("MESH_SKIP_SERVICE=%d", boolToInstallInt(clientOnly)))
+	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, "MESH_INSTALL_YES=1", "MESH_VERSION=v0.1.400", "MESH_RELEASE_DIR="+release, "MESH_SERVICE_ASSET_DIR="+assets, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)), fmt.Sprintf("MESH_SKIP_SERVICE=%d", boolToInstallInt(clientOnly)))
 	output, err := run.CombinedOutput()
 	return string(output), err
 }
@@ -222,104 +203,23 @@ func boolToInstallInt(value bool) int {
 	return 0
 }
 
-func TestRootInstallerPreparesHelperBeforeDaemonAndRetries(t *testing.T) {
+func TestRootInstallerRetriesFailedActivationAndKeepsRunningDaemon(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
-		t.Run(goos, func(t *testing.T) { checkRootInstallerDefaults(t, goos) })
+		t.Run(goos, func(t *testing.T) { checkRootInstallerActivation(t, goos) })
 	}
 }
 
-func checkRootInstallerDefaults(t *testing.T, goos string) {
+func checkRootInstallerActivation(t *testing.T, goos string) {
 	t.Helper()
 	f := newInstallerDefaultsFixture(t, goos)
-	if output, err := f.runRoot(t, "FAIL_HELPER", false); err == nil {
-		t.Fatalf("root installer accepted failed helper: %s", output)
-	}
-	if _, err := os.Stat(f.active); !os.IsNotExist(err) {
-		t.Fatalf("root installer started daemon before helper: %v", err)
-	}
-	marker := filepath.Join(f.home, ".local", "state", "mesh", "activation.pending")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("failed helper preparation cleared retry marker: %v", err)
-	}
-	if output, err := f.runRoot(t, "NO_FAILURE", false); err != nil {
-		t.Fatalf("root installer retry: %v\n%s", err, output)
-	}
-	log, err := os.ReadFile(f.log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := filepath.Join(f.home, ".local", "state", "mesh")
-	if want := "helper " + state + "\nhelper " + state + "\ndaemon\ncheck " + state + "\n"; string(log) != want {
-		t.Fatalf("root installer ordering: %q, want %q", log, want)
-	}
-}
-
-func TestRootInstallerRetainsPendingMarkerWhenHelperCheckFails(t *testing.T) {
-	for _, goos := range []string{"linux", "darwin"} {
-		t.Run(goos, func(t *testing.T) { checkRootInstallerReadinessMarker(t, goos) })
-	}
-}
-
-func checkRootInstallerReadinessMarker(t *testing.T, goos string) {
-	t.Helper()
-	f := newInstallerDefaultsFixture(t, goos)
-	if output, err := f.runRoot(t, "FAIL_CHECK", false); err == nil {
-		t.Fatalf("failed root installation check was accepted: %s", output)
-	}
-	marker := filepath.Join(f.home, ".local", "state", "mesh", "activation.pending")
-	if _, err := os.Stat(marker); err != nil {
-		t.Fatalf("failed root helper check cleared retry marker: %v", err)
-	}
-	if output, err := f.runRoot(t, "NO_FAILURE", false); err != nil {
-		t.Fatalf("root installation check retry: %v\n%s", err, output)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("successful root retry retained marker: %v", err)
-	}
-	if output, err := f.runRoot(t, "NO_FAILURE", false); err != nil {
+	checkActivationRetry(t, f, func(failed bool) (string, error) { return f.runRoot(t, failed, false) })
+	if output, err := f.runRoot(t, false, false); err != nil {
 		t.Fatalf("unchanged root installation: %v\n%s", err, output)
 	}
-	log, err := os.ReadFile(f.log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := filepath.Join(f.home, ".local", "state", "mesh")
-	want := "helper " + state + "\ndaemon\ncheck " + state + "\nhelper " + state + "\ndaemon\ncheck " + state + "\nhelper " + state + "\ncheck " + state + "\n"
-	if string(log) != want {
-		t.Fatalf("root retry/unchanged ordering: %q, want %q", log, want)
-	}
+	checkDaemonStartedOnce(t, f)
 }
 
-func TestRootInstallerPreservesRunningDaemonWhenHelperPreparationFails(t *testing.T) {
-	for _, goos := range []string{"linux", "darwin"} {
-		t.Run(goos, func(t *testing.T) { checkRootInstallerRunningDaemon(t, goos) })
-	}
-}
-
-func checkRootInstallerRunningDaemon(t *testing.T, goos string) {
-	t.Helper()
-	f := newInstallerDefaultsFixture(t, goos)
-	if output, err := f.runRoot(t, "NO_FAILURE", false); err != nil {
-		t.Fatalf("initial root installation: %v\n%s", err, output)
-	}
-	if output, err := f.runRoot(t, "FAIL_HELPER", false); err == nil {
-		t.Fatalf("root installer accepted failed helper: %s", output)
-	}
-	if _, err := os.Stat(f.active); err != nil {
-		t.Fatalf("failed helper preparation stopped running daemon: %v", err)
-	}
-	log, err := os.ReadFile(f.log)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := filepath.Join(f.home, ".local", "state", "mesh")
-	want := "helper " + state + "\ndaemon\ncheck " + state + "\nhelper " + state + "\n"
-	if string(log) != want {
-		t.Fatalf("failed helper changed running daemon: %q, want %q", log, want)
-	}
-}
-
-func TestRootClientOnlyInstallerDoesNotPrepareHelper(t *testing.T) {
+func TestRootClientOnlyInstallerDoesNotStartServices(t *testing.T) {
 	for _, goos := range []string{"linux", "darwin"} {
 		t.Run(goos, func(t *testing.T) { checkRootClientOnlyInstaller(t, goos) })
 	}
@@ -328,10 +228,10 @@ func TestRootClientOnlyInstallerDoesNotPrepareHelper(t *testing.T) {
 func checkRootClientOnlyInstaller(t *testing.T, goos string) {
 	t.Helper()
 	f := newInstallerDefaultsFixture(t, goos)
-	if output, err := f.runRoot(t, "FAIL_HELPER", true); err != nil {
+	if output, err := f.runRoot(t, false, true); err != nil {
 		t.Fatalf("client-only install: %v\n%s", err, output)
 	}
 	if _, err := os.Stat(f.log); !os.IsNotExist(err) {
-		t.Fatalf("client-only install reached helper or daemon: %v", err)
+		t.Fatalf("client-only install reached a service: %v", err)
 	}
 }

@@ -18,6 +18,11 @@ func run() error {
 		defer cancel()
 		return scopedDenial(ctx, os.Args[1], os.Args[2], os.Args[4])
 	}
+	if len(os.Args) == 5 && os.Args[3] == "profile-denial" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return profileDenial(ctx, os.Args[1], os.Args[2], os.Args[4])
+	}
 	if len(os.Args) != 4 {
 		return fmt.Errorf("usage: control-client ENDPOINT PIN JSON")
 	}
@@ -112,7 +117,7 @@ func freshGrantList(ctx context.Context, auth *transport.Authentication, payload
 	return nil
 }
 
-type scopedProbe struct {
+type denialProbe struct {
 	Kind      protocol.Kind `json:"kind"`
 	SessionID string        `json:"sessionId"`
 	Payload   []byte        `json:"payload"`
@@ -130,7 +135,7 @@ func scopedDenial(ctx context.Context, endpoint, pin, directory string) error {
 	if len(data) > 64<<10 {
 		return fmt.Errorf("fixture scoped probes exceed limit")
 	}
-	var probes []scopedProbe
+	var probes []denialProbe
 	if err := json.Unmarshal(data, &probes); err != nil {
 		return fmt.Errorf("fixture decode scoped probes: %w", err)
 	}
@@ -139,7 +144,7 @@ func scopedDenial(ctx context.Context, endpoint, pin, directory string) error {
 	}
 	auth := &transport.Authentication{Key: key, ExpectedIdentity: pin, Admission: transport.ScopedAdmission}
 	for _, probe := range probes {
-		if err := sendScopedProbe(ctx, endpoint, auth, probe); err != nil {
+		if err := sendDeniedProbe(ctx, endpoint, auth, probe); err != nil {
 			return err
 		}
 	}
@@ -149,10 +154,19 @@ func scopedDenial(ctx context.Context, endpoint, pin, directory string) error {
 	}
 	return nil
 }
-func sendScopedProbe(ctx context.Context, endpoint string, auth *transport.Authentication, probe scopedProbe) error {
+func profileDenial(ctx context.Context, endpoint, pin, payload string) error {
+	auth, err := transport.LocalAuthentication(pin)
+	if err != nil {
+		return fmt.Errorf("fixture profile identity: %w", err)
+	}
+	auth.Admission = transport.ProfileAdmission
+	return sendDeniedProbe(ctx, endpoint, auth, denialProbe{Kind: protocol.KindControl, Payload: []byte(payload)})
+}
+
+func sendDeniedProbe(ctx context.Context, endpoint string, auth *transport.Authentication, probe denialProbe) error {
 	conn, err := transport.DialOnce(ctx, endpoint, transport.DialOptions{Auth: auth})
 	if err != nil {
-		return fmt.Errorf("fixture scoped TLS admission: %w", err)
+		return fmt.Errorf("fixture restricted TLS admission: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -161,18 +175,18 @@ func sendScopedProbe(ctx context.Context, endpoint string, auth *transport.Authe
 	if probe.SessionID != "" {
 		id, err := protocol.NewSessionID(probe.SessionID)
 		if err != nil {
-			return fmt.Errorf("fixture scoped session: %w", err)
+			return fmt.Errorf("fixture probe session: %w", err)
 		}
 		frame.Session = id
 	}
 	if err := conn.WriteFrame(frame); err != nil {
-		return fmt.Errorf("fixture scoped probe write: %w", err)
+		return fmt.Errorf("fixture restricted probe write: %w", err)
 	}
 	if reply, err := conn.ReadFrame(); err == nil {
-		return fmt.Errorf("scoped denial disclosed a frame of %d bytes", len(reply.Payload))
+		return fmt.Errorf("restricted denial disclosed a frame of %d bytes", len(reply.Payload))
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("fixture scoped stream did not retire before deadline: %w", err)
+		return fmt.Errorf("fixture restricted stream did not retire before deadline: %w", err)
 	}
 	return nil
 }

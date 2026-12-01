@@ -12,7 +12,6 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 	"github.com/shaul/mesh/internal/worker"
 
 	"github.com/shaul/mesh/internal/machinename"
@@ -98,28 +97,6 @@ func TestOwnerNameSessionTableReadsDeclaration(t *testing.T) {
 	}
 }
 
-func TestUpdateBareNameRevalidatesOwnerBeforeEffects(t *testing.T) {
-	f := namedDestination(t)
-	f.host.MachineName, f.host.NameRevision = "destination", 1
-	if err := saveNamedTestHost(t, f.host); err != nil {
-		t.Fatal(err)
-	}
-	app := application{dependencies: Dependencies{DialControl: dialControlHost}}
-	resolved, intents, err := app.resolveUpdateNameIntents(t.Context(), updateOptions{hosts: []string{"destination"}})
-	if err != nil || len(intents) != 1 || len(resolved.hosts) != 1 || resolved.hosts[0] != f.host.ID {
-		t.Fatalf("resolved update intent: %+v, %v", resolved, err)
-	}
-	if _, _, err := f.names.Rename(t.Context(), f.host.ID, "renamed", 1); err != nil {
-		t.Fatal(err)
-	}
-	if err := verifyUpdateNameIntents(t.Context(), intents, dialControlHost); err == nil {
-		t.Fatal("stale update name intent reached effects")
-	}
-	if _, _, err := app.resolveUpdateNameIntents(t.Context(), updateOptions{hosts: []string{f.host.ID}}); err != nil {
-		t.Fatalf("exact ID after owner rename: %v", err)
-	}
-}
-
 func TestLocalDeclarationRefusalCannotBecomeIDOnlySuccess(t *testing.T) {
 	for _, mode := range []string{"malformed", "refused", "mixed"} {
 		t.Run(mode, func(t *testing.T) {
@@ -151,36 +128,6 @@ func TestLocalDeclarationRefusalCannotBecomeIDOnlySuccess(t *testing.T) {
 			awaitDaemonServer(t, done)
 		})
 	}
-}
-
-func TestLocalUpdaterLabelReadsOwnerWithoutSelfAdoption(t *testing.T) {
-	t.Setenv("MESH_CONFIG_DIR", t.TempDir())
-	var owner identity.Host
-	socket, done := startDaemonCreateServer(t, func(conn transport.Conn, request protocol.Control) error {
-		if request.Type != protocol.TypeHostInfo {
-			return fmt.Errorf("unexpected local effect %s", request.Type)
-		}
-		return writeDaemonControl(conn, protocol.Control{Type: protocol.TypeHostInfoResult, RequestID: request.RequestID, Host: &protocol.HostInfo{ID: owner.ID, MeshIdentity: owner.ID, MachineName: "local-own", NameRevision: 2}})
-	})
-	stateDir := filepath.Dir(socket)
-	t.Setenv("MESH_STATE_DIR", stateDir)
-	var err error
-	owner, _, err = identity.LoadOrCreate(stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	shown, err := declaredUpdateTargets(t.Context(), []update.Target{{Host: update.Host{ID: owner.ID, MachineName: "os-hostname"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(shown) != 1 || shown[0].Host.Label() != "local-own" {
-		t.Fatalf("local owner declaration: %+v", shown)
-	}
-	hosts, err := LoadHosts()
-	if err != nil || len(hosts) != 0 {
-		t.Fatalf("local display created self adoption: %+v, %v", hosts, err)
-	}
-	awaitDaemonServer(t, done)
 }
 
 func TestRetainedSessionTableNameIsExplicit(t *testing.T) {

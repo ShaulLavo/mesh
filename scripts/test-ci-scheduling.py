@@ -4,7 +4,6 @@
 import os
 from pathlib import Path
 import re
-import runpy
 import subprocess
 import tempfile
 
@@ -24,11 +23,8 @@ case " $* " in
   *) touch "$archives/zsh.deb" ;;
 esac
 """
-CONTRACT = runpy.run_path(str(ROOT / "scripts/test-helper-recovery-gate.py"))
-JOB = CONTRACT["job"]
-STEP = CONTRACT["step"]
-STATUS = CONTRACT["status"]
 CODE = "needs.changes.outputs.code == 'true'"
+RESERVE_GUARD = "github.repository == 'ShaulLavo/mesh' && github.ref == 'refs/heads/main' && github.actor == 'ShaulLavo' && github.triggering_actor == 'ShaulLavo'"
 MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 MAC_ROUTE = "${{ matrix.runner == 'macos-15' && " + MAIN_PUSH + " && fromJSON('[\"self-hosted\",\"macOS\",\"ARM64\",\"mesh-mac\"]') || matrix.runner }}"
 MAC_FIFO_MINUTES = 45
@@ -37,8 +33,28 @@ MAC_GO_CACHE = "${{ runner.environment == 'github-hosted' }}"
 INSTALLED_TIMEOUT = "needs.changes.outputs.installed == 'true' && 80 || "
 
 
+def workflow_job(source, name):
+    match = re.search(rf"^  {re.escape(name)}:\n(.*?)(?=^  [\w-]+:|\Z)", source, re.M | re.S)
+    assert match, f"missing CI job {name}"
+    return match.group(1)
+
+
+def workflow_step(source, name):
+    match = re.search(rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - name:|\Z)", source, re.M | re.S)
+    assert match, f"missing CI step {name}"
+    return match.group(1)
+
+
+def command_status(command, environment, pipefail=True):
+    args = ["bash", "-e"]
+    if pipefail:
+        args.extend(["-o", "pipefail"])
+    return subprocess.run(args + ["-c", command], env=environment, capture_output=True,
+                          check=False, timeout=5).returncode
+
+
 def check_phase(ci, name, command):
-    phase = JOB(ci, name)
+    phase = workflow_job(ci, name)
     assert re.findall(r"^    if: (.+)$", phase, re.M) == [CODE]
     assert re.findall(r"^    timeout-minutes: (.+)$", phase, re.M) == ["20"]
     assert re.findall(r"^    runs-on: (.+)$", phase, re.M) == ["ubuntu-24.04"]
@@ -61,14 +77,15 @@ def check_release_cadence(ci, release):
     assert "cron:" not in triggers, "release.yml must not carry a cron schedule"
     assert "\nconcurrency:\n  group: mesh-stable-publication\n  queue: max\n" in release, \
         "release.yml must queue publications so a second manual release cannot cancel a queued one"
-    reserve = JOB(release, "reserve")
-    assert re.findall(r"^    if: (.+)$", reserve, re.M) == ["github.ref == 'refs/heads/main'"], \
+    reserve = workflow_job(release, "reserve")
+    assert re.findall(r"^    if: (.+)$", reserve, re.M) == [RESERVE_GUARD], \
         "release reservation must run only on refs/heads/main"
-    assert "ref: ${{ github.sha }}" in reserve, \
-        "release reservation must execute from the trusted workflow revision, not an unverified input ref"
+    assert "ref: ${{ env.MESH_LEGACY_TOOL_SHA }}" in reserve, \
+        "release reservation must execute from the pinned legacy tooling"
     assert "WORKFLOW_SHA: ${{ github.sha }}" in reserve
+    assert "SOURCE_SHA: ${{ github.sha }}" in reserve
     for name in ("publish", "publication-native", "finalize"):
-        assert "github.ref == 'refs/heads/main'" in JOB(release, name), \
+        assert "github.ref == 'refs/heads/main'" in workflow_job(release, name), \
             f"{name} must remain restricted to refs/heads/main"
 
 
@@ -81,7 +98,7 @@ def check_schedule(ci, release):
     assert "      - name: Install zsh\n" + APT_ACTION + "        with:\n          packages: zsh\n" in integration
     assert re.findall(r"^          (MESH_INTEGRATION_\w+): (.+)$", integration, re.M) == [
         ("MESH_INTEGRATION_TIMEOUT", "60s")]
-    assert "python3 -B scripts/test-ci-scheduling.py" in JOB(ci, "quality")
+    assert "python3 -B scripts/test-ci-scheduling.py" in workflow_job(ci, "quality")
     assert "mac-turn" not in ci and "wait-for-main-ci.py" not in ci
     check_release_cadence(ci, release)
 
@@ -110,8 +127,10 @@ def check_mutations(ci, release):
         release.replace("  workflow_dispatch:\n", "  \"schedule\":\n    - cron: '0 2,10,18 * * *'\n  workflow_dispatch:\n", 1),
         release.replace("  workflow_dispatch:\n", "  repository_dispatch:\n  workflow_dispatch:\n", 1),
         release.replace("  queue: max\n", "  cancel-in-progress: false\n", 1),
-        release.replace("    if: github.ref == 'refs/heads/main'\n", "", 1),
-        release.replace("          ref: ${{ github.sha }}\n", "          ref: ${{ inputs.source_sha }}\n", 1),
+        release.replace(f"    if: {RESERVE_GUARD}\n", "", 1),
+        release.replace(" && github.actor == 'ShaulLavo'", "", 1),
+        release.replace("SOURCE_SHA: ${{ github.sha }}", "SOURCE_SHA: ${{ inputs.source_sha }}", 1),
+        release.replace("          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}\n", "          ref: ${{ inputs.source_sha }}\n", 1),
     )
     for mutated in release_mutations:
         assert mutated != release, "negative control did not change release workflow"
@@ -128,7 +147,7 @@ def check_apt_workflows(workflows, action):
     for name, source in workflows.items():
         assert not re.search(r"apt-get|apt install|--with-deps|install-deps(?! --dry-run)", source), \
             f"{name} installs from the live Ubuntu archive; use ./.github/actions/apt-packages"
-    pill = JOB(workflows["ci.yml"], "app-pill")
+    pill = workflow_job(workflows["ci.yml"], "app-pill")
     assert "playwright install-deps --dry-run chromium webkit\n" in pill
     assert '[ "${arguments[*]:0:3}" != "install -s --no-install-recommends" ]' in pill
     assert ("        timeout-minutes: 25\n" + APT_ACTION
@@ -136,8 +155,6 @@ def check_apt_workflows(workflows, action):
             "          options: --no-install-recommends\n") in pill
     assert "        run: pnpm --dir web/app-pill exec playwright install chromium webkit\n" in pill
     assert pill.index("install-deps --dry-run") < pill.index(APT_ACTION) < pill.index("playwright install chromium")
-    diagnostic = JOB(workflows["ci.yml"], "client-interrupt-diagnostic")
-    assert APT_ACTION + "        with:\n          packages: strace\n" in diagnostic
     order = [action.index(text) for text in (
         "uses: actions/cache/restore@", "install.sh", "uses: actions/cache/save@")]
     assert order == sorted(order), "the cache must be restored before and saved after the install"
@@ -216,7 +233,7 @@ def reject_apt_mutations(workflows, action):
 
 
 def check_mac_job(source, name, route, guard):
-    job = JOB(source, name)
+    job = workflow_job(source, name)
     assert re.findall(r"^    runs-on: (.+)$", job, re.M) == [route], f"{name} must use its reviewed guarded Mac route"
     # The persistent Mac keeps Go and its module cache; restoring setup-go's
     # cache there re-downloads about 1 GB, fails over the existing files, and
@@ -243,7 +260,7 @@ def check_mac_routing(workflows):
         for job in jobs:
             check_mac_job(workflows[name], job, MAC_ROUTE, MAIN_PUSH)
     for job in ("prepare", "prove"):
-        section = JOB(workflows["update-proofs.yml"], job)
+        section = workflow_job(workflows["update-proofs.yml"], job)
         assert re.findall(r"^    runs-on: (.+)$", section, re.M) == ["${{ matrix.runner }}"], \
             f"update-proofs {job} must use GitHub-hosted capacity"
     for name, source in workflows.items():
@@ -333,15 +350,15 @@ PROVE_MATRIX_STEP = '          matrix=$(python3 scripts/prepare-release-baseline
 def check_release_proof_matrix(workflows):
     """The release path still proves every selected shard, including Darwin."""
     proofs, release = workflows["update-proofs.yml"], workflows["release.yml"]
-    policy = JOB(proofs, "policy")
+    policy = workflow_job(proofs, "policy")
     assert "      prove: ${{ steps.select.outputs.prove }}\n" in policy
     assert PROVE_MATRIX_STEP in policy and "          DRAFT: ${{ inputs.draft }}\n" in policy, "the proof matrix must follow the draft input"
-    prove = JOB(proofs, "prove")
+    prove = workflow_job(proofs, "prove")
     assert "      matrix: ${{ fromJSON(needs.policy.outputs.prove) }}\n" in prove
     assert re.findall(r"^    name: (.+)$", prove, re.M) == ["prove (${{ matrix.platform }}, ${{ matrix.shard }})"]
-    reader = STEP(JOB(proofs, "reader"), "Decode generated assets with the unchanged published executable").split("\n      - ", 1)[0]
+    reader = workflow_step(workflow_job(proofs, "reader"), "Decode generated assets with the unchanged published executable").split("\n      - ", 1)[0]
     assert "if: steps.proof-uploads.outcome == 'success' && inputs.draft\n" in reader, "require the release batches before the reader"
-    caller = JOB(release, "prove-transition")
+    caller = workflow_job(release, "prove-transition")
     assert "    uses: ./.github/workflows/update-proofs.yml\n" in caller and "      draft: true\n" in caller, \
         "the release path must require its complete proof batches"
     assert "uses: ./.github/workflows/update-proofs.yml" not in workflows["ci.yml"], "PRs must not run the release proof matrix"

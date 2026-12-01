@@ -71,9 +71,6 @@ func watchDashboard(ctx context.Context, input cli.DashboardInput, program *tea.
 		readers.Go(func() { watchDashboardConfig(ctx, input, program) })
 		return readers
 	}
-	if input.UpdateWatch != nil {
-		readers.Go(func() { watchDashboardUpdates(ctx, input, program) })
-	}
 	if input.UsageWatch != nil {
 		readers.Go(func() { watchDashboardUsage(ctx, input, program) })
 	}
@@ -100,8 +97,6 @@ type dashboardRenderWork struct {
 }
 
 type dashboardModel struct {
-	updates           cli.DashboardUpdates
-	updateFrame       []string
 	privacy           *privacy.Mask
 	layout            dashboardLayout
 	layoutPrepared    bool
@@ -126,8 +121,6 @@ type dashboardModel struct {
 	usageGeneration   uint64
 	usageDigest       string
 	usageState        string
-	usageAcknowledge  func(cli.DashboardUsageAcknowledgement)
-	usagePendingAck   *cli.DashboardUsageAcknowledgement
 	usage             dashboardUsage
 	ctx               context.Context
 	inspect           cli.PickerInspectFunc
@@ -156,7 +149,6 @@ func newDashboard(input cli.DashboardInput, now time.Time) dashboardModel {
 	if input.ConfigError != nil {
 		model.configError = safeText(input.ConfigError.Error())
 	}
-	model.usageAcknowledge = input.UsageAcknowledge
 	model.ctx, model.inspect = context.Background(), input.Inspect
 	model.sessionSummaries = map[dashboardSessionTarget]sessionLiveSummary{}
 	model.sortHosts()
@@ -174,8 +166,6 @@ func (m dashboardModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = max(1, message.Width), max(1, message.Height)
 		m.frame, m.layout = m.renderFrame()
-	case dashboardUpdatesMsg:
-		m.applyUpdates(cli.DashboardUpdates(message))
 	case dashboardUsageMsg:
 		m.applyUsage(cli.DashboardUsageUpdate(message))
 	case dashboardHostMsg:
@@ -189,7 +179,6 @@ func (m dashboardModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.now = time.Time(message)
 		m.pruneHistory()
 		m.frame, m.layout = m.renderFrame()
-		m.acknowledgeUsage()
 		inspection := m.inspectSessions()
 		return m, tea.Batch(dashboardTick(), inspection)
 	case dashboardConfigMsg:
@@ -272,16 +261,6 @@ func (m *dashboardModel) applyUsage(message cli.DashboardUsageUpdate) {
 		m.usage = projectDashboardUsage(message.Result.Snapshot)
 		m.usageRevision = message.Result.Revision
 	}
-	ack := message.Acknowledgement()
-	m.usagePendingAck = &ack
-}
-
-func (m *dashboardModel) acknowledgeUsage() {
-	if m.usagePendingAck == nil || m.usageAcknowledge == nil {
-		return
-	}
-	m.usageAcknowledge(*m.usagePendingAck)
-	m.usagePendingAck = nil
 }
 
 func watchDashboardUsage(ctx context.Context, input cli.DashboardInput, program *tea.Program) {

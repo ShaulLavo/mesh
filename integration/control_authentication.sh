@@ -48,8 +48,8 @@ with tempfile.TemporaryDirectory(prefix="mesh-control-auth-") as directory:
         first_identity = json.loads(command(fixture.environment, "device", "identity", "--json").stdout)["id"]
         second_identity = json.loads(command(second_environment, "device", "identity", "--json").stdout)["id"]
         local_destination = fixture.environment | {"MESH_STATE_DIR": str(fixture.remote)}
-        updater = command(local_destination, "update", "trust", "--", first_identity)
-        require(updater.returncode == 0, f"independent update trust failed: {updater.stderr!r}")
+        profile = command(local_destination, "profile", "trust", "--", first_identity)
+        require(profile.returncode == 0, f"independent profile trust failed: {profile.stderr!r}")
         build_control_client(fixture)
         probe = subprocess.Popen([str(fixture.root / "control-client"), host["endpoint"], fixture.remote_id,
                                   "grant-lifetime"], env=fixture.environment, stdin=subprocess.PIPE,

@@ -18,14 +18,13 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/update"
 )
 
 type deliveryFixture struct {
 	controller *fleetProfileController
 	scope      hostprofile.FleetScope
 	doc        hostprofile.FleetDocument
-	hosts      []update.Host
+	hosts      []hostprofile.FleetMember
 	state      string
 }
 
@@ -36,19 +35,19 @@ func newDeliveryFixture(t *testing.T, count int) deliveryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hosts := make([]update.Host, 0, count)
+	hosts := make([]hostprofile.FleetMember, 0, count)
 	ids := make([]string, 0, count)
 	for i := range count {
 		member, _, err := identity.LoadOrCreate(filepath.Join(t.TempDir(), fmt.Sprint(i)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		hosts = append(hosts, update.Host{ID: member.ID, Endpoint: "unix:/not-running"})
+		hosts = append(hosts, hostprofile.FleetMember{ID: member.ID, Endpoint: "unix:/not-running"})
 		ids = append(ids, member.ID)
 	}
 	membership := filepath.Join(t.TempDir(), "fleet.json")
-	writeDeliveryJSON(t, membership, update.Fleet{Version: 1, Name: "fixture", Revision: 1, Members: hosts})
-	controller := newFleetProfileController(state, membership, host.ID, update.Client{ID: host.ID, Key: key}, func(string) bool { return true }, nil)
+	writeDeliveryJSON(t, membership, hostprofile.FleetMembership{Version: 1, Name: "fixture", Revision: 1, Members: hosts})
+	controller := newFleetProfileController(state, membership, host.ID, key, func(string) bool { return true }, nil)
 	scope := hostprofile.FleetScope{Members: ids, Trusted: controller.trusted}
 	doc, err := hostprofile.SignFleet(hostprofile.Editable{SchemaVersion: 1, Instructions: "notes"}, "fixture", 1, time.Now().UTC(), host.ID, key)
 	if err != nil {
@@ -95,7 +94,7 @@ func TestFleetDeliveryExplicitOutcomesAndErrorClassification(t *testing.T) {
 		{name: "malformed-json", err: &json.SyntaxError{Offset: 1}, state: hostprofile.Pending, code: "fleet.delivery_rejected"},
 		{name: "malformed-current", err: &hostprofile.ValidationError{Field: "signature", Problem: "invalid"}, state: hostprofile.Pending, code: "fleet.delivery_rejected"},
 		{name: "authentication", err: transport.ErrAuthentication, state: hostprofile.Pending, code: "host.authentication_failed"},
-		{name: "remote", err: &update.RemoteError{Problem: "not trusted, arbitrary remote text"}, state: hostprofile.Pending, code: "fleet.delivery_rejected"},
+		{name: "remote", err: &fleetProfileRemoteError{Problem: "not trusted, arbitrary remote text"}, state: hostprofile.Pending, code: "fleet.delivery_rejected"},
 		{name: "offline", err: errors.New("offline"), state: hostprofile.Pending, code: "host.unreachable"},
 	}
 	for _, test := range cases {
@@ -111,11 +110,11 @@ func TestFleetDeliveryExplicitOutcomesAndErrorClassification(t *testing.T) {
 			if test.name == "untrusted" {
 				result.Outcome = hostprofile.Untrusted
 			}
-			f.controller.call = func(_ context.Context, _ update.Host, action string, input, output any) error {
-				if action != hostprofile.ActionFleetPut || input.(hostprofile.PutRequest).Document.Digest() != f.doc.Digest() {
+			f.controller.call = func(_ context.Context, _ hostprofile.FleetMember, input hostprofile.PutRequest, output *hostprofile.PutResult) error {
+				if input.Document.Digest() != f.doc.Digest() {
 					t.Error("wrong administrator action")
 				}
-				*output.(*hostprofile.PutResult) = result
+				*output = result
 				return test.err
 			}
 			if err := f.controller.cycle(t.Context()); err != nil {
@@ -136,7 +135,7 @@ func TestFleetDeliveryBackoffRestartAndMembership(t *testing.T) {
 	clock := time.Now()
 	f.controller.now = func() time.Time { return clock }
 	var counter atomic.Int32
-	f.controller.call = func(context.Context, update.Host, string, any, any) error {
+	f.controller.call = func(context.Context, hostprofile.FleetMember, hostprofile.PutRequest, *hostprofile.PutResult) error {
 		counter.Add(1)
 		return errors.New("offline")
 	}
@@ -171,7 +170,7 @@ func TestFleetDeliveryBackoffRestartAndMembership(t *testing.T) {
 	if retry.delay != 30*time.Minute {
 		t.Fatal(retry)
 	}
-	restart := newFleetProfileController(f.state, f.controller.membershipPath, f.doc.Author, update.Client{}, f.controller.trusted, nil)
+	restart := newFleetProfileController(f.state, f.controller.membershipPath, f.doc.Author, nil, f.controller.trusted, nil)
 	restart.call = f.controller.call
 	restart.jitter = f.controller.jitter
 	if err := restart.cycle(t.Context()); err != nil {
@@ -184,7 +183,7 @@ func TestFleetDeliveryBackoffRestartAndMembership(t *testing.T) {
 	if !first.Members[0].QueuedAt.Equal(after.Members[0].QueuedAt) {
 		t.Fatal("restart reset durable age")
 	}
-	writeDeliveryJSON(t, f.controller.membershipPath, update.Fleet{Version: 1, Name: "fixture", Revision: 2, Members: f.hosts[:1]})
+	writeDeliveryJSON(t, f.controller.membershipPath, hostprofile.FleetMembership{Version: 1, Name: "fixture", Revision: 2, Members: f.hosts[:1]})
 	if err := f.controller.cycle(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -205,8 +204,8 @@ func TestFleetDeliveryAdoptedCurrentSchedulesRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	var relayed atomic.Uint64
-	f.controller.call = func(_ context.Context, member update.Host, _ string, input, output any) error {
-		doc := input.(hostprofile.PutRequest).Document
+	f.controller.call = func(_ context.Context, member hostprofile.FleetMember, input hostprofile.PutRequest, output *hostprofile.PutResult) error {
+		doc := input.Document
 		result := hostprofile.PutResult{Outcome: hostprofile.Applied, Revision: doc.Revision, Digest: doc.Digest()}
 		if member.ID == f.hosts[0].ID {
 			result = hostprofile.PutResult{Outcome: hostprofile.Older, Revision: next.Revision, Digest: next.Digest(), Current: &next}
@@ -214,7 +213,7 @@ func TestFleetDeliveryAdoptedCurrentSchedulesRelay(t *testing.T) {
 		if member.ID == f.hosts[1].ID {
 			relayed.Store(doc.Revision)
 		}
-		*output.(*hostprofile.PutResult) = result
+		*output = result
 		return nil
 	}
 	if err := f.controller.cycle(t.Context()); err != nil {
@@ -260,7 +259,7 @@ func TestFleetDeliveryCancellationJoinsAllAttempts(t *testing.T) {
 	f := newDeliveryFixture(t, 12)
 	entered := make(chan struct{}, 12)
 	var active, peak atomic.Int32
-	f.controller.call = func(ctx context.Context, _ update.Host, _ string, _, _ any) error {
+	f.controller.call = func(ctx context.Context, _ hostprofile.FleetMember, _ hostprofile.PutRequest, _ *hostprofile.PutResult) error {
 		n := active.Add(1)
 		defer active.Add(-1)
 		for {
@@ -317,7 +316,10 @@ func TestFleetSyncRunPokeAndTimer(t *testing.T) {
 	waiting := make(chan struct{}, 4)
 	var calls atomic.Int32
 	f.controller.after = func(time.Duration) <-chan time.Time { waiting <- struct{}{}; return ticks }
-	f.controller.call = func(context.Context, update.Host, string, any, any) error { calls.Add(1); return errors.New("offline") }
+	f.controller.call = func(context.Context, hostprofile.FleetMember, hostprofile.PutRequest, *hostprofile.PutResult) error {
+		calls.Add(1)
+		return errors.New("offline")
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); f.controller.Run(ctx) }()
@@ -346,10 +348,9 @@ func waitFleetSignal(t *testing.T, signal <-chan struct{}) {
 	}
 }
 
-func TestFleetSignedCarrierTrustAndAuthenticatedSender(t *testing.T) {
+func TestFleetProfileCarrierTrustAndAuthenticatedSender(t *testing.T) {
 	f := newDeliveryFixture(t, 1)
-	t.Setenv("MESH_UPDATE_CACHE_DIR", t.TempDir())
-	destination, key, err := identity.LoadPrivate(f.state)
+	destination, _, err := identity.LoadPrivate(f.state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,43 +362,38 @@ func TestFleetSignedCarrierTrustAndAuthenticatedSender(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := update.Trust(t.Context(), f.state, relay.ID, false); err != nil {
+	if err := identity.TrustProfileAdministrator(t.Context(), f.state, relay.ID); err != nil {
 		t.Fatal(err)
 	}
-	writeDeliveryJSON(t, f.controller.membershipPath, update.Fleet{Version: 1, Name: "fixture", Revision: 2, Members: []update.Host{{ID: relay.ID, Endpoint: "unix:/not-running"}}})
-	updates, err := newUpdateController(t.Context(), f.state, destination.ID, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.controller.trusted = updates.authority.IsAdministrator
-	updates.fleetProfile = f.controller
+	writeDeliveryJSON(t, f.controller.membershipPath, hostprofile.FleetMembership{Version: 1, Name: "fixture", Revision: 2, Members: []hostprofile.FleetMember{{ID: relay.ID, Endpoint: "unix:/not-running"}}})
+	f.controller.trusted = func(id string) bool { return identity.ProfileAdministrator(f.state, destination.ID, id) }
 	auth, err := controlAuthentication(f.state)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = transport.ServeWithOptions(w, r, transport.ServeOptions{Auth: auth}, func(ctx context.Context, conn transport.Conn) error {
-			return fleetCarrierFixture(ctx, conn, updates, f.controller)
+			return fleetCarrierFixture(ctx, conn, f.controller)
 		})
 	}))
 	defer server.Close()
-	target := update.Host{ID: destination.ID, Endpoint: "ws" + strings.TrimPrefix(server.URL, "http") + "/mesh"}
-	client := update.Client{ID: relay.ID, Key: relayKey}
+	target := hostprofile.FleetMember{ID: destination.ID, Endpoint: "ws" + strings.TrimPrefix(server.URL, "http") + "/mesh"}
+	send := fleetProfileSender(relayKey)
 	doc, err := hostprofile.SignFleet(hostprofile.Editable{SchemaVersion: 1, Instructions: "relayed"}, "fixture", 2, time.Now().UTC(), author.ID, authorKey)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var result hostprofile.PutResult
-	if err := client.Call(t.Context(), target, hostprofile.ActionFleetPut, hostprofile.PutRequest{Document: doc}, &result); err != nil {
+	if err := send(t.Context(), target, hostprofile.PutRequest{Document: doc}, &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.Outcome != hostprofile.Untrusted {
 		t.Fatal(result)
 	}
-	if err := update.Trust(t.Context(), f.state, author.ID, false); err != nil {
+	if err := identity.TrustProfileAdministrator(t.Context(), f.state, author.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.Call(t.Context(), target, hostprofile.ActionFleetPut, hostprofile.PutRequest{Document: doc}, &result); err != nil {
+	if err := send(t.Context(), target, hostprofile.PutRequest{Document: doc}, &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.Outcome != hostprofile.Applied {
@@ -408,7 +404,7 @@ func TestFleetSignedCarrierTrustAndAuthenticatedSender(t *testing.T) {
 		t.Fatal("sender was not the authenticated relay", out)
 	}
 	doc.Signature = "bad"
-	if err := client.Call(t.Context(), target, hostprofile.ActionFleetPut, hostprofile.PutRequest{Document: doc}, &result); err == nil {
+	if err := send(t.Context(), target, hostprofile.PutRequest{Document: doc}, &result); err == nil {
 		t.Fatal("carrier admitted invalid document signature")
 	}
 	// Full-device authority still cannot use the local-only signal over a network connection.
@@ -432,7 +428,7 @@ func TestFleetSignedCarrierTrustAndAuthenticatedSender(t *testing.T) {
 		t.Fatal(response, err)
 	}
 }
-func fleetCarrierFixture(ctx context.Context, conn transport.Conn, updates *updateController, fleet *fleetProfileController) error {
+func fleetCarrierFixture(ctx context.Context, conn transport.Conn, fleet *fleetProfileController) error {
 	for {
 		request, err := protocol.ReadControl(conn.ReadFrame, conn.WriteFrame)
 		if err != nil {
@@ -440,7 +436,7 @@ func fleetCarrierFixture(ctx context.Context, conn transport.Conn, updates *upda
 		}
 		response, handled, err := fleet.HandleControl(ctx, request)
 		if !handled {
-			response, _, err = updates.HandleControl(ctx, request)
+			return fmt.Errorf("unknown fleet fixture control %q", request.Type)
 		}
 		if err != nil {
 			response = protocol.Control{Type: protocol.TypeError, RequestID: request.RequestID, Message: err.Error()}
@@ -466,14 +462,14 @@ func TestFleetLateNetworkCurrentCannotReplaceNewOwnerWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.controller.call = func(ctx context.Context, _ update.Host, _ string, _, output any) error {
+	f.controller.call = func(ctx context.Context, _ hostprofile.FleetMember, _ hostprofile.PutRequest, output *hostprofile.PutResult) error {
 		close(entered)
 		select {
 		case <-release:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
-		*output.(*hostprofile.PutResult) = hostprofile.PutResult{Outcome: hostprofile.Older, Revision: 3, Digest: remote.Digest(), Current: &remote}
+		*output = hostprofile.PutResult{Outcome: hostprofile.Older, Revision: 3, Digest: remote.Digest(), Current: &remote}
 		return nil
 	}
 	done := make(chan error, 1)

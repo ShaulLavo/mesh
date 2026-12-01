@@ -5,16 +5,12 @@ import importlib
 import io
 import json
 import os
-import pathlib
-import shutil
-import tempfile
 import unittest
 import urllib.parse
 from unittest import mock
 
-from fixtures import draft_intake, paged_listing
+from fixtures import paged_listing
 
-uploader = importlib.import_module("upload-signed-draft")
 drafts = importlib.import_module("list-release-drafts")
 
 
@@ -107,55 +103,6 @@ class GhListingTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def read_with(self, api, function, *arguments):
-        with mock.patch.object(paged_listing.subprocess, "check_output", side_effect=api.check_output):
-            return function(*arguments)
-
-    def test_finding_a_draft_survives_a_release_deleted_between_pages(self):
-        releases = [dict(id=number, tag_name=f"v0.1.{number}") for number in range(10, 0, -1)]
-        api = PagedApi(releases, {1: delete_first})
-        # Release 6 is the first of page 2; deleting release 10 after page 1 moves it into page 1's range.
-        found = self.read_with(api, draft_intake.find_release, "v0.1.6", "a" * 40, None)
-        self.assertEqual(found["id"], 6)
-
-    def test_live_asset_comparison_survives_an_asset_deleted_between_pages(self):
-        fields = dict(size=1, state="uploaded", digest="sha256:" + "0" * 64)
-        assets = [dict(id=number, name=f"asset{number}", **fields) for number in range(10, 0, -1)]
-        recorded = dict(id=7, frozen_baselines=[], assets=json.loads(json.dumps(assets)))
-        live = dict(id=7, draft=True, tag_name="v0.1.9", target_commitish="b" * 40, url="https://api.github.com/repos/ShaulLavo/mesh/releases/7",
-                    html_url="https://github.com/ShaulLavo/mesh/releases/untagged-7")
-        transient = dict(id=99, name="transient", **fields)
-        api = PagedApi([transient] + assets, {1: delete_first})
-
-        def get(command, **_):
-            if command[2].endswith("/releases/7"):
-                return json.dumps(live).encode()
-            return api.check_output(command)
-        with mock.patch.object(draft_intake, "verify", return_value=recorded), \
-                mock.patch.object(paged_listing.subprocess, "check_output", side_effect=get):
-            self.assertEqual(draft_intake.compare_live("directory", "v0.1.9", "b" * 40, 1)["id"], 7)
-
-    def test_capture_keeps_every_asset_when_one_is_deleted_between_pages(self):
-        fields = dict(size=1, state="uploaded", digest="sha256:" + "0" * 64)
-        assets = [dict(id=number, name=f"asset{number}", **fields) for number in range(10, 0, -1)]
-        api = PagedApi([dict(id=99, name="transient", **fields)] + assets, {1: delete_first})
-        seen = []
-        release = dict(id=7)
-
-        def inventory(captured, *_):
-            seen.append(sorted(item["id"] for item in captured["assets"]))
-            return captured["assets"]
-        directory = pathlib.Path(tempfile.mkdtemp(prefix="paged-capture-")) / "draft"
-        self.addCleanup(shutil.rmtree, directory.parent)
-        with mock.patch.dict(os.environ, GITHUB_RUN_ID="42"), \
-                mock.patch.object(draft_intake, "find_release", return_value=release), \
-                mock.patch.object(draft_intake, "identity"), mock.patch.object(draft_intake, "acquire_asset"), \
-                mock.patch.object(draft_intake, "inventory", side_effect=inventory), \
-                mock.patch.object(draft_intake, "verify", return_value=release), \
-                mock.patch.object(paged_listing.subprocess, "check_output", side_effect=api.check_output):
-            draft_intake.capture(directory, "v0.1.9", "b" * 40)
-        self.assertEqual(seen, [list(range(1, 11))])
-
     def test_a_listing_that_runs_past_its_timeout_is_stopped(self):
         with mock.patch.object(paged_listing.time, "monotonic", side_effect=[0, 301]), \
                 mock.patch.object(paged_listing.subprocess, "check_output") as command:
@@ -185,25 +132,6 @@ class GhListingTests(unittest.TestCase):
         # Release 9 is deleted after page 1; draft 6 would otherwise be skipped.
         self.assertEqual(output.getvalue().splitlines(),
                          [f"v0.1.{number}\t{number:040d}" for number in (10, 8, 6, 4, 2)])
-
-
-class UploadInventoryTests(unittest.TestCase):
-    def publisher(self, api, candidate):
-        publisher = uploader.Publisher.__new__(uploader.Publisher)
-        publisher.api, publisher.release = api, "repos/ShaulLavo/mesh/releases/7"
-        publisher.candidate = dict(assets=candidate, frozen_baselines=[])
-        publisher.assets = {f"asset{number}": None for number in range(1, 201)}
-        publisher.validate = lambda: None
-        return publisher
-
-    def test_inventory_survives_an_asset_deleted_between_pages(self):
-        fields = dict(size=1, state="uploaded", digest="sha256:" + "0" * 64)
-        assets = [dict(id=number, name=f"asset{number}", **fields) for number in range(150, 0, -1)]
-        # Asset 51 is the first of page 2. A transient asset deleted after page 1 would move it into page 1's range.
-        api = PagedApi([dict(id=999, name="transient", **fields)] + assets, {1: delete_first})
-        api.request = lambda method, endpoint, *_: api.get(endpoint)
-        inventory = self.publisher(api, [dict(assets[99], id=51, name="asset51")]).inventory()
-        self.assertEqual(sorted(inventory, key=lambda name: int(name[5:])), [f"asset{number}" for number in range(1, 151)])
 
 
 if __name__ == "__main__":

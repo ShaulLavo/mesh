@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 
 	"github.com/shaul/mesh/internal/paths"
-	"github.com/shaul/mesh/internal/update"
-	"github.com/shaul/mesh/internal/updateinstall"
+	"github.com/shaul/mesh/internal/updategate"
 	"github.com/spf13/cobra"
 )
 
@@ -24,11 +22,8 @@ func activateClientConfig(command *cobra.Command) error {
 	for top.Parent() != nil && top.Parent().Parent() != nil {
 		top = top.Parent()
 	}
-	if command.Name() == adoptionCommandName || command.Parent() != nil && command.Parent().Name() == adoptionCommandName {
-		return nil
-	}
 	switch top.Name() {
-	case "hosts", agentInspectCommandName, "profile", "dashboard", "session-worker", "agent", "agent-hook", "agent-resume", "update-helper", "update-notice-check", "update-bootstrap", "update-bootstrap-status", "completion", "help", "version":
+	case "hosts", agentInspectCommandName, "profile", "dashboard", "session-worker", "agent", "agent-hook", "agent-resume", "completion", "help", "version":
 		return nil
 	default:
 		return retireClientAliases(command.Context())
@@ -40,24 +35,14 @@ func clientConfigCanRetire(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("locate client activation state: %w", err)
 	}
-	pending, err := update.AdoptionPending(ctx, stateDir)
-	if err != nil {
-		return false, fmt.Errorf("check client adoption cutover: %w", err)
-	}
-	if pending {
-		return false, nil
-	}
-	status, err := updateinstall.ReadContext(ctx, stateDir)
-	if errors.Is(err, os.ErrNotExist) {
-		return true, nil
-	}
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return false, fmt.Errorf("check client configuration cutover: %w", err)
 	}
-	if status.Settings.StateDir != stateDir {
-		return false, errors.New("client installation journal belongs to another state directory")
+	if err := updategate.Check(stateDir); err != nil {
+		if errors.Is(err, updategate.ErrUpdating) {
+			return false, nil
+		}
+		return false, fmt.Errorf("check client configuration cutover: %w", err)
 	}
-	// The retained executable still reads aliases until the update commits.
-	// Version probes and rollback must never delete that executable's input.
-	return status.Phase == updateinstall.Committed, nil
+	return true, nil
 }

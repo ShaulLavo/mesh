@@ -415,6 +415,9 @@ func migrate(ctx context.Context, db *sql.DB, sources fs.FS, advisory bool) erro
 	if err != nil {
 		return fmt.Errorf("create Goose provider: %w", err)
 	}
+	if err := rejectNewerSchema(ctx, provider); err != nil {
+		return err
+	}
 	if advisory {
 		if err := probeAdvisoryMigrationWriter(ctx, db, provider); err != nil {
 			return err
@@ -425,6 +428,21 @@ func migrate(ctx context.Context, db *sql.DB, sources fs.FS, advisory bool) erro
 			return fmt.Errorf("%w: %w", ErrAdvisoryMigrationUnavailable, err)
 		}
 		return fmt.Errorf("apply Goose migrations: %w", err)
+	}
+	return nil
+}
+
+func rejectNewerSchema(ctx context.Context, provider *goose.Provider) error {
+	var supported int64
+	for _, source := range provider.ListSources() {
+		supported = max(supported, source.Version)
+	}
+	current, err := provider.GetDBVersion(ctx)
+	if err != nil {
+		return fmt.Errorf("read database migration version: %w", err)
+	}
+	if current > supported {
+		return fmt.Errorf("storage: database schema %d is newer than this Mesh build supports (%d)", current, supported)
 	}
 	return nil
 }

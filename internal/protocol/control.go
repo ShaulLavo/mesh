@@ -16,50 +16,52 @@ import (
 
 // Control message type names.
 const (
-	TypeAppRequest           = "app.request"
-	TypeAppResult            = "app.result"
-	TypeAppRegistry          = "app.registry"
-	TypeAttach               = "session.attach"
-	TypeAttachDetached       = "session.attach-detached"
-	TypeAttached             = "session.attached"
-	TypeDetach               = "session.detach"
-	TypeExit                 = "session.exit"
-	TypeResize               = "terminal.resize"
-	TypeSignal               = "session.signal"
-	TypeKill                 = "session.kill"
-	TypeCreate               = "session.create"
-	TypeCreated              = "session.created"
-	TypeList                 = "session.list"
-	TypeListed               = "session.listed"
-	TypeCatalogContinue      = "catalog.continue"
-	TypeInspect              = "session.inspect"
-	TypeInspected            = "session.inspected"
-	TypeContainment          = "session.containment"
-	TypeContained            = "session.contained"
-	TypeNest                 = "session.nest"
-	TypeNesting              = "session.nesting"
-	TypeLogs                 = "session.logs"
-	TypeRemove               = "session.remove"
-	TypeLogged               = "session.logged"
-	TypeHostInfo             = "host.info"
-	TypeUpdateEvidence       = "update.evidence"
-	TypeUpdateEvidenceResult = "update.evidence.result"
-	TypeFleetProfileSync     = "fleet.profile.sync"
-	TypeHostContext          = "host.context"
-	TypeHostContextResult    = "host.context.result"
-	TypeHostRename           = "host.rename"
-	TypeHostRenamed          = "host.renamed"
-	TypeServicePreview       = "service.preview"
-	TypeServicePreviewed     = "service.previewed"
-	TypeServiceUpsert        = "service.upsert"
-	TypeServiceLabel         = "service.label"
-	TypeServiceList          = "service.list"
-	TypeServiceDelete        = "service.delete"
-	TypeServiceStart         = "service.start"
-	TypeServiceStop          = "service.stop"
-	TypeCertificateInstall   = "certificate.install"
-	TypeCopyRequest          = "copy.request"
-	TypeCopyResult           = "copy.result"
+	TypeAppRequest         = "app.request"
+	TypeAppResult          = "app.result"
+	TypeAppRegistry        = "app.registry"
+	TypeAttach             = "session.attach"
+	TypeAttachDetached     = "session.attach-detached"
+	TypeAttached           = "session.attached"
+	TypeDetach             = "session.detach"
+	TypeExit               = "session.exit"
+	TypeResize             = "terminal.resize"
+	TypeSignal             = "session.signal"
+	TypeKill               = "session.kill"
+	TypeCreate             = "session.create"
+	TypeCreated            = "session.created"
+	TypeList               = "session.list"
+	TypeListed             = "session.listed"
+	TypeCatalogContinue    = "catalog.continue"
+	TypeInspect            = "session.inspect"
+	TypeInspected          = "session.inspected"
+	TypeContainment        = "session.containment"
+	TypeContained          = "session.contained"
+	TypeNest               = "session.nest"
+	TypeNesting            = "session.nesting"
+	TypeLogs               = "session.logs"
+	TypeRemove             = "session.remove"
+	TypeLogged             = "session.logged"
+	TypeHostInfo           = "host.info"
+	TypeUpdateCheck        = "update.check"
+	TypeUpdateScheduled    = "update.scheduled"
+	TypeFleetProfileSync   = "fleet.profile.sync"
+	TypeFleetProfilePut    = "fleet.profile.put"
+	TypeFleetProfileResult = "fleet.profile.result"
+	TypeHostContext        = "host.context"
+	TypeHostContextResult  = "host.context.result"
+	TypeHostRename         = "host.rename"
+	TypeHostRenamed        = "host.renamed"
+	TypeServicePreview     = "service.preview"
+	TypeServicePreviewed   = "service.previewed"
+	TypeServiceUpsert      = "service.upsert"
+	TypeServiceLabel       = "service.label"
+	TypeServiceList        = "service.list"
+	TypeServiceDelete      = "service.delete"
+	TypeServiceStart       = "service.start"
+	TypeServiceStop        = "service.stop"
+	TypeCertificateInstall = "certificate.install"
+	TypeCopyRequest        = "copy.request"
+	TypeCopyResult         = "copy.result"
 
 	TypeHostInfoResult       = "host.info.result"
 	TypeServiceUpserted      = "service.upserted"
@@ -148,61 +150,23 @@ type HostRename struct {
 	ExpectedRevision uint64 `json:"expectedRevision"`
 }
 
-type HostUpdateSummary struct {
-	Mode           string             `json:"mode"`
-	Phase          string             `json:"phase"`
-	Revision       uint64             `json:"revision"`
-	Installation   string             `json:"installation"`
-	Target         *HostUpdateRelease `json:"target"`
-	Next           *HostUpdateRelease `json:"next"`
-	Head           *HostUpdateRelease `json:"head"`
-	Latest         *HostUpdateRelease `json:"latest"`
-	LatestEpoch    uint32             `json:"latestEpoch"`
-	SourceVerified bool               `json:"sourceVerified"`
-	Lag            *uint64            `json:"lag"`
-	Pending        string             `json:"pending"`
-	WaitingState   string             `json:"waitingState"`
-	WaitingPeer    string             `json:"waitingPeer,omitempty"`
-	PendingSince   *time.Time         `json:"pendingSince"`
-	Soak           time.Duration      `json:"soak"`
-	ObservedAt     *time.Time         `json:"observedAt"`
-	Last           *HostUpdateCommit  `json:"last"`
-	Problem        string             `json:"problem,omitempty"`
-}
-
-type HostUpdateRelease struct {
-	Version     string     `json:"version"`
-	Metadata    string     `json:"metadata"`
-	PublishedAt *time.Time `json:"publishedAt"`
-}
-
-type HostUpdateCommit struct {
-	Version  string    `json:"version"`
-	Metadata string    `json:"metadata"`
-	Binary   string    `json:"binary"`
-	At       time.Time `json:"at"`
-}
-
 // HostInfo is the transport representation of one daemon's identity.
 type HostInfo struct {
-	MachineName               string             `json:"machineName,omitempty"`
-	NameRevision              uint64             `json:"nameRevision,omitempty"`
-	Build                     *release.Build     `json:"build,omitempty"`
-	UpdateEvidenceSupported   bool               `json:"updateEvidenceSupported,omitempty"`
-	HostUpdate                *HostUpdateSummary `json:"hostUpdate,omitempty"`
-	UpdateSupported           bool               `json:"updateSupported,omitempty"`
-	RecoverySupported         bool               `json:"recoverySupported,omitempty"`
-	ServiceHealthSupported    bool               `json:"serviceHealthSupported,omitempty"`
-	FilesSupported            bool               `json:"filesSupported,omitempty"`
-	ExecutionPipeSupported    bool               `json:"executionPipeSupported,omitempty"`
-	ExecutionContextSupported bool               `json:"executionContextSupported,omitempty"`
-	MCPHostingSupported       bool               `json:"mcpHostingSupported,omitempty"`
-	ID                        string             `json:"id"`
-	MeshIdentity              string             `json:"meshIdentity"`
-	Account                   string             `json:"account,omitempty"`
-	TailscaleName             string             `json:"tailscaleName,omitempty"`
-	PrivateName               string             `json:"privateName,omitempty"`
-	Wake                      *wake.Grant        `json:"wake,omitempty"`
+	MachineName               string         `json:"machineName,omitempty"`
+	NameRevision              uint64         `json:"nameRevision,omitempty"`
+	Build                     *release.Build `json:"build,omitempty"`
+	RecoverySupported         bool           `json:"recoverySupported,omitempty"`
+	ServiceHealthSupported    bool           `json:"serviceHealthSupported,omitempty"`
+	FilesSupported            bool           `json:"filesSupported,omitempty"`
+	ExecutionPipeSupported    bool           `json:"executionPipeSupported,omitempty"`
+	ExecutionContextSupported bool           `json:"executionContextSupported,omitempty"`
+	MCPHostingSupported       bool           `json:"mcpHostingSupported,omitempty"`
+	ID                        string         `json:"id"`
+	MeshIdentity              string         `json:"meshIdentity"`
+	Account                   string         `json:"account,omitempty"`
+	TailscaleName             string         `json:"tailscaleName,omitempty"`
+	PrivateName               string         `json:"privateName,omitempty"`
+	Wake                      *wake.Grant    `json:"wake,omitempty"`
 }
 
 // ServiceInfo is the transport representation of one origin service and its
@@ -297,7 +261,6 @@ type Control struct {
 	App                  json.RawMessage       `json:"app,omitempty"`
 	Copy                 json.RawMessage       `json:"copy,omitempty"`
 	Files                json.RawMessage       `json:"files,omitempty"`
-	Update               json.RawMessage       `json:"update,omitempty"`
 	AgentLaunch          *agentresume.Launch   `json:"agentLaunch,omitempty"`
 	AgentEvent           *agentresume.Event    `json:"agentEvent,omitempty"`
 	AgentPID             int                   `json:"agentPid,omitempty"`
@@ -469,8 +432,8 @@ func DecodeControl(payload []byte) (Control, error) {
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return c, fmt.Errorf("protocol: decode control: %w", err)
 	}
-	if c.Type == TypeFleetProfileSync {
-		if err := validateFleetSyncPayload(payload); err != nil {
+	if c.Type == TypeFleetProfileSync || c.Type == TypeUpdateCheck {
+		if err := validateSignalPayload(c.Type, payload); err != nil {
 			return c, err
 		}
 	}
@@ -489,7 +452,7 @@ func (fw *Writer) WriteControlMsg(c Control) error {
 	return fw.WriteControl(b)
 }
 
-func validateFleetSyncPayload(payload []byte) error {
+func validateSignalPayload(kind string, payload []byte) error {
 	var signal struct {
 		Type      string `json:"type"`
 		RequestID string `json:"requestId,omitempty"`
@@ -497,7 +460,7 @@ func validateFleetSyncPayload(payload []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&signal); err != nil {
-		return fmt.Errorf("protocol: fleet profile sync accepts no payload: %w", err)
+		return fmt.Errorf("protocol: %s accepts no payload: %w", kind, err)
 	}
 	return nil
 }

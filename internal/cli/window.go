@@ -79,9 +79,8 @@ func (a *application) runWindow(cmd *cobra.Command, take bool, detachKey string,
 			aliases[host.ID] = HostLabel(host)
 		}
 		selection, err := a.dependencies.WindowPicker(cmd.Context(), WindowInput{
-			Privacy:      a.privacy,
-			UpdateNotice: a.pickerUpdateNotice(),
-			Sessions:     rows, MachineName: local.Host.MachineName, NameRevision: local.Host.NameRevision, NameVerified: local.Host.NameVerified, HostID: local.Host.ID, HostNames: aliases,
+			Privacy:  a.privacy,
+			Sessions: rows, MachineName: local.Host.MachineName, NameRevision: local.Host.NameRevision, NameVerified: local.Host.NameVerified, HostID: local.Host.ID, HostNames: aliases,
 			Inspect: inspectLocalSession,
 			Action: func(ctx context.Context, request PickerSessionActionRequest) error {
 				return a.localPickerSessionAction(ctx, request)
@@ -91,8 +90,6 @@ func (a *application) runWindow(cmd *cobra.Command, take bool, detachKey string,
 			return err
 		}
 		switch {
-		case selection.ReviewUpdate:
-			return a.runUpdatePreview(cmd.Context())
 		case selection.FullPicker:
 			return a.runPickerOpen(cmd, hosts, detachKey, raw, localHostID())
 		case selection.New:

@@ -17,16 +17,12 @@ import (
 	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/update"
+	"github.com/shaul/mesh/internal/updategate"
 )
 
 const mcpCommandName = "mcp"
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "update-reader" {
-		finishEnvelopeCommand(cli.RunUpdateReader(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
-		return
-	}
 	clientMain()
 }
 
@@ -109,7 +105,7 @@ func plainAgentCommand(arguments []string) bool {
 	switch arguments[0] {
 	// session-worker sets its own signal policy; Fang's NotifyContext would
 	// silently decide which signals end a session.
-	case "ssh-helper", "session-worker", "agent", "agent-hook", "agent-resume", mcpCommandName, "version", "update", "update-helper", "update-notice-check", "update-bootstrap", "update-bootstrap-status", "update-reader":
+	case "ssh-helper", "session-worker", "agent", "agent-hook", "agent-resume", mcpCommandName, "version", "update":
 		return true
 	default:
 		return false
@@ -195,13 +191,12 @@ func initializeDeployment(args []string) error {
 
 func initializeInteractiveDeployment(args []string, path, state string) error {
 	requested := deploymentRequested(args)
-	pendingAdoption, err := update.AdoptionPending(context.Background(), state)
-	if err != nil {
-		return fmt.Errorf("read deployment adoption fence: %w", err)
-	}
-	if pendingAdoption {
+	if err := updategate.Check(state); err != nil {
+		if !errors.Is(err, updategate.ErrUpdating) {
+			return fmt.Errorf("read deployment activation fence: %w", err)
+		}
 		if err := domainpolicy.InitializeReadOnlyDeployment(path, state); err != nil {
-			return fmt.Errorf("initialize adoption-preserved deployment policy: %w", err)
+			return fmt.Errorf("initialize deployment policy during bridge activation: %w", err)
 		}
 		return nil
 	}

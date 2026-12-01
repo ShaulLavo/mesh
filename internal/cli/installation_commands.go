@@ -2,17 +2,19 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	meshdaemon "github.com/shaul/mesh/internal/daemon"
+	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/privacy"
-	"github.com/shaul/mesh/internal/updateinstall"
 	"github.com/spf13/cobra"
 )
 
-func installationCommandLines(copies []updateinstall.CommandCopy, mask *privacy.Mask) []string {
+func installationCommandLines(copies []paths.CommandCopy, mask *privacy.Mask) []string {
 	var lines []string
 	for _, command := range copies {
 		path := SafeTerminalText(mask.Text(command.Path))
@@ -26,26 +28,25 @@ func printInstallationCommands(output io.Writer, managed string) error {
 	if err != nil {
 		return fmt.Errorf("locate home for installation check: %w", err)
 	}
-	copies := updateinstall.OtherCommands(managed, updateinstall.CommandSearchDirs(home, os.Getenv("PATH")))
+	copies := paths.OtherCommands(managed, paths.CommandSearchDirs(home, os.Getenv("PATH")))
 	return printCommandCopies(output, copies, nil)
 }
 
-func printCommandCopies(output io.Writer, copies []updateinstall.CommandCopy, mask *privacy.Mask) error {
+func printCommandCopies(output io.Writer, copies []paths.CommandCopy, mask *privacy.Mask) error {
 	lines := installationCommandLines(copies, mask)
 	if len(lines) == 0 {
 		return nil
 	}
-	return writeUpdateLines(output, lines)
+	if _, err := fmt.Fprintln(output, strings.Join(lines, "\n")); err != nil {
+		return fmt.Errorf("print command paths: %w", err)
+	}
+	return nil
 }
 
 func installationCheckCommand() *cobra.Command {
-	var kind, domain string
-	command := &cobra.Command{
+	return &cobra.Command{
 		Use: "installation-check", Hidden: true, Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := checkInstalledHelper(cmd.Context(), kind, domain); err != nil {
-				return err
-			}
 			executable, err := os.Executable()
 			if err != nil {
 				return fmt.Errorf("locate command for installation check: %w", err)
@@ -53,9 +54,6 @@ func installationCheckCommand() *cobra.Command {
 			return printInstallationCommands(cmd.OutOrStdout(), executable)
 		},
 	}
-	command.Flags().StringVar(&kind, "service-kind", "", "verify this daemon service manager's helper")
-	command.Flags().StringVar(&domain, "domain", "", "daemon launchd domain")
-	return command
 }
 
 func runManagedDaemon(ctx context.Context, cfg meshdaemon.Config) error {
@@ -63,17 +61,15 @@ func runManagedDaemon(ctx context.Context, cfg meshdaemon.Config) error {
 	if err != nil {
 		return fmt.Errorf("locate daemon command: %w", err)
 	}
-	if err := os.Setenv("PATH", updateinstall.CommandPath(executable, os.Getenv("PATH"))); err != nil {
+	if err := os.Setenv("PATH", paths.CommandPath(executable, os.Getenv("PATH"))); err != nil {
 		return fmt.Errorf("set daemon command PATH: %w", err)
 	}
-	if err := meshdaemon.Run(ctx, cfg); err != nil {
+	err = meshdaemon.Run(ctx, cfg)
+	if errors.Is(err, meshdaemon.ErrUpgradeRestart) {
+		return statusError{code: meshdaemon.UpgradeRestartStatus}
+	}
+	if err != nil {
 		return fmt.Errorf("run daemon: %w", err)
 	}
 	return nil
-}
-
-func localCommandCopies() []updateinstall.CommandCopy {
-	executable, _ := os.Executable()
-	home, _ := os.UserHomeDir()
-	return updateinstall.OtherCommands(executable, updateinstall.CommandSearchDirs(home, os.Getenv("PATH")))
 }

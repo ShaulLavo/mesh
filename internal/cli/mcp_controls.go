@@ -14,13 +14,13 @@ import (
 
 	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/hostprofile"
+	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/machinename"
 	"github.com/shaul/mesh/internal/mcpnative"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/session/execution"
-	"github.com/shaul/mesh/internal/update"
 )
 
 const defaultMCPContextListBudget = 1 << 20
@@ -95,8 +95,8 @@ func (c *mcpControls) ListHosts(ctx context.Context, req mcpnative.ListHostsRequ
 	hosts = agentHostsWithLocal(hosts, local)
 	sort.Slice(hosts, func(i, j int) bool { return hosts[i].ID < hosts[j].ID })
 	results := collectMCPHosts(ctx, hosts, reader, c.pool)
-	authority := &update.Authority{StateDir: reader.state, ID: local.ID}
-	fleet, _ := hostprofile.OpenFleetStore(reader.state).ReadReplica(authority.IsAdministrator)
+	trusted := func(id string) bool { return identity.ProfileAdministrator(reader.state, local.ID, id) }
+	fleet, _ := hostprofile.OpenFleetStore(reader.state).ReadReplica(trusted)
 	now := c.app.dependencies.Now().UTC()
 	data := agentapi.HostsData{
 		ReceivedAt: now,
@@ -189,8 +189,8 @@ func readMCPLocalHost(ctx context.Context, host HostRecord, reader agentHostRead
 		result.errors = append(result.errors, reader.diagnostic(errors.New("This machine has no Mesh identity yet. Set up Mesh here first with mesh install."), "", agentapi.HostUninitialized))
 		return result, protocol.HostInfo{}
 	}
-	authority := &update.Authority{StateDir: reader.state, ID: host.ID}
-	reply := hostprofile.ReadContext(reader.config, reader.state, host.ID, authority.IsAdministrator, reader.full)
+	trusted := func(id string) bool { return identity.ProfileAdministrator(reader.state, host.ID, id) }
+	reply := hostprofile.ReadContext(reader.config, reader.state, host.ID, trusted, reader.full)
 	result.host.Declared = contextDeclared(reply, agentapi.FreshnessLive, reader.now().UTC())
 	result.errors = reader.contextProblems(reply, host.ID)
 	if reader.cached {

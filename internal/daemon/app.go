@@ -24,7 +24,6 @@ import (
 	"github.com/shaul/mesh/internal/sshd"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/tailnet"
-	"github.com/shaul/mesh/internal/update"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -41,8 +40,6 @@ const (
 // TailnetPort and SSHPort values disable their corresponding listeners. Zero
 // connection caps select the defaults for Unix and Tailnet independently.
 type Config struct {
-	DomainWriter                update.DomainWriter
-	ConfigurationWriter         update.ConfigurationWriter
 	FleetShare                  *fleetshare.Service
 	SubscriberLimit             int
 	UnixConnectionLimit         int
@@ -433,20 +430,15 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if err != nil {
 		return err
 	}
-	updates, err := newUpdateController(daemonCtx, stateDir, meshHost.ID, meshPrivateKey)
-	if err != nil {
-		return err
-	}
 	lifecycle, err := newLifecycle(lifecycleConfig{
-		UpdateSummary: updates.hostSummary,
-		Names:         names,
-		NameChanged:   state.hostChanged,
-		Context:       daemonCtx,
-		Catalog:       catalog,
-		Connector:     connector,
-		Host:          host,
-		PrivateName:   certificateRuntime.PrivateName,
-		SessionsDir:   sessionsDir,
+		Names:       names,
+		NameChanged: state.hostChanged,
+		Context:     daemonCtx,
+		Catalog:     catalog,
+		Connector:   connector,
+		Host:        host,
+		PrivateName: certificateRuntime.PrivateName,
+		SessionsDir: sessionsDir,
 	})
 	if err != nil {
 		return err
@@ -519,21 +511,17 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if membershipPath == "" {
 		membershipPath = fleetMembershipPath(cfg.ConfigDir)
 	}
-	updates.configurationWriter = cfg.ConfigurationWriter
-	updates.domainWriter = cfg.DomainWriter
-	updates.coordinator.SavedFleet = func() (update.Fleet, error) { return update.ReadFleet(membershipPath) }
-	updates.hostUpdater.Order.SavedFleet = updates.coordinator.SavedFleet
-	fleetProfile := newFleetProfileController(stateDir, membershipPath, meshHost.ID, update.Client{ID: meshHost.ID, Key: meshPrivateKey}, updates.authority.IsAdministrator, reporter.report)
-	updates.fleetProfile = fleetProfile
+	profileAdministrator := func(id string) bool { return identity.ProfileAdministrator(stateDir, meshHost.ID, id) }
+	fleetProfile := newFleetProfileController(stateDir, membershipPath, meshHost.ID, meshPrivateKey, profileAdministrator, reporter.report)
 	server.fleetProfile = fleetProfile
 	fleetProfileDone := make(chan struct{})
 	go func() { defer close(fleetProfileDone); fleetProfile.Run(daemonCtx) }()
 	defer func() { cancelDaemon(); <-fleetProfileDone }()
-	server.updates = updates
+	server.localUpdates = localUpdater(stateDir)
 	files := newFileController(string(meshHost.ID))
 	files.contexts = lifecycle.fileContext
 	server.files = files
-	server.context = &agentContextController{configDir: cfg.ConfigDir, stateDir: stateDir, hostID: meshHost.ID, trusted: updates.authority.IsAdministrator}
+	server.context = &agentContextController{configDir: cfg.ConfigDir, stateDir: stateDir, hostID: meshHost.ID, trusted: profileAdministrator}
 	if mcpHost, err := startMCPHost(daemonCtx, lifecycle, store, stateDir, state.mcpListingChanged); err != nil {
 		reporter.report(err)
 	} else {
@@ -593,26 +581,22 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 		listener.serveSSH = opts.serveSSH
 	}
 	listenersReady := make(chan struct{})
-	hostUpdatesDone := make(chan struct{})
+	localUpdatesDone := make(chan struct{})
+	restartForUpdate := false
 	go func() {
-		defer close(hostUpdatesDone)
+		defer close(localUpdatesDone)
+		if server.localUpdates == nil {
+			return
+		}
 		select {
 		case <-listenersReady:
 		case <-daemonCtx.Done():
 			return
 		}
-		updates.hostUpdater.Run(daemonCtx, reporter.report)
-	}()
-	defer func() { cancelDaemon(); <-hostUpdatesDone }()
-	updatesDone := make(chan struct{})
-	go func() {
-		defer close(updatesDone)
-		select {
-		case <-listenersReady:
-		case <-daemonCtx.Done():
-			return
-		}
-		updates.coordinator.Run(daemonCtx, reporter.report)
+		server.localUpdates.Run(daemonCtx, reporter.report, func() {
+			restartForUpdate = true
+			cancelDaemon()
+		})
 	}()
 	listener.ready = func(readyCtx context.Context) error {
 		servePort := cfg.TailscaleServePort
@@ -736,13 +720,16 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	}()
 	serveErr := serveListeners(daemonCtx, cancelDaemon, listener, server.Handle)
 	cancelDaemon()
-	<-updatesDone
+	<-localUpdatesDone
 	<-powerDone
 	<-reconciled
 	<-demandDone
 	<-hibernated
 	<-privateNamesDone
 	<-appsDone
+	if restartForUpdate {
+		serveErr = errors.Join(serveErr, ErrUpgradeRestart)
+	}
 	return errors.Join(serveErr, <-tailnetMonitorDone)
 }
 

@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 from fixtures import tls
 
-SOURCE = Path(__file__).with_name("prove-device-auth-cutover.py")
+SOURCE = Path(__file__).with_name("prove-signed-successor.py")
 
 
 class ArtifactBoundaryTest(unittest.TestCase):

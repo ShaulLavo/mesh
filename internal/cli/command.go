@@ -32,9 +32,6 @@ import (
 	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/sshd"
 	"github.com/shaul/mesh/internal/storage"
-	"github.com/shaul/mesh/internal/update"
-	"github.com/shaul/mesh/internal/updatebootstrap"
-	"github.com/shaul/mesh/internal/updateinstall"
 	"github.com/shaul/mesh/internal/wake"
 	"github.com/shaul/mesh/internal/worker"
 )
@@ -90,7 +87,6 @@ type ContainmentFunc func(context.Context) []protocol.SessionIdentity
 // interactive picker.
 type PickerInput struct {
 	Privacy       *privacy.Mask
-	UpdateNotice  UpdateNoticeCallbacks
 	Hosts         []HostSessions
 	LoadHosts     func(context.Context) ([]HostSessions, error)
 	Inspect       PickerInspectFunc
@@ -193,7 +189,6 @@ type PickerInspectFunc func(context.Context, PickerInspectRequest) (SessionInspe
 // PickerSelection tells the CLI which normal action to run after T09 exits.
 type PickerSelection struct {
 	Local          bool
-	ReviewUpdate   bool
 	HostID         string
 	SessionID      string
 	New            bool
@@ -206,7 +201,6 @@ type PickerSelection struct {
 // WindowInput is the local catalog available before any network discovery.
 type WindowInput struct {
 	Privacy      *privacy.Mask
-	UpdateNotice UpdateNoticeCallbacks
 	Sessions     []protocol.SessionInfo
 	Inspect      PickerInspectFunc
 	Action       PickerSessionActionFunc
@@ -218,7 +212,6 @@ type WindowInput struct {
 }
 
 type WindowSelection struct {
-	ReviewUpdate   bool
 	SessionID      string
 	New            bool
 	FullPicker     bool
@@ -233,25 +226,19 @@ type PickerFunc func(context.Context, PickerInput) (PickerSelection, error)
 
 // Dependencies are the replaceable product edges used by later tasks and tests.
 type Dependencies struct {
-	AppRequest             AppRequestFunc
-	UpdateCoordinatorSetup func(context.Context, string) error
-	UpdateBootstrap        func(context.Context, updatebootstrap.Request, updatebootstrap.Config) (updateinstall.Status, error)
-	UpdateRelease          release.Client
-	UpdateCaller           update.Caller
-	UpdateBuild            func() release.Build
-	UpdateInspect          func(context.Context, string) (updatebootstrap.Observation, error)
-	SSHSessionHandler      sshd.SessionHandlerFactory
-	Bootstrap              BootstrapFunc
-	Wake                   WakeFunc
-	ArmWake                ArmWakeFunc
-	Terminal               TerminalFunc
-	Picker                 PickerFunc
-	WindowPicker           WindowPickerFunc
-	Dashboard              DashboardFunc
-	ReconcilePrivateNames  PrivateNamesFunc
-	DialHost               HostDialer
-	DialControl            HostDialer
-	DialPassive            HostDialer
+	AppRequest            AppRequestFunc
+	SSHSessionHandler     sshd.SessionHandlerFactory
+	Bootstrap             BootstrapFunc
+	Wake                  WakeFunc
+	ArmWake               ArmWakeFunc
+	Terminal              TerminalFunc
+	Picker                PickerFunc
+	WindowPicker          WindowPickerFunc
+	Dashboard             DashboardFunc
+	ReconcilePrivateNames PrivateNamesFunc
+	DialHost              HostDialer
+	DialControl           HostDialer
+	DialPassive           HostDialer
 
 	Containment ContainmentFunc
 	OpenURL     func(context.Context, string) error
@@ -262,10 +249,9 @@ type Dependencies struct {
 }
 
 type application struct {
-	agent                 *agentInvocation
-	privacy               *privacy.Mask
-	dependencies          Dependencies
-	updateNoticeScheduled bool
+	agent        *agentInvocation
+	privacy      *privacy.Mask
+	dependencies Dependencies
 }
 
 // NewCommand builds the complete non-picker CLI. Fang decorates and executes
@@ -402,10 +388,8 @@ func NewCommand(dependencies Dependencies) *Command {
 	root.AddCommand(inGroup(groupServing, app.serveCommand(), app.unserveCommand(), app.appCommand())...)
 	device := deviceCommand()
 	device.AddCommand(app.deviceScopeCommand())
-	updates := app.updateCommand()
-	updates.AddCommand(app.updateConfigurationCommand())
-	root.AddCommand(inGroup(groupSetup, daemonWithInstall(app), app.privateNamesCommand(), app.shellInitCommand(), updates, app.skillCommand(), app.mcpCommand(), device, versionCommand())...)
-	root.AddCommand(app.workerCommand(), app.shellUpdateCommand(), app.agentHookCommand(), app.agentResumeCommand(), updateHelperCommand(), newUpdateNoticeCheckCommand(), updateBootstrapCommand(), updateBootstrapStatusCommand(), updateReaderCommand(), sshHelperCommand())
+	root.AddCommand(inGroup(groupSetup, daemonWithInstall(app), app.privateNamesCommand(), app.shellInitCommand(), localUpdateCommand(), app.skillCommand(), app.mcpCommand(), device, versionCommand())...)
+	root.AddCommand(app.workerCommand(), app.shellUpdateCommand(), app.agentHookCommand(), app.agentResumeCommand(), sshHelperCommand())
 	protectPrivacyErrors(root, &privacyEnabled)
 	protectAgentFlagErrors(root, app.agent)
 	return identityArgumentCommand(root, app.agent)
@@ -575,9 +559,8 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 				defer pickerOperations.done()
 				return pickerServiceAction(ctx, serviceHosts, serviceDial, a.dependencies.OpenURL, request)
 			},
-			Privacy:      a.privacy,
-			UpdateNotice: a.pickerUpdateNotice(),
-			Hosts:        catalog,
+			Privacy: a.privacy,
+			Hosts:   catalog,
 			LoadHosts: func(ctx context.Context) ([]HostSessions, error) {
 				if !pickerOperations.begin(ctx) {
 					return nil, context.Canceled
@@ -625,9 +608,6 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 		}
 		if err := validatePickerSelection(selection); err != nil {
 			return err
-		}
-		if selection.ReviewUpdate {
-			return a.runUpdatePreview(cmd.Context())
 		}
 		if selection.SessionID != "" {
 			if selection.HostID == localHostID() {
@@ -821,9 +801,6 @@ func copyPreviewLines(source []protocol.PreviewLine) []protocol.PreviewLine {
 }
 
 func validatePickerSelection(selection PickerSelection) error {
-	if selection.ReviewUpdate && (selection.SessionID != "" || selection.New || selection.Wake || selection.HostID != "" || selection.Relaunch || selection.TakeOver || selection.RecoveryAction != "") {
-		return errors.New("picker update selection cannot be combined with a session action")
-	}
 	if selection.SessionID != "" && (selection.New || selection.Wake) {
 		return errors.New("picker selection cannot combine a session with new or wake")
 	}
@@ -1788,16 +1765,12 @@ func (a *application) daemonCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			stopUpdateNotices := startUpdateNoticeChecks(cmd.Context(), stateDir)
-			defer stopUpdateNotices()
 			sharing, err := configuredFleetService(stateDir)
 			if err != nil {
 				return err
 			}
 			return runManagedDaemon(cmd.Context(), meshdaemon.Config{
 				ConfigDir:              sharing.Directory,
-				ConfigurationWriter:    withFeedConfiguration,
-				DomainWriter:           withDomainConfiguration,
 				FleetMembershipPath:    filepath.Join(sharing.Directory, "fleet.json"),
 				FleetShare:             sharing,
 				SSHSessionHandler:      a.dependencies.SSHSessionHandler,

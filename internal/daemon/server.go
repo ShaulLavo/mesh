@@ -17,6 +17,7 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/transport"
+	"github.com/shaul/mesh/internal/update/local"
 	"github.com/shaul/mesh/internal/updategate"
 )
 
@@ -31,7 +32,7 @@ type clientServer struct {
 	services     controlHandler
 	certificates controlHandler
 	wake         *wakeController
-	updates      controlHandler
+	localUpdates *local.Updater
 	apps         controlHandler
 	fleet        controlHandler
 	context      controlHandler
@@ -136,6 +137,12 @@ func (s *clientServer) Handle(ctx context.Context, conn transport.Conn) (resultE
 			}
 			continue
 		}
+		if request.Type == protocol.TypeUpdateCheck {
+			if err := serveUpdateCheck(ctx, relay, s.localUpdates, request); err != nil {
+				return clientOperationError(ctx, "reply to local update check", err)
+			}
+			continue
+		}
 		if protocol.IsExecutionControl(request.Type) || protocol.IsContextControl(request.Type) {
 			if err := s.replyExecution(ctx, relay, lookahead, request); err != nil {
 				return clientOperationError(ctx, "reply to execution request", err)
@@ -189,9 +196,6 @@ func (s *clientServer) Handle(ctx context.Context, conn transport.Conn) (resultE
 		}
 		if !lifecycleHandled && s.wake != nil {
 			response, lifecycleHandled, requestErr = s.wake.HandleControl(ctx, request)
-		}
-		if !lifecycleHandled && s.updates != nil {
-			response, lifecycleHandled, requestErr = s.updates.HandleControl(ctx, request)
 		}
 		if response.Host != nil && s.wake != nil {
 			response.Host.Wake = s.wake.info()

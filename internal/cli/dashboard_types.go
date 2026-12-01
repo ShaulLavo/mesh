@@ -6,9 +6,7 @@ import (
 
 	"github.com/shaul/mesh/internal/hostmetrics"
 	"github.com/shaul/mesh/internal/privacy"
-	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/update"
 	"github.com/shaul/mesh/internal/usagefeed"
 )
 
@@ -18,18 +16,16 @@ type DashboardFunc func(context.Context, DashboardInput) error
 type DashboardWatch func(context.Context, func(DashboardHostView)) error
 
 type DashboardInput struct {
-	ConfigError      error
-	ConfigWatch      func(context.Context, func(error)) error
-	Notice           string
-	Privacy          *privacy.Mask
-	Hosts            []DashboardHost
-	Wall             bool
-	Theme            string
-	Watch            DashboardWatch
-	UpdateWatch      func(context.Context, func(DashboardUpdates)) error
-	UsageWatch       func(context.Context, func(DashboardUsageUpdate)) error
-	UsageAcknowledge func(DashboardUsageAcknowledgement)
-	Inspect          PickerInspectFunc
+	ConfigError error
+	ConfigWatch func(context.Context, func(error)) error
+	Notice      string
+	Privacy     *privacy.Mask
+	Hosts       []DashboardHost
+	Wall        bool
+	Theme       string
+	Watch       DashboardWatch
+	UsageWatch  func(context.Context, func(DashboardUsageUpdate)) error
+	Inspect     PickerInspectFunc
 }
 
 type DashboardHost struct {
@@ -85,7 +81,6 @@ func (c DashboardCatalog[T]) Stale(now, lastReply time.Time) bool {
 type DashboardHostView struct {
 	Notice             string
 	Build              release.Build
-	HostUpdate         *protocol.HostUpdateSummary
 	Host               DashboardHost
 	Connection         StateConnection
 	Problem            string
@@ -123,57 +118,10 @@ func (h DashboardHost) Label() string {
 
 // DashboardUsageUpdate carries one configuration generation through the renderer.
 type DashboardUsageUpdate struct {
-	Publication uint64
-	Generation  uint64
-	Enabled     bool
-	State       string
-	Digest      string
-	URL         string
-	Result      usagefeed.Result
-}
-type DashboardUsageAcknowledgement struct {
-	Publication  uint64
-	Generation   uint64
-	Enabled      bool
-	State        string
-	Digest       string
-	FeedRevision uint64
-}
-
-func (u DashboardUsageUpdate) Acknowledgement() DashboardUsageAcknowledgement {
-	return DashboardUsageAcknowledgement{u.Publication, u.Generation, u.Enabled, u.State, u.Digest, u.Result.Revision}
-}
-
-// DashboardStatusState describes a read without asserting host reachability.
-type DashboardStatusState string
-
-const (
-	DashboardStatusObserved    DashboardStatusState = "observed"
-	DashboardStatusUnavailable DashboardStatusState = agentUnavailable
-	DashboardStatusRefused     DashboardStatusState = "refused"
-)
-
-type DashboardStatusObservation struct {
-	State   DashboardStatusState `json:"state"`
-	At      time.Time            `json:"at"`
-	Problem string               `json:"problem,omitempty"`
-}
-type DashboardStatus[T any] struct {
-	Observation DashboardStatusObservation `json:"observation"`
-	Value       *T                         `json:"value"`
-}
-type DashboardUpdateSource struct {
-	Coordinator   update.Host                                  `json:"coordinator"`
-	Configuration *DashboardStatus[update.ConfigurationStatus] `json:"configuration,omitempty"`
-}
-type DashboardUpdates struct {
-	Generation uint64                  `json:"generation"`
-	Sources    []DashboardUpdateSource `json:"sources"`
-	Problem    string                  `json:"problem,omitempty"`
-}
-type DashboardUpdateRow struct {
-	HostID    string
-	Text      string
-	Attention bool
-	Pending   bool
+	Generation uint64
+	Enabled    bool
+	State      string
+	Digest     string
+	URL        string
+	Result     usagefeed.Result
 }

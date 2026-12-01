@@ -24,7 +24,6 @@ func (a *application) attach(cmd *cobra.Command, request attachRequest) error {
 	}
 	resolved := request.target
 	restore := a.bindTerminal(bindingFor(resolved))
-	a.noticeBeforeAttachment(cmd)
 	result, err := Attach(cmd.Context(), options)
 	if err != nil {
 		if !result.Established {

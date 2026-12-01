@@ -12,7 +12,6 @@ import (
 	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/hostprofile"
 	"github.com/shaul/mesh/internal/identity"
-	"github.com/shaul/mesh/internal/update"
 )
 
 func TestFleetProfileStoppedDaemonWriteAndRetry(t *testing.T) {
@@ -181,7 +180,7 @@ func TestFleetProfileHumanShowReportsRevokedAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := update.Trust(t.Context(), state, author.ID, false); err != nil {
+	if err := identity.TrustProfileAdministrator(t.Context(), state, author.ID); err != nil {
 		t.Fatal(err)
 	}
 	const notes = "retained author notes"
@@ -189,8 +188,8 @@ func TestFleetProfileHumanShowReportsRevokedAuthor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authority := &update.Authority{StateDir: state, ID: host.ID}
-	scope := hostprofile.FleetScope{Trusted: authority.IsAdministrator}
+	isTrusted := func(id string) bool { return identity.ProfileAdministrator(state, host.ID, id) }
+	scope := hostprofile.FleetScope{Trusted: isTrusted}
 	if _, err := hostprofile.OpenFleetStore(state).Receive(t.Context(), document, author.ID, scope); err != nil {
 		t.Fatal(err)
 	}

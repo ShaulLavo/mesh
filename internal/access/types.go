@@ -22,7 +22,7 @@ const (
 	Unauthenticated Class = iota
 	LocalAccount
 	FullDevice
-	UpdateCarrier
+	ProfileCarrier
 	Scoped
 )
 
@@ -59,7 +59,7 @@ type GrantInput struct {
 	Subject     Subject
 	ExpiresAt   time.Time
 }
-type OtherRoles struct{ FullDevice, UpdateAdministrator bool }
+type OtherRoles struct{ FullDevice, ProfileAdministrator bool }
 type ObserveOtherRoles func(context.Context, Subject) (OtherRoles, error)
 type Change struct {
 	Revision uint64 `json:"revision"`

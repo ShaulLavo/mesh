@@ -3,30 +3,26 @@ package updategate
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
-func TestGatePersistsAndOnlyItsOwnerCanClearIt(t *testing.T) {
+func TestGateTracksLegacyHelperPublication(t *testing.T) {
 	dir := t.TempDir()
 	if err := Check(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := Set(dir, "rollout-1"); err != nil {
+	if err := os.Mkdir(filepath.Dir(Path(dir)), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := Check(dir); !errors.Is(err, ErrUpdating) {
+	if err := os.WriteFile(Path(dir), []byte("fixture-bridge\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var blocked *UpdatingError
+	if err := Check(dir); !errors.As(err, &blocked) || blocked.Operation != "fixture-bridge" {
 		t.Fatalf("gate = %v", err)
 	}
-	if err := Clear(dir, "other-rollout"); err == nil {
-		t.Fatal("another operation cleared gate")
-	}
-	if err := Check(dir); !errors.Is(err, ErrUpdating) {
-		t.Fatalf("gate lost: %v", err)
-	}
-	if err := Clear(dir, "rollout-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := Clear(dir, "rollout-1"); err != nil {
+	if err := os.Remove(Path(dir)); err != nil {
 		t.Fatal(err)
 	}
 	if err := Check(dir); err != nil {

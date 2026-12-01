@@ -136,8 +136,6 @@ check_source_contract() {
   contains .github/workflows/ci.yml 'Complete CI gate'
   contains .github/workflows/ci.yml '  pull_request:'
   contains .github/workflows/ci.yml 'types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]'
-  contains scripts/finalize-release.sh 'gh workflow run'
-  contains scripts/finalize-release.sh 'branch=automation/cask-updates'
   does_not_contain .github/workflows/ci.yml 'uses: ./.github/workflows/release.yml'
   contains .github/workflows/ci.yml "python3 scripts/check-default-branch.py '\${{ github.repository }}'"
   contains .github/workflows/ci.yml 'python3 scripts/test-check-default-branch.py'
@@ -155,17 +153,16 @@ check_source_contract() {
   contains .github/workflows/release.yml 'contents: write'
   contains .github/workflows/release.yml 'args: release --clean --skip=publish'
   contains .github/workflows/release.yml 'scripts/reserve-release.sh'
-  contains .github/workflows/release.yml 'SOURCE_SHA: ${{ inputs.source_sha }}'
-  does_not_contain .github/workflows/release.yml "run: scripts/reserve-release.sh '\${{ inputs.source_sha }}'"
-  contains .github/workflows/update-proofs.yml 'scripts/run-update-proofs.py'
-  contains scripts/run-update-proofs.py 'scripts/prove-release-transition.sh'
-  contains scripts/run-update-proofs.py 'environment["MESH_LEGACY_BINARY"]'
-  contains scripts/run-update-proofs.py '-test.run=^TestLegacyWorkerProcessProtocolAndVersion$'
-  contains scripts/run-update-proofs.py '--- PASS: TestLegacyWorkerProcessProtocolAndVersion'
-  contains .github/workflows/ci.yml "go test -count=1 -run '^TestDarwinMappedExecutableSurvivesAtomicReplacement$' -v ./internal/updatebootstrap"
-  contains .github/workflows/ci.yml "grep -Fq -- '--- PASS: TestDarwinMappedExecutableSurvivesAtomicReplacement'"
-  contains .github/workflows/update-proofs.yml 'scripts/prepare-release-baselines.sh'
-  contains .github/workflows/update-proofs.yml 'scripts/generate-release-manifest.sh'
+  contains .github/workflows/release.yml "SOURCE_SHA: \${{ github.sha }}"
+  does_not_contain .github/workflows/release.yml 'inputs.source_sha'
+  contains .github/workflows/ci.yml 'scripts/prove-signed-successor.py'
+  for installer in scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh; do
+    does_not_contain "$installer" 'prepare-updates'
+    does_not_contain "$installer" 'installation-check --service-kind'
+  done
+  contains .github/workflows/release.yml 'e18ba83d8432fff9aa5355cccca7ae624bc441ab'
+  contains .github/workflows/release.yml 'mesh-legacy-bridge-publication'
+  contains .github/workflows/release.yml 'seal-bridge'
   contains .github/workflows/release.yml 'actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4'
   contains .github/workflows/release.yml 'id-token: write'
   contains .github/workflows/release.yml 'attestations: write'
@@ -173,7 +170,6 @@ check_source_contract() {
   contains .github/workflows/release.yml 'gh attestation verify'
   contains .github/workflows/release.yml '--source-ref refs/heads/main --deny-self-hosted-runners'
   contains .github/workflows/update-proofs.yml 'scripts/build-source-release-tools.sh'
-  contains scripts/build-source-release-tools.sh "go build -trimpath -o \"\$directory/mesh-release-sign\" ./cmd/mesh-release-sign"
   contains .github/workflows/release.yml 'scripts/prepare-release-documents.py'
   contains .github/workflows/release.yml 'scripts/upload-signed-draft.py'
   contains .github/workflows/release.yml "\"\$signer\" refresh \"\$MESH_RELEASE_TRUST_CACHE\""
@@ -182,33 +178,14 @@ check_source_contract() {
   contains .github/workflows/release.yml 'verify-metadata dist/mesh-update.json dist/mesh-update.sig.json dist/mesh-release.json'
   contains .github/workflows/release.yml 'scripts/finalize-release.sh'
   contains .github/workflows/release.yml 'Reconcile published Cask'
-  contains scripts/finalize-release.sh 'gh release edit "$version" --draft=false --latest'
   contains scripts/reserve-release.sh 'scripts/plan-release.sh'
   contains scripts/reserve-release.sh 'Complete CI gate'
-  contains scripts/finalize-release.sh 'git merge-base --is-ancestor'
-  [[ -x scripts/generate-release-manifest.sh && -x scripts/prove-release-transition.sh && -x scripts/prepare-release-baselines.sh && -x scripts/plan-release.sh && -x scripts/test-reserve-release.sh && -x scripts/test-prepare-release-baselines.sh ]] ||
-    fail 'release scripts are not executable'
-
   scripts/test-plan-release.sh
   scripts/test-reserve-release.sh
   bash scripts/test-finalize-release.sh
-  scripts/test-prepare-release-baselines.sh
-  python3 scripts/test-release-transition.py
-  python3 scripts/test-release-signing.py
-  python3 scripts/test-prepare-draft-intake.py
-  check_bundled_release
-  python3 scripts/test-acquire-release-history.py
-  python3 scripts/test-paged-listing.py
-  python3 scripts/test-update-reader-publication.py
-  python3 scripts/test-release-workers.py
-  python3 scripts/test-release-worker-groups.py
-  python3 scripts/test-installed-clock.py
-  python3 scripts/test-release-worker-evidence.py
-  python3 scripts/test-release-worker-eperm.py
-  python3 scripts/test-release-worker-startup.py
+  bash scripts/test-ci-status.sh
+  python3 -B scripts/test-paged-listing.py
   MESH_SHORT_TMP=${TMPDIR:-/tmp} python3 -B scripts/bench/test_ssh_command.py
-  python3 scripts/test-native-eperm-policy.py
-  python3 scripts/test-rollback-context.py
 
   [[ -x integration/reboot_simulation.sh ]] || fail 'reboot_simulation.sh is not executable'
   contains scripts/verify.sh 'scripts/verify_runner.py'
@@ -225,20 +202,6 @@ check_source_contract() {
   sh -n scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh
   bash -n scripts/check-packaging.sh scripts/render-demos.sh integration/*.sh
 }
-
-check_bundled_release() (
-  local tool_root
-  tool_root=$(mktemp -d "${TMPDIR:-/tmp}/mesh-bundle-controls.XXXXXX")
-  trap 'rm -rf -- "$tool_root"' EXIT
-  if [[ -z ${MESH_TEST_RELEASE_TOOL:-} ]]; then
-    go build -trimpath -o "$tool_root/mesh-release-sign" ./cmd/mesh-release-sign
-    export MESH_TEST_RELEASE_TOOL="$tool_root/mesh-release-sign"
-    export MESH_TEST_RELEASE_TOOL_SOURCE
-    MESH_TEST_RELEASE_TOOL_SOURCE=$(git rev-parse HEAD)
-  fi
-  python3 scripts/test-bundled-release.py
-  python3 scripts/test-signed-bundle-publication.py
-)
 
 check_demo_commands() (
   local demo_root demo_bin tape line command

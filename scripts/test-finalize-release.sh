@@ -7,6 +7,8 @@ trap 'rm -rf -- "$test_root"' EXIT
 remote=$test_root/remote.git
 checkout=$test_root/checkout
 mkdir -p "$test_root/bin" "$checkout"
+git -C "$repo_root" show e18ba83d8432fff9aa5355cccca7ae624bc441ab:scripts/finalize-release.sh >"$test_root/finalize-release.sh"
+chmod +x "$test_root/finalize-release.sh"
 git init -q --bare "$remote"
 git init -q -b main "$checkout"
 git -C "$checkout" config user.name test
@@ -101,7 +103,7 @@ run_finalize() {
     MESH_PUBLICATION_PLAN="$test_root/plan.json" MESH_PUBLICATION_PLAN_SHA256="$(printf 'a%.0s' {1..64})" \
     MESH_PUBLICATION_HARNESS="$(printf 'b%.0s' {1..40})" \
     MESH_PUBLICATION_ATTEMPTS='{"darwin/arm64":1,"linux/amd64":1,"linux/arm64":1}' \
-    PR_CREATED="$test_root/pr" FIXTURE_REMOTE="$remote" "$repo_root/scripts/finalize-release.sh" "${CASK_VERSION:-v0.1.2}" "$source_sha" v0.1.1 "$test_root/cask")
+    PR_CREATED="$test_root/pr" FIXTURE_REMOTE="$remote" "$test_root/finalize-release.sh" "${CASK_VERSION:-v0.1.2}" "$source_sha" v0.1.1 "$test_root/cask")
 }
 run_finalize >"$test_root/output"
 cat "$test_root/output"
@@ -209,5 +211,3 @@ LATEST_TAG=v0.1.3 run_finalize
 [[ $(wc -l <"$test_root/gh.log") -eq $((before + 1)) ]]
 [[ $(grep -c '^workflow run ' "$test_root/gh.log") -ge 3 ]]
 echo 'PASS: Cask PR handoff and retry contract'
-
-bash "$repo_root/scripts/test-report-update-status.sh"

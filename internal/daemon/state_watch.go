@@ -359,7 +359,6 @@ func cloneStateMetrics(value hostmetrics.Snapshot) hostmetrics.Snapshot {
 }
 
 func cloneStateHost(value protocol.HostInfo) protocol.HostInfo {
-	value.HostUpdate = protocol.CloneHostUpdateSummary(value.HostUpdate)
 	value.Build = cloneStatePointer(value.Build, nil)
 	value.Wake = cloneStatePointer(value.Wake, func(grant wake.Grant) wake.Grant {
 		grant.NIC = cloneStatePointer(grant.NIC, nil)

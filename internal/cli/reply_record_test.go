@@ -2,9 +2,7 @@ package cli
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,73 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/storage"
-	"github.com/shaul/mesh/internal/update"
 )
-
-func TestFleetReplyReadLeavesLiveAndCleanWALUntouched(t *testing.T) {
-	state, host := setupUpdateCLI(t)
-	store, err := storage.Open(t.Context(), filepath.Join(state, catalogDatabaseName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Millisecond)
-	if _, err := store.UpsertHost(t.Context(), storage.Host{ID: storage.HostID(host.ID), MeshIdentity: host.ID, LastSeenAt: at}); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeReplyRecord(state, host.ID, at); err != nil {
-		t.Fatal(err)
-	}
-	before := replyDatabaseFiles(t, state)
-	if len(before) != 3 {
-		t.Fatalf("live WAL positive control: %#v", before)
-	}
-	if got := fleetLastReplies([]update.Host{host})[host.ID]; !got.Equal(at) {
-		t.Fatal("lost verified timestamp", got)
-	}
-	if after := replyDatabaseFiles(t, state); fmt.Sprint(after) != fmt.Sprint(before) {
-		t.Fatal("reader changed live WAL files")
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	before = replyDatabaseFiles(t, state)
-	if len(before) != 1 {
-		t.Fatal("closed WAL positive control", before)
-	}
-	_ = fleetLastReplies([]update.Host{host})
-	if after := replyDatabaseFiles(t, state); fmt.Sprint(after) != fmt.Sprint(before) {
-		t.Fatal("reader created sidecars on a clean WAL database")
-	}
-}
-
-func replyDatabaseFiles(t *testing.T, state string) map[string]string {
-	t.Helper()
-	root, err := os.OpenRoot(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	result := map[string]string{}
-	for _, suffix := range []string{"", "-wal", "-shm"} {
-		name := catalogDatabaseName + suffix
-		data, err := root.ReadFile(name)
-		if os.IsNotExist(err) {
-			continue
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		info, err := root.Stat(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		result[name] = fmt.Sprintf("%x/%d/%d", sha256.Sum256(data), info.Size(), info.ModTime().UnixNano())
-	}
-	return result
-}
 
 func TestReplyRecordThrottleAndAtomicReplacement(t *testing.T) {
 	state := t.TempDir()
@@ -150,7 +85,7 @@ func checkInvalidReplyRecord(t *testing.T, data []byte) {
 }
 
 func TestReplyRecordFollowsOnlyCommittedCatalogObservations(t *testing.T) {
-	state, _ := setupUpdateCLI(t)
+	state := replyFixtureState(t)
 	store, err := storage.Open(t.Context(), filepath.Join(state, catalogDatabaseName))
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +109,7 @@ func TestReplyRecordFollowsOnlyCommittedCatalogObservations(t *testing.T) {
 }
 
 func TestReplyRecordServiceCommitUsesSameObservedTime(t *testing.T) {
-	state, _ := setupUpdateCLI(t)
+	state := replyFixtureState(t)
 	cache, err := OpenCatalogCache(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +159,7 @@ func TestReplyRecordRefusesLinksAndNonRegularFiles(t *testing.T) {
 }
 
 func TestReplyRecordSkippedAndRejectedObservationsDoNotPublish(t *testing.T) {
-	state, _ := setupUpdateCLI(t)
+	state := replyFixtureState(t)
 	host := HostRecord{ID: "peer", MeshIdentity: "peer"}
 	empty := &SQLiteCatalogCache{stateDir: state}
 	if saved, err := empty.Save(t.Context(), host, nil); err != nil || saved {
@@ -242,4 +177,14 @@ func TestReplyRecordSkippedAndRejectedObservationsDoNotPublish(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(state, replyRecordDirectory)); !os.IsNotExist(err) {
 		t.Fatal("uncommitted observation published a reply", err)
 	}
+}
+func replyFixtureState(t *testing.T) string {
+	t.Helper()
+	state := compactSocketTempDir(t)
+	t.Setenv("MESH_STATE_DIR", state)
+	t.Setenv("MESH_CONFIG_DIR", t.TempDir())
+	if _, _, err := identity.LoadOrCreate(state); err != nil {
+		t.Fatal(err)
+	}
+	return state
 }

@@ -69,7 +69,7 @@ class PartitionTest(unittest.TestCase):
         self.assertNotIn("continue-on-error", job)
         self.assertEqual(runner.ALARM, "350s")
         self.assertTrue(set(runner.ENROLLMENT) <= set(runner.LINUX_TESTS["cli"]))
-        self.assertEqual(runner.PACKAGES, ("daemon", "cli", "worker", "updatebootstrap", "paths", "testenv", "machinename"))
+        self.assertEqual(runner.PACKAGES, ("daemon", "cli", "worker", "paths", "testenv", "machinename"))
 
 
     def test_linux_socket_selection_requires_the_actual_runtime_cases(self):
@@ -120,21 +120,18 @@ class ProcessTest(unittest.IsolatedAsyncioTestCase):
         self.assertIs(caught.exception, denied)
         process.wait.assert_not_awaited()
 
-    async def test_setup_and_path_control_failures_remove_scratch(self):
+    async def test_setup_and_shard_failures_remove_scratch(self):
         with tempfile.TemporaryDirectory(prefix="native-cleanup-") as directory:
-            await self.check_failure_cleanup(Path(directory))
+            root = Path(directory)
+            await self.check_failure_cleanup(root, RuntimeError("compile failed"), None)
+            await self.check_failure_cleanup(root, None, RuntimeError("shard failed"))
 
-    async def check_failure_cleanup(self, root):
-        (root / "scripts").mkdir()
-        (root / "scripts/test-helper-recovery-paths.py").write_text("raise SystemExit(6)\n")
-        for error in (RuntimeError("compile failed"), None):
-            await self.check_setup_failure(root, error)
-
-    async def check_setup_failure(self, root, error):
+    async def check_failure_cleanup(self, root, setup_error, shard_error):
         output = root / "results.jsonl"
-        with patch.object(runner, "prepare", AsyncMock(return_value=[], side_effect=error)):
-            with patch.object(runner, "run_shards", AsyncMock()), self.assertRaises(RuntimeError):
-                await runner.run(root, output, root, root)
+        with patch.object(runner, "prepare", AsyncMock(return_value=[], side_effect=setup_error)), \
+                patch.object(runner, "run_shards", AsyncMock(side_effect=shard_error)), \
+                self.assertRaisesRegex(RuntimeError, str(setup_error or shard_error)):
+            await runner.run(root, output, root, root)
         schedule = json.loads(output.with_suffix(".schedule.json").read_text())
         self.assertEqual(schedule["status"], "fail")
         self.assertTrue(schedule["scratch"]["removed"])

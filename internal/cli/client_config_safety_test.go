@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/shaul/mesh/internal/updateinstall"
 	"golang.org/x/sys/unix"
 )
 
@@ -180,7 +179,6 @@ func TestClientRetirementDirectorySettlementFailure(t *testing.T) {
 	path := writeClientConfigFixture(t, obsoleteConfigFixture())
 	state := t.TempDir()
 	t.Setenv("MESH_STATE_DIR", state)
-	writeClientActivationJournal(t, state, updateinstall.Status{Schema: 1, Phase: updateinstall.Committed, Settings: updateinstall.Settings{StateDir: state}})
 	failure := errors.New("injected directory durability failure")
 	settlements := 0
 	settle := func(*os.File) error { settlements++; return failure }
@@ -192,10 +190,7 @@ func TestClientRetirementDirectorySettlementFailure(t *testing.T) {
 		if err != nil || bytes.Contains(after, []byte(`"alias"`)) {
 			t.Fatal("published deletion was not visible at the failed settlement boundary")
 		}
-		status, err := updateinstall.Read(state)
-		if err != nil || status.Phase != updateinstall.Committed {
-			t.Fatalf("postcommit activation failure changed the update result: %v", err)
-		}
+
 	}
 	if settlements != 2 {
 		t.Fatal("retry bypassed directory durability")

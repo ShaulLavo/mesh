@@ -14,10 +14,10 @@ runs:
           **/go.mod
           **/go.sum
           **/*.go
-          scripts/fixtures/installed_fresh.py
-          scripts/fixtures/installed_pr.py
-          scripts/fixtures/installed_releases.py
-          scripts/fixtures/release_transition.py
+          scripts/prove-signed-successor.py
+          scripts/fixtures/installed_native.py
+          scripts/fixtures/installed_clock.py
+          scripts/fixtures/native_services.py
           .github/actions/installed-go/action.yml
     - name: Resolve public seed cache identity without compiling
       if: steps.fixture.outputs.cache-hit != 'true'
