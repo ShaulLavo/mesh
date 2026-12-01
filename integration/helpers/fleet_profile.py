@@ -2,7 +2,6 @@
 """Signed fleet publication through three isolated, authenticated real daemons."""
 
 from contextlib import ExitStack
-from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -72,14 +71,6 @@ def local_sync(device):
     require(value["type"] == "ok", str(value))
 
 
-def freeze_notice(device):
-    directory = device.local / "update-notice"
-    directory.mkdir(mode=0o700)
-    save_json(directory / "notice.json", {
-        "nextAttempt": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
-    })
-
-
 def local_cases(a):
     first = write_profile(a, 0, "local notes")
     require(first["committed"] and first["queued"] and not first["fleetSaved"], str(first))
@@ -97,9 +88,9 @@ def offline_relay_cases(a, b, c):
     saved_fleet(a, a, b)
     saved_fleet(b, a, b, c)
     saved_fleet(c, c)
-    a.command("update", "trust", b.id)
-    b.command("update", "trust", a.id)
-    c.command("update", "trust", b.id)
+    a.command("profile", "trust", b.id)
+    b.command("profile", "trust", a.id)
+    c.command("profile", "trust", b.id)
     a.start()
     c.start()
     result = write_profile(a, 2, "shared fleet notes")
@@ -114,7 +105,7 @@ def offline_relay_cases(a, b, c):
     eventually(lambda: member_state(a, b, "delivered"), "durable acceptance did not settle sender")
     eventually(lambda: member_state(b, c, "pending", "fleet.signer_untrusted"),
                "trusted relay did not expose untrusted document author")
-    c.command("update", "trust", a.id)
+    c.command("profile", "trust", a.id)
     envelope(b, "status", "--fleet", "--retry", "--json")
     eventually(lambda: replica_at(c, 3), "explicit retry did not deliver after author trust")
     eventually(lambda: member_state(b, c, "delivered"), "relay did not settle durable acceptance")
@@ -149,7 +140,6 @@ def prepare_devices(binary, root, cleanup, cleanup_state, devices):
         device = Device(binary, path, name)
         devices.append(device)
         cleanup.callback(close_device, device, cleanup_state)
-        freeze_notice(device)
 
 
 def exercise_devices(devices):

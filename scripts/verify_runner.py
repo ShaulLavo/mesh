@@ -32,7 +32,6 @@ from process_tree import Kernel, Unsupported  # noqa: E402
 # Packaging builds release archives; name observation crosses real freshness windows.
 # Large app transfers also sync hundreds of chunks to disk. These need the
 # slow budget independently of ordinary session tests.
-# Release transitions build native fixtures and run complete rollback matrices.
 # Pipe execution restarts daemons and moves 50 MiB per stream through workers.
 # The MCP gateway proof runs two hosting daemons and waits out listen setup
 # bounds under deliberate stream saturation.

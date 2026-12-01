@@ -44,7 +44,7 @@ def write_go(root, content):
 
 
 def prove(root, evidence):
-    for directory in ("cmd/mesh", "cmd/mesh-update-assets", "scripts/install", "integration", ".gates", "third_party"):
+    for directory in ("cmd/mesh", "cmd/mesh-update-assets", "internal", "scripts/install", "integration", ".gates", "third_party"):
         (root / directory).mkdir(parents=True, exist_ok=True)
     (root / "go.mod").write_text("module github.com/shaul/mesh\n\ngo 1.27.0\n")
     for name in ("check.go", "check_test.go"):

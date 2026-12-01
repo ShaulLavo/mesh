@@ -151,11 +151,12 @@ def prove(fixture, args):
         denied = subprocess.run([str(fixture.root / "control-client"), host["endpoint"], fixture.remote_id,
                                  json.dumps(rename)], env=unauthorized, capture_output=True, timeout=12)
         require(denied.returncode != 0, "unapproved device renamed the destination")
-        trusted = command(fixture, destination_environment(fixture), "update", "trust", "--", actor_id)
-        require(trusted.returncode == 0, "disposable updater trust failed")
-        updater = subprocess.run([str(fixture.root / "control-client"), host["endpoint"], fixture.remote_id,
-                                  json.dumps(rename)], env=unauthorized, capture_output=True, timeout=12)
-        require(updater.returncode != 0, "updater-only authority renamed the destination")
+        trusted = command(fixture, destination_environment(fixture), "profile", "trust", "--", actor_id)
+        require(trusted.returncode == 0, f"disposable profile trust failed: {trusted.stderr!r}")
+        profile_only = subprocess.run([str(fixture.root / "control-client"), host["endpoint"], fixture.remote_id,
+                                       "profile-denial", json.dumps(rename)], env=unauthorized,
+                                      capture_output=True, timeout=12)
+        require(profile_only.returncode == 0, f"profile-only carrier did not reject rename: {profile_only.stderr!r}")
         wrong_pin = subprocess.run([str(fixture.root / "control-client"), host["endpoint"], actor_id,
                                     json.dumps(rename)], env=fixture.environment, capture_output=True, timeout=12)
         require(wrong_pin.returncode != 0, "forged destination pin admitted a rename")
@@ -231,7 +232,7 @@ def prove(fixture, args):
                       "initialRevision": 1, "renamedRevision": 2, "raceRevision": 3,
                       "stableHostID": final["id"] == initial["id"], "retainedSession": session_id,
                       "retainedShellPID": shell_pid, "retainedWorkerPID": worker_pid,
-                      "inputOutputBeforeAfterReconnect": True, "unauthorizedAndUpdaterDenied": True,
+                      "inputOutputBeforeAfterReconnect": True, "unauthorizedAndProfileDenied": True,
                       "wrongPinAndTargetDenied": True, "destinationWatchConverged": True,
                       "sourceBaselineTransition": bool(args.baseline), "publishedReleaseTransition": False,
                       "upgradeCatalogSourceBaseline": args.baseline_source,

@@ -98,18 +98,6 @@ class DurablePublicationPollTest(unittest.TestCase):
 
 
 class DashboardMetricsControlTest(unittest.TestCase):
-    def test_configuration_observation_is_explicitly_unsupported(self):
-        from dashboard_metrics import Producer
-        producer = object.__new__(Producer)
-        request = {"type": "update.control", "requestId": "observer-challenge"}
-        connection = object()
-        with patch("dashboard_metrics.send") as send:
-            self.assertFalse(producer.reply(connection, request))
-        send.assert_called_once_with(connection, {
-            "type": "error", "requestId": "observer-challenge",
-            "message": 'daemon: unknown control "update.control"',
-        })
-
     def test_unrelated_unexpected_control_still_fails(self):
         from dashboard_metrics import Producer
         producer = object.__new__(Producer)

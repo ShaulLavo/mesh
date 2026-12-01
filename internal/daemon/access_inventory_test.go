@@ -19,7 +19,7 @@ func TestScopedDenialInventoryCoversActualControlOwners(t *testing.T) {
 	for name := range deniedScopedActions {
 		denied[name] = true
 	}
-	for _, path := range []string{"server.go", "relay.go", "lifecycle.go", "execution.go", "execution_output.go", "execution_context.go", "execution_context_jobs.go", "execution_run.go", "application_caller.go", "recovery.go", "copy.go", "apps.go", "agent_context.go", "files.go", "files_read.go", "files_list.go", "files_write.go", "files_serve.go", "services.go", "certificates.go", "wake.go", "state_requests.go", "update.go"} {
+	for _, path := range []string{"server.go", "relay.go", "lifecycle.go", "execution.go", "execution_output.go", "execution_context.go", "execution_context_jobs.go", "execution_run.go", "application_caller.go", "recovery.go", "copy.go", "apps.go", "agent_context.go", "files.go", "files_read.go", "files_list.go", "files_write.go", "files_serve.go", "services.go", "certificates.go", "wake.go", "state_requests.go", "local_update.go", "fleet_profile.go", "fleet_profile_transport.go"} {
 		checkScopedOwnerTypes(t, path, constants, denied)
 	}
 }
@@ -87,7 +87,6 @@ func TestScopedDenialInventoryCoversActualCompoundActions(t *testing.T) {
 		{"../transfer/store.go", "Handle", "copy.request"},
 		{"../apps/origin.go", "Handle", "app.request"},
 		{"../apps/registry.go", "apply", "app.registry"},
-		{"update.go", "handle", "update.control"},
 	} {
 		checkCompoundActions(t, owner.path, owner.function, owner.parent)
 	}
