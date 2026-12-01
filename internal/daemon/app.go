@@ -364,6 +364,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 		Connector:   connector,
 		Host:        host,
 		PrivateName: tlsRuntime.PrivateName,
+		WakeInfo:    power.info,
 		SessionsDir: sessionsDir,
 	})
 	if err != nil {

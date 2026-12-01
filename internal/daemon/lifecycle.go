@@ -30,6 +30,7 @@ import (
 	"github.com/shaul/mesh/internal/terminfo"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/updategate"
+	"github.com/shaul/mesh/internal/wake"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -51,6 +52,7 @@ type lifecycleConfig struct {
 	Connector           WorkerConnector
 	Host                storage.Host
 	PrivateName         func() string
+	WakeInfo            func() *wake.Grant
 	SessionsDir         string
 	Executable          string
 	Env                 []string
@@ -76,6 +78,7 @@ type lifecycle struct {
 	connector        WorkerConnector
 	host             storage.Host
 	privateName      func() string
+	wakeInfo         func() *wake.Grant
 	sessionsDir      string
 	executable       string
 	env              []string
@@ -230,6 +233,7 @@ func newLifecycle(cfg lifecycleConfig) (*lifecycle, error) {
 		connector:           cfg.Connector,
 		host:                cfg.Host,
 		privateName:         cfg.PrivateName,
+		wakeInfo:            cfg.WakeInfo,
 		sessionsDir:         cfg.SessionsDir,
 		executable:          cfg.Executable,
 		env:                 append([]string(nil), cfg.Env...),
@@ -663,8 +667,15 @@ func (l *lifecycle) hostInfo(request protocol.Control) (protocol.Control, error)
 	if err := validateRequestID(request); err != nil {
 		return protocol.Control{}, err
 	}
-	host := l.declaredHostInfo()
+	host := l.withWakeInfo(l.declaredHostInfo())
 	return protocol.Control{Type: protocol.TypeHostInfoResult, RequestID: request.RequestID, Host: &host}, nil
+}
+
+func (l *lifecycle) withWakeInfo(host protocol.HostInfo) protocol.HostInfo {
+	if l.wakeInfo != nil {
+		host.Wake = l.wakeInfo()
+	}
+	return host
 }
 
 func (l *lifecycle) declaredHostInfo() protocol.HostInfo {
@@ -701,13 +712,14 @@ func (l *lifecycle) renameHost(ctx context.Context, request protocol.Control) (p
 	rename := request.Rename
 	_, _, err := l.names.Rename(ctx, rename.TargetID, rename.MachineName, rename.ExpectedRevision)
 	// Recovery may finish a pending durable commit before rejecting this request.
-	host := l.declaredHostInfo()
+	declared := l.declaredHostInfo()
 	if l.nameChanged != nil {
-		l.nameChanged(host)
+		l.nameChanged(declared)
 	}
 	if err != nil {
 		return protocol.Control{}, fmt.Errorf("daemon: rename machine: %w", err)
 	}
+	host := l.withWakeInfo(declared)
 	return protocol.Control{
 		Type: protocol.TypeHostRenamed, RequestID: request.RequestID, Host: &host,
 		Message: "Name saved on this machine. Other devices see it when they reconnect. Unreachable devices may know another machine by this name.",

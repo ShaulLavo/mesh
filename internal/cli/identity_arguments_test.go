@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"slices"
 	"strings"
@@ -65,18 +66,46 @@ func TestCryptographicDeviceArguments(t *testing.T) {
 	for _, id := range argumentIdentities(t) {
 		t.Run(id, func(t *testing.T) { checkDeviceIdentityArguments(t, id) })
 	}
+	t.Run("generated", func(t *testing.T) {
+		t.Setenv("MESH_STATE_DIR", t.TempDir())
+		stdout, _, err := executeCommand(t, Dependencies{}, "device", "identity", "--json")
+		if err != nil {
+			t.Fatalf("device identity --json failed: %v", err)
+		}
+		var doc struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(stdout), &doc); err != nil || doc.ID == "" {
+			t.Fatalf("device identity output = %q, err=%v", stdout, err)
+		}
+		checkDeviceIdentityArguments(t, doc.ID)
+	})
 }
 
 func checkDeviceIdentityArguments(t *testing.T, id string) {
 	t.Helper()
 	t.Setenv("MESH_STATE_DIR", t.TempDir())
-	for _, args := range [][]string{{"device", "approve", id, "--allow-root"}, {"device", "revoke", id}} {
-		if _, _, err := executeCommand(t, Dependencies{}, args...); err != nil {
+	for _, tc := range []struct {
+		args       []string
+		wantPrefix string
+		approved   bool
+	}{
+		{args: []string{"device", "approve", id, "--allow-root"}, wantPrefix: "approve SHA256:", approved: true},
+		{args: []string{"device", "revoke", id}, wantPrefix: "revoke SHA256:", approved: false},
+	} {
+		stdout, _, err := executeCommand(t, Dependencies{}, tc.args...)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if identity.GrantedIdentity(os.Getenv("MESH_STATE_DIR"), id) != (args[1] == "approve") {
+		if !strings.HasPrefix(stdout, tc.wantPrefix) {
+			t.Fatalf("%v stdout = %q, want prefix %q", tc.args, stdout, tc.wantPrefix)
+		}
+		if identity.GrantedIdentity(os.Getenv("MESH_STATE_DIR"), id) != tc.approved {
 			t.Fatal("grant did not retain the exact device identity")
 		}
+	}
+	if _, _, err := executeCommand(t, Dependencies{}, "device", "revoke", id, "--typo"); err == nil || !strings.Contains(err.Error(), "unknown flag: --typo") {
+		t.Fatalf("device revoke %s --typo error = %v, want unknown flag", id, err)
 	}
 }
 

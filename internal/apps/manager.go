@@ -3,13 +3,10 @@ package apps
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,6 +21,7 @@ import (
 	"github.com/shaul/mesh/internal/serve"
 	"github.com/shaul/mesh/internal/sockdiag"
 	"github.com/shaul/mesh/internal/storage"
+	"github.com/shaul/mesh/internal/transfer"
 	"github.com/shaul/mesh/internal/webauth"
 )
 
@@ -668,25 +666,12 @@ func (r *Runtime) handleUploadChunk(ctx context.Context, q Request) (Result, err
 	if st.Completed || row.AppLabel != "" {
 		return Result{}, errors.New("app: upload already completed")
 	}
-	if !st.MaxBytes.Allows(q.Offset, int64(len(q.Data))) {
-		return Result{}, ErrArchiveTooLarge
-	}
-	if q.Offset != st.Size {
-		return Result{}, fmt.Errorf("app: unexpected upload offset %d (want %d)", q.Offset, st.Size)
-	}
-	file, err := os.OpenFile(r.uploadPath(q.UploadID), os.O_WRONLY, 0o600)
+	policy := transfer.ChunkPolicy{MaxBytes: st.MaxBytes.Bytes(), AllowEmpty: true}
+	nextSize, err := transfer.StageFileChunk(r.uploadPath(q.UploadID), q.Offset, st.Size, q.Data, policy)
 	if err != nil {
-		return Result{}, fmt.Errorf("app: open upload file: %w", err)
+		return Result{}, mapAppChunkError(err, q.Offset, st.Size)
 	}
-	n, writeErr := file.WriteAt(q.Data, q.Offset)
-	closeErr := file.Close()
-	if writeErr != nil {
-		return Result{}, fmt.Errorf("app: write upload chunk: %w", writeErr)
-	}
-	if closeErr != nil {
-		return Result{}, fmt.Errorf("app: close upload file: %w", closeErr)
-	}
-	st.Size += int64(n)
+	st.Size = nextSize
 	row.StateJSON = encodeUploadState(st)
 	err = r.writeTx(ctx, "begin upload", func(tx *sql.Tx) error {
 		return storage.UpsertAppUploadTx(ctx, tx, row)
@@ -761,7 +746,7 @@ func (r *Runtime) createFromUploadLocked(
 		return Result{}, err
 	}
 	st := decodeUploadState(upload.StateJSON)
-	if err := verifyArchiveDigest(r.uploadPath(q.UploadID), q.Digest); err != nil {
+	if err := verifyArchiveDigest(ctx, r.uploadPath(q.UploadID), q.Digest); err != nil {
 		return Result{}, err
 	}
 	kind := normalizedKind(q.Kind)
@@ -979,7 +964,7 @@ func (r *Runtime) updateLocked(
 	seq uint64,
 	now time.Time,
 ) (Result, error) {
-	oldSnap, newKind, samePort, err := r.validateUpdateTarget(entry, q)
+	oldSnap, newKind, samePort, err := r.validateUpdateTarget(ctx, entry, q)
 	if err != nil {
 		return Result{}, err
 	}
@@ -1016,7 +1001,7 @@ func (r *Runtime) updateLocked(
 	return r.commitUpdatedAppLocked(ctx, entry, oldSnap, q, newKind, rev, newWS, upload, st, bodyDigest, recipeDigest, seq, now, running, samePort, releaseNewPort)
 }
 
-func (r *Runtime) validateUpdateTarget(entry *appEntry, q Request) (*appSnapshot, string, bool, error) {
+func (r *Runtime) validateUpdateTarget(ctx context.Context, entry *appEntry, q Request) (*appSnapshot, string, bool, error) {
 	oldSnap := entry.snapshot.Load()
 	if oldSnap == nil || oldSnap.record.Owner != r.ownerID || oldSnap.record.Status != statusActive {
 		return nil, "", false, errors.New("app: app is not active")
@@ -1024,7 +1009,7 @@ func (r *Runtime) validateUpdateTarget(entry *appEntry, q Request) (*appSnapshot
 	if q.ExpectedGeneration != 0 && oldSnap.record.Generation != q.ExpectedGeneration {
 		return nil, "", false, ErrRequestConflict
 	}
-	if err := verifyArchiveDigest(r.uploadPath(q.UploadID), q.Digest); err != nil {
+	if err := verifyArchiveDigest(ctx, r.uploadPath(q.UploadID), q.Digest); err != nil {
 		return nil, "", false, err
 	}
 	newKind := normalizedKind(q.Kind)
@@ -1827,7 +1812,7 @@ func (r *Runtime) stageAndSetupWithOutput(ctx context.Context, uploadID, label s
 		return nil, "", err
 	}
 	sw := &stagedWorkspace{held: held, path: held.path}
-	if err := unpack(r.uploadPath(uploadID), held.path, q.Digest, limit); err != nil {
+	if err := unpack(ctx, r.uploadPath(uploadID), held.path, q.Digest, limit); err != nil {
 		sw.cleanup()
 		return nil, "", fmt.Errorf("app: extract archive: %w", err)
 	}
@@ -1901,21 +1886,28 @@ func normalizedKind(kind string) string {
 	return kind
 }
 
-func verifyArchiveDigest(path, expected string) error {
-	f, err := os.Open(path) //nolint:gosec // upload archive path is minted from validated 43-char token under DataRoot
-	if err != nil {
-		return fmt.Errorf("app: open upload archive: %w", err)
+func mapAppChunkError(err error, offset, expected int64) error {
+	if errors.Is(err, transfer.ErrSizeLimit) || errors.Is(err, transfer.ErrOffsetOverflow) {
+		return ErrArchiveTooLarge
 	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return fmt.Errorf("app: hash upload archive: %w", err)
+	if errors.Is(err, transfer.ErrOffsetMismatch) {
+		return fmt.Errorf("app: unexpected upload offset %d (want %d)", offset, expected)
 	}
-	actual := hex.EncodeToString(h.Sum(nil))
-	if actual != expected {
+	if errors.Is(err, transfer.ErrChunkTooLarge) {
+		return errors.New("app: invalid upload chunk")
+	}
+	return fmt.Errorf("app: write upload chunk: %w", err)
+}
+
+func verifyArchiveDigest(ctx context.Context, path, expected string) error {
+	err := transfer.VerifyPathDigest(ctx, path, expected, 0)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, transfer.ErrDigestMismatch) || errors.Is(err, transfer.ErrInvalidDigest) {
 		return errors.New("app: upload digest mismatch")
 	}
-	return nil
+	return fmt.Errorf("app: verify upload archive: %w", err)
 }
 
 func requestBodyDigest(q Request) string {

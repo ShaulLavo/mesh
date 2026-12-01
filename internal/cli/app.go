@@ -383,45 +383,42 @@ func (a *application) appDownloadCommand(output *appOutput) *cobra.Command {
 	}}
 }
 func downloadApp(ctx context.Context, transport appTransport, id, dest string) error {
-	absolute, err := filepath.Abs(dest)
+	err := transfer.PublishNewFile(dest, ".mesh-app-download-*", func(tmp *os.File) error {
+		return downloadAppToFile(ctx, transport, id, tmp)
+	})
 	if err != nil {
-		return err
+		return fmt.Errorf("app %s download: %w", id, err)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(absolute), ".mesh-app-download-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name()) //nolint:errcheck // remove the unlinked transfer file
-	defer tmp.Close()           //nolint:errcheck // checked before publishing the file
+	return nil
+}
+
+func downloadAppToFile(ctx context.Context, transport appTransport, id string, tmp *os.File) error {
 	var limit appspkg.SizeLimit
-	_, err = transfer.Download(ctx, tmp, func(receiveCtx context.Context, offset int64) (transfer.Chunk, error) {
-		result, err := transport.request(receiveCtx, appspkg.Request{Action: "download", ID: id, Offset: offset})
-		if err != nil {
-			return transfer.Chunk{}, err
-		}
-		limit = result.MaxBytes
-		if !result.MaxBytes.Valid() || len(result.Data) > appspkg.ChunkSize || !result.MaxBytes.Allows(offset, int64(len(result.Data))) {
-			return transfer.Chunk{}, errors.New("download exceeds app archive limit")
-		}
-		if len(result.Data) == 0 && !result.Done {
-			return transfer.Chunk{}, errors.New("host returned a stalled app download")
-		}
-		return transfer.Chunk{Data: result.Data, Done: result.Done}, nil
+	_, err := transfer.Download(ctx, tmp, func(receiveCtx context.Context, offset int64) (transfer.Chunk, error) {
+		return fetchAppDownloadChunk(receiveCtx, transport, id, offset, &limit)
 	})
 	if err != nil {
 		return fmt.Errorf("app: download archive: %w", err)
 	}
-	if err = tmp.Sync(); err != nil {
-		return err
-	}
-	if err = checkDownloadedArchive(tmp, limit); err != nil {
+	if err := checkDownloadedArchive(tmp, limit); err != nil {
 		return fmt.Errorf("app %s download is not one intact archive, perhaps because its source changed during the transfer; run it again: %w", id, err)
 	}
-	if err = tmp.Close(); err != nil {
-		return err
+	return nil
+}
+
+func fetchAppDownloadChunk(ctx context.Context, transport appTransport, id string, offset int64, limit *appspkg.SizeLimit) (transfer.Chunk, error) {
+	result, err := transport.request(ctx, appspkg.Request{Action: "download", ID: id, Offset: offset})
+	if err != nil {
+		return transfer.Chunk{}, err
 	}
-	// Link publishes atomically and refuses to replace an existing destination.
-	return os.Link(tmp.Name(), absolute)
+	*limit = result.MaxBytes
+	if !result.MaxBytes.Valid() || len(result.Data) > appspkg.ChunkSize || !result.MaxBytes.Allows(offset, int64(len(result.Data))) {
+		return transfer.Chunk{}, errors.New("download exceeds app archive limit")
+	}
+	if len(result.Data) == 0 && !result.Done {
+		return transfer.Chunk{}, errors.New("host returned a stalled app download")
+	}
+	return transfer.Chunk{Data: result.Data, Done: result.Done}, nil
 }
 
 // checkDownloadedArchive reads the archive through gzip, whose checksum fails

@@ -14,6 +14,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/shaul/mesh/internal/transfer"
 )
 
 func excluded(name string) bool {
@@ -143,28 +145,20 @@ func Pack(ctx context.Context, dir string, w io.Writer, limit SizeLimit) (string
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func unpack(archive, dir, digest string, limit SizeLimit) error {
+func unpack(ctx context.Context, archive, dir, digest string, limit SizeLimit) error {
 	f, err := os.Open(archive) //nolint:gosec // Archive is the origin-owned upload path, never a visitor-supplied filename.
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if limit.Exceeded(info.Size()) {
-		return ErrArchiveTooLarge
-	}
-	h := sha256.New()
-	if _, err = io.Copy(h, limit.Reader(f)); err != nil {
-		return err
-	}
-	if hex.EncodeToString(h.Sum(nil)) != digest {
-		return errors.New("app: archive digest mismatch")
-	}
-	if _, err = f.Seek(0, io.SeekStart); err != nil {
-		return err
+	if err := transfer.VerifyFileDigest(ctx, f, digest, limit.Bytes()); err != nil {
+		if errors.Is(err, transfer.ErrSizeLimit) {
+			return ErrArchiveTooLarge
+		}
+		if errors.Is(err, transfer.ErrDigestMismatch) || errors.Is(err, transfer.ErrInvalidDigest) {
+			return errors.New("app: archive digest mismatch")
+		}
+		return fmt.Errorf("app: verify archive: %w", err)
 	}
 	gz, err := gzip.NewReader(f)
 	if err != nil {

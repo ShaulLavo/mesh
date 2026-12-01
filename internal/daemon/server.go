@@ -37,6 +37,7 @@ type clientServer struct {
 	context      controlHandler
 	files        controlHandler
 	fleetProfile controlHandler
+	dispatcher   *controlDispatcher
 }
 
 type controlHandler interface {
@@ -54,7 +55,18 @@ func newClientServer(lifecycle *lifecycle, workers WorkerConnector, services con
 		return nil, fmt.Errorf("daemon: nil service controller")
 	}
 	scopedServices, _ := services.(accessServices)
-	return &clientServer{access: &accessReader{lifecycle: lifecycle, services: scopedServices, slots: make(chan struct{}, 16)}, lifecycle: lifecycle, workers: workers, services: services}, nil
+	server := &clientServer{
+		access:    &accessReader{lifecycle: lifecycle, services: scopedServices, slots: make(chan struct{}, 16)},
+		lifecycle: lifecycle,
+		workers:   workers,
+		services:  services,
+	}
+	dispatcher, err := buildControlDispatcher(server)
+	if err != nil {
+		return nil, err
+	}
+	server.dispatcher = dispatcher
+	return server, nil
 }
 
 // Handle serves one client until it disconnects or ctx is cancelled. This is
@@ -73,141 +85,47 @@ func (s *clientServer) Handle(ctx context.Context, conn transport.Conn) (resultE
 	if _, ok := transport.Peer(ctx); !ok && ctx.Value(localClientKey{}) != true {
 		return access.ErrDenied
 	}
-	client := conn
-	relay := newClientRelay(client, s.workers, s.lifecycle.operationTimeout)
-	copySession := newCopyController()
-	stopCancellation := context.AfterFunc(ctx, func() { _ = client.Close() })
+	session := &clientSession{
+		client:    conn,
+		relay:     newClientRelay(conn, s.workers, s.lifecycle.operationTimeout),
+		lookahead: newFrameLookahead(conn),
+		copy:      newCopyController(),
+	}
+	stopCancellation := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer func() {
 		stopCancellation()
-		if closeErr := copySession.Close(); closeErr != nil {
-			resultErr = errors.Join(resultErr, fmt.Errorf("daemon: close copy transfer: %w", closeErr))
-		}
-		if closeErr := relay.Close(); closeErr != nil && !onlyNormalClientErrors(closeErr) {
-			resultErr = errors.Join(resultErr, fmt.Errorf("daemon: close client relay: %w", closeErr))
-		}
+		resultErr = errors.Join(resultErr, session.close())
 	}()
 
-	terminalUsed := false
-	lookahead := newFrameLookahead(client)
+	return s.serveSession(ctx, session)
+}
+
+func (session *clientSession) close() error {
+	var err error
+	if closeErr := session.copy.Close(); closeErr != nil {
+		err = errors.Join(err, fmt.Errorf("daemon: close copy transfer: %w", closeErr))
+	}
+	if closeErr := session.relay.Close(); closeErr != nil && !onlyNormalClientErrors(closeErr) {
+		err = errors.Join(err, fmt.Errorf("daemon: close client relay: %w", closeErr))
+	}
+	return err
+}
+
+func (s *clientServer) serveSession(ctx context.Context, session *clientSession) error {
 	for {
-		frame, err := lookahead.read()
+		frame, err := session.lookahead.read()
 		if err != nil {
-			logClientStreamClose(ctx, terminalUsed, err)
+			logClientStreamClose(ctx, session.terminalUsed, err)
 			return clientOperationError(ctx, "read client frame", err)
 		}
-		if ctx.Err() != nil {
+		select {
+		case <-ctx.Done():
 			return nil
+		default:
 		}
-
-		handled, requestErr := relay.HandleFrame(ctx, frame)
-		if handled {
-			if requestErr == nil {
-				terminalUsed = true
-				continue
-			}
-			if err := writeClientRequestError(relay, requestMetadata(frame), requestErr); err != nil {
-				return clientOperationError(ctx, fmt.Sprintf("report client request error %v", requestErr), err)
-			}
-			continue
-		}
-
-		request, err := protocol.DecodeControl(frame.Payload)
-		if err != nil {
-			if err := writeClientRequestError(relay, request, fmt.Errorf("daemon: decode lifecycle control: %w", err)); err != nil {
-				return clientOperationError(ctx, "report lifecycle decode error", err)
-			}
-			continue
-		}
-
-		if err := rejectStrayCaller(request); err != nil {
-			if err := writeClientRequestError(relay, request, err); err != nil {
-				return clientOperationError(ctx, "report stray application caller", err)
-			}
-			continue
-		}
-		if request.Type == protocol.TypeUpdateCheck {
-			if err := serveUpdateCheck(ctx, relay, s.localUpdates, request); err != nil {
-				return clientOperationError(ctx, "reply to local update check", err)
-			}
-			continue
-		}
-		if protocol.IsExecutionControl(request.Type) || protocol.IsContextControl(request.Type) {
-			if err := s.replyExecution(ctx, relay, lookahead, request); err != nil {
-				return clientOperationError(ctx, "reply to execution request", err)
-			}
-			continue
-		}
-
-		if protocol.IsFileControl(request.Type) && s.files != nil {
-			if err := s.replyFiles(ctx, relay, lookahead, request); err != nil {
-				return clientOperationError(ctx, "reply to file request", err)
-			}
-			continue
-		}
-
-		if request.Type == protocol.TypeStateWatch && s.state != nil {
-			if terminalUsed {
-				if err := writeClientRequestError(relay, request, errWatchMode); err != nil {
-					return err
-				}
-				continue
-			}
-			return s.transitionState(ctx, client, request, relay)
-		}
-		if request.Type == protocol.TypeHostMetrics && s.metrics != nil {
-			if err := s.replyMetrics(ctx, relay, request); err != nil {
-				return err
-			}
-			continue
-		}
-		response, lifecycleHandled, requestErr := copySession.HandleControl(ctx, request)
-		if !lifecycleHandled {
-			response, lifecycleHandled, requestErr = s.lifecycle.HandleControl(ctx, request)
-		}
-		if !lifecycleHandled && s.apps != nil {
-			response, lifecycleHandled, requestErr = s.apps.HandleControl(ctx, request)
-		}
-		if !lifecycleHandled && s.fleet != nil {
-			response, lifecycleHandled, requestErr = s.fleet.HandleControl(ctx, request)
-		}
-		if !lifecycleHandled && s.fleetProfile != nil {
-			response, lifecycleHandled, requestErr = s.fleetProfile.HandleControl(ctx, request)
-		}
-		if !lifecycleHandled && s.context != nil {
-			response, lifecycleHandled, requestErr = s.context.HandleControl(ctx, request)
-		}
-		if !lifecycleHandled {
-			response, lifecycleHandled, requestErr = s.services.HandleControl(ctx, request)
-		}
-		if !lifecycleHandled && s.wake != nil {
-			response, lifecycleHandled, requestErr = s.wake.HandleControl(ctx, request)
-		}
-		if response.Host != nil && s.wake != nil {
-			response.Host.Wake = s.wake.info()
-		}
-		if requestErr != nil {
-			if err := writeClientRequestError(relay, request, requestErr); err != nil {
-				return clientOperationError(ctx, fmt.Sprintf("report %s error %v", request.Type, requestErr), err)
-			}
-			continue
-		}
-		if !lifecycleHandled {
-			requestErr = fmt.Errorf("%w %q", errUnknownControl, request.Type)
-			if err := writeClientRequestError(relay, request, requestErr); err != nil {
-				return clientOperationError(ctx, fmt.Sprintf("report unknown control %q", request.Type), err)
-			}
-			continue
-		}
-
-		responseFrames, err := protocol.ControlFrames(response)
-		if err != nil {
-			if err := writeClientRequestError(relay, request, err); err != nil {
-				return clientOperationError(ctx, fmt.Sprintf("report %s encoding error", request.Type), err)
-			}
-			continue
-		}
-		if err := writeClientResponse(ctx, client, relay, responseFrames, response, replyAdmission(ctx, request.Type)); err != nil {
-			return clientOperationError(ctx, fmt.Sprintf("write %s response", request.Type), err)
+		terminate, err := s.handleFrame(ctx, session, frame)
+		if err != nil || terminate {
+			return err
 		}
 	}
 }
@@ -363,24 +281,17 @@ func onlyNormalClientErrors(err error) bool {
 	return status == websocket.StatusNormalClosure || status == websocket.StatusGoingAway
 }
 
-func (s *clientServer) replyMetrics(ctx context.Context, relay *clientRelay, request protocol.Control) error {
-	response, err := s.readMetrics(ctx, request)
-	if err != nil {
-		return writeClientRequestError(relay, request, err)
-	}
-	return relay.enqueueResponse(response)
-}
-func (s *clientServer) readMetrics(ctx context.Context, request protocol.Control) (protocol.Frame, error) {
+func (s *clientServer) readMetricsControl(ctx context.Context, request protocol.Control) (protocol.Control, error) {
 	if err := validateRequestID(request); err != nil {
-		return protocol.Frame{}, err
+		return protocol.Control{}, err
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
 	metrics, err := s.metrics.Read(readCtx)
 	if err != nil {
-		return protocol.Frame{}, fmt.Errorf("daemon: host metrics: %w", err)
+		return protocol.Control{}, fmt.Errorf("daemon: host metrics: %w", err)
 	}
-	return encodeClientControl(protocol.Control{Type: protocol.TypeHostMetricsResult, RequestID: request.RequestID, Metrics: &metrics})
+	return protocol.Control{Type: protocol.TypeHostMetricsResult, RequestID: request.RequestID, Metrics: &metrics}, nil
 }
 
 func (s *clientServer) transitionState(ctx context.Context, client transport.Conn, request protocol.Control, relay *clientRelay) error {

@@ -274,20 +274,16 @@ func (m *Manager) certReadyForTarget(target string, now time.Time) bool {
 }
 
 func certHasExactName(cert certmagic.Certificate, target string) bool {
-	if len(cert.Names) > 0 {
-		for _, name := range cert.Names {
-			if canonicalSNI(name) == target {
-				return true
-			}
+	names := cert.Names
+	if len(names) == 0 {
+		leaf := leafCertificate(cert.Certificate)
+		if leaf == nil {
+			return false
 		}
-		return false
+		names = leaf.DNSNames
 	}
-	leaf := leafCertificate(cert.Certificate)
-	if leaf == nil {
-		return false
-	}
-	for _, dnsName := range leaf.DNSNames {
-		if canonicalSNI(dnsName) == target {
+	for _, name := range names {
+		if canonicalSNI(name) == target {
 			return true
 		}
 	}

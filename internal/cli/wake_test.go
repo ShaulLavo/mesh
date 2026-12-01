@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	meshdaemon "github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/protocol"
@@ -286,5 +288,77 @@ func TestRetainedBareNameCannotWakeUnavailableDestination(t *testing.T) {
 	}, "wake", host.host.MachineName)
 	if err == nil || wakes != 0 {
 		t.Fatalf("unverified bare-name wake: %v, effects=%d", err, wakes)
+	}
+}
+
+func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
+	stateDir := compactSocketTempDir(t)
+	configDir := t.TempDir()
+	t.Setenv("MESH_STATE_DIR", stateDir)
+	t.Setenv("MESH_CONFIG_DIR", configDir)
+
+	daemonCtx, cancelDaemon := context.WithCancel(t.Context())
+	daemonExited := make(chan struct{})
+	var daemonErr error
+	go func() {
+		defer close(daemonExited)
+		daemonErr = meshdaemon.Run(daemonCtx, meshdaemon.Config{
+			StateDir:    stateDir,
+			ConfigDir:   configDir,
+			TailnetPort: 0,
+			SSHPort:     0,
+		})
+	}()
+	t.Cleanup(func() {
+		cancelDaemon()
+		select {
+		case <-daemonExited:
+		case <-time.After(5 * time.Second):
+		}
+	})
+
+	sockPath := meshdaemon.SocketPath(stateDir)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if info, err := os.Stat(sockPath); err == nil && info.Mode()&os.ModeSocket != 0 {
+			break
+		}
+		select {
+		case <-daemonExited:
+			t.Fatalf("local daemon exited early: %v", daemonErr)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("local daemon did not create %s", sockPath)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	stdout, _, err := executeCommand(t, Dependencies{
+		ArmWake: func(context.Context, io.Writer, bool) (wake.ArmState, bool, error) {
+			return wake.ArmState{}, false, nil
+		},
+	}, "wake", "deny")
+	if err != nil {
+		t.Fatalf("wake deny failed: %v", err)
+	}
+	if !strings.Contains(stdout, "Wake permission disabled") {
+		t.Fatalf("wake deny stdout = %q, want 'Wake permission disabled'", stdout)
+	}
+	if _, _, err := executeCommand(t, Dependencies{}, "ls"); err != nil {
+		t.Fatalf("ls against local daemon failed: %v", err)
+	}
+	if _, _, err := executeCommand(t, Dependencies{}, "ls", "--daemon"); err != nil {
+		t.Fatalf("ls --daemon against local daemon failed: %v", err)
+	}
+
+	cancelDaemon()
+	select {
+	case <-daemonExited:
+		if daemonErr != nil {
+			t.Fatalf("local daemon shutdown failed: %v", daemonErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("local daemon did not shut down within 5s")
 	}
 }

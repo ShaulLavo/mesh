@@ -164,6 +164,8 @@ func TestCancelDuringTheDrainHangsUpTheGroup(t *testing.T) {
 // silence window still has stdout when it writes, because during the
 // grace the cleanup loop, not the silence timer, decides when pipes close.
 func TestSilentMemberKeepsStdoutThroughItsHangUp(t *testing.T) {
+	grace = 2 * time.Second
+	t.Cleanup(func() { grace = Grace })
 	dir := t.TempDir()
 	trapped, wrote := filepath.Join(dir, "trapped"), filepath.Join(dir, "wrote")
 	member := `(trap 'sleep 0.35; echo late; touch ` + wrote + `; exit' HUP; touch ` + trapped + `; while :; do sleep 0.05; done) &`
