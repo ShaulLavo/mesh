@@ -548,6 +548,9 @@ func assertMalformedFrameWithBackpressuredStdoutExits(t *testing.T, meshBin stri
 		{name: "invalid_json", frame: "{not-valid-json\n", closeStdin: true},
 		{name: "trailing_space_separator", frame: `{"jsonrpc":"2.0","id":3,"method":"ping"} ` + "\n", closeStdin: true},
 		{name: "invalid_jsonrpc_stdin_open", frame: `{"jsonrpc":"1.0","id":3,"method":"ping"}` + "\n", closeStdin: false},
+		{name: "leading_nbsp_stdin_open", frame: "\u00a0" + `{"jsonrpc":"2.0","id":3,"method":"ping"}` + "\n", closeStdin: false},
+		{name: "malformed_prefix_no_newline_stdin_open", frame: "{not-json", closeStdin: false},
+		{name: "coalesced_bad_with_trailing_bytes", frame: "{bad\n" + strings.Repeat("x", 8192), closeStdin: true},
 	} {
 		cmd, stdin, stdout, stderr := startRawMCPChild(t, meshBin, env, "--identity", "alice")
 		scanner := bufio.NewScanner(stdout)

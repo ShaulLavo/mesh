@@ -1,9 +1,7 @@
 package mcp
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -19,12 +17,15 @@ import (
 
 const batchDisallowedVersion = "2025-06-18"
 
-var activeShutdownGates sync.Map // map[*sdkmcp.Server]*shutdownGate
+var (
+	activeShutdownGates sync.Map // map[*sdkmcp.Server]*shutdownGate
+	errBatchDisallowed  = errors.New("JSON-RPC batching is not supported in 2025-06-18 and later")
+)
 
-// ServeStdio runs server over stdio using the pinned SDK's IOTransport directly
-// (preserving the concrete SDK connection and negotiated protocol version rules),
-// while canceling in-flight handler contexts and unblocking backpressured stdout
-// writes on context cancellation (SIGINT/SIGTERM), stdin EOF, or fatal framing errors.
+// ServeStdio runs server over stdio using the pinned SDK's IOTransport, canceling
+// in-flight handler contexts on context cancellation (SIGINT/SIGTERM) or stdin EOF,
+// and unblocking backpressured stdout writes whenever the SDK reader reports any
+// fatal read/framing error.
 func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser, stdout io.Writer) error {
 	shutdownCtx, cancelShutdown := context.WithCancel(ctx)
 	writerCtx, cancelWriter := context.WithCancel(shutdownCtx)
@@ -40,12 +41,19 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	defer activeShutdownGates.Delete(server)
 
 	var eofSeen atomic.Bool
-	var fatalFrameSeen atomic.Bool
-	pipeR, stopPump := startStdinPump(stdin, &eofSeen, &fatalFrameSeen, &gate.batchDisallowed, triggerShutdown, cancelWriter, sdkmcp.DefaultMaxLineLength)
-	defer stopPump()
-
+	reader := &batchGuardReader{
+		inner:           stdin,
+		batchDisallowed: &gate.batchDisallowed,
+		atFrameStart:    true,
+	}
 	writer := newCancelableWriter(writerCtx, stdout, triggerShutdown)
-	transport := &sdkmcp.IOTransport{Reader: pipeR, Writer: writer}
+	transport := &stdioShutdownTransport{
+		inner:        &sdkmcp.IOTransport{Reader: reader, Writer: writer},
+		eofSeen:      &eofSeen,
+		onEOF:        triggerShutdown,
+		onFatalRead:  cancelWriter,
+		onConnClosed: triggerShutdown,
+	}
 
 	session, err := server.Connect(shutdownCtx, transport, nil)
 	if err != nil {
@@ -71,13 +79,10 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 			return fmt.Errorf("mcp: serve stdio: %w", writeErr)
 		}
 		if waitErr != nil {
-			if eofSeen.Load() && !fatalFrameSeen.Load() && errors.Is(waitErr, context.Canceled) {
+			if eofSeen.Load() && errors.Is(waitErr, context.Canceled) {
 				return nil
 			}
 			return fmt.Errorf("mcp: serve stdio: %w", waitErr)
-		}
-		if fatalFrameSeen.Load() {
-			return errors.New("mcp: serve stdio: malformed inbound frame")
 		}
 		return nil
 	}
@@ -189,138 +194,103 @@ func toolOperationName(tool string) string {
 	}
 }
 
-// startStdinPump forwards stdin into an io.Pipe for sdkmcp.IOTransport so stdin
-// EOF is always observed even if the SDK decoder already exited on a framing
-// error while stdout is backpressured.
-func startStdinPump(
-	stdin io.ReadCloser,
-	eofSeen *atomic.Bool,
-	fatalFrameSeen *atomic.Bool,
-	batchDisallowed *atomic.Bool,
-	onCancel func(),
-	onFatalFrame func(),
-	maxLineLength int,
-) (io.ReadCloser, func()) {
-	pipeR, pipeW := io.Pipe()
-	go pumpStdinLoop(stdin, pipeW, eofSeen, fatalFrameSeen, batchDisallowed, onCancel, onFatalFrame, maxLineLength)
-	stop := func() {
-		_ = pipeR.Close()
-		_ = pipeW.Close()
-		if file, ok := stdin.(*os.File); ok {
-			_ = file.SetReadDeadline(time.Now())
-		}
-	}
-	return pipeR, stop
+// batchGuardReader enforces MCP's post-2025-06-18 ban on JSON-RPC array batches
+// at the byte stream boundary so stdioShutdownConn can observe every SDK read
+// error directly without duplicating the SDK's JSON-RPC parser.
+type batchGuardReader struct {
+	inner           io.ReadCloser
+	batchDisallowed *atomic.Bool
+	atFrameStart    bool
 }
 
-func pumpStdinLoop(
-	stdin io.Reader,
-	pipeW *io.PipeWriter,
-	eofSeen *atomic.Bool,
-	fatalFrameSeen *atomic.Bool,
-	batchDisallowed *atomic.Bool,
-	onCancel func(),
-	onFatalFrame func(),
-	maxLineLength int,
-) {
-	var lineBuf []byte
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := stdin.Read(buf)
-		if n > 0 {
-			var fatalFrame bool
-			lineBuf, fatalFrame = inspectInboundChunk(lineBuf, buf[:n], maxLineLength, batchDisallowed)
-			if _, wErr := pipeW.Write(buf[:n]); wErr != nil {
-				return
-			}
-			if fatalFrame {
-				fatalFrameSeen.Store(true)
-				onFatalFrame()
-			}
-		}
-		if err != nil {
-			finishStdinPump(pipeW, eofSeen, onCancel, err)
-			return
-		}
+func (r *batchGuardReader) Read(p []byte) (int, error) {
+	n, err := r.inner.Read(p)
+	if n > 0 && r.hasDisallowedBatch(p[:n]) {
+		return 0, errBatchDisallowed
 	}
-}
-
-func finishStdinPump(pipeW *io.PipeWriter, eofSeen *atomic.Bool, onCancel func(), err error) {
+	if err == nil {
+		return n, nil
+	}
 	if errors.Is(err, io.EOF) {
-		eofSeen.Store(true)
-		_ = pipeW.Close()
-	} else {
-		_ = pipeW.CloseWithError(err)
+		return n, io.EOF
 	}
-	onCancel()
+	return n, fmt.Errorf("read stdio: %w", err)
 }
 
-func inspectInboundChunk(lineBuf, chunk []byte, maxLineLength int, batchDisallowed *atomic.Bool) ([]byte, bool) {
-	fatal := false
-	for len(chunk) > 0 {
-		idx := bytes.IndexByte(chunk, '\n')
-		if idx < 0 {
-			if maxLineLength > 0 && len(lineBuf)+len(chunk) > maxLineLength {
-				return lineBuf[:0], true
-			}
-			return append(lineBuf, chunk...), fatal
+func (r *batchGuardReader) hasDisallowedBatch(chunk []byte) bool {
+	for _, b := range chunk {
+		if b == '\n' || b == '\r' {
+			r.atFrameStart = true
+			continue
 		}
-		line := chunk[:idx]
-		if len(lineBuf) > 0 {
-			if maxLineLength > 0 && len(lineBuf)+len(line) > maxLineLength {
-				return lineBuf[:0], true
-			}
-			lineBuf = append(lineBuf, line...)
-			line = lineBuf
+		if !r.atFrameStart || b == ' ' || b == '\t' {
+			continue
 		}
-		if isFatalSDKFrame(line, maxLineLength, batchDisallowed) {
-			fatal = true
-		}
-		lineBuf = lineBuf[:0]
-		chunk = chunk[idx+1:]
-	}
-	return lineBuf, fatal
-}
-
-func isFatalSDKFrame(line []byte, maxLineLength int, batchDisallowed *atomic.Bool) bool {
-	if maxLineLength > 0 && len(line) > maxLineLength {
-		return true
-	}
-	noCR := bytes.TrimSuffix(line, []byte{'\r'})
-	trimmed := bytes.TrimSpace(noCR)
-	if len(trimmed) == 0 {
-		return false
-	}
-	// Match go-sdk's ioConn framing and JSON-RPC decode checks: any trailing
-	// separator other than \r/\n, invalid JSON, disallowed batch, or invalid
-	// JSON-RPC message causes the SDK reader to exit fatally.
-	if len(noCR) > 0 && noCR[len(noCR)-1] != trimmed[len(trimmed)-1] {
-		return true
-	}
-	if !jsontext.Value(trimmed).IsValid(jsontext.AllowDuplicateNames(true)) {
-		return true
-	}
-	if trimmed[0] == '[' {
-		return isFatalBatchFrame(trimmed, batchDisallowed)
-	}
-	_, err := jsonrpc.DecodeMessage(trimmed)
-	return err != nil
-}
-
-func isFatalBatchFrame(trimmed []byte, batchDisallowed *atomic.Bool) bool {
-	if batchDisallowed != nil && batchDisallowed.Load() {
-		return true
-	}
-	var rawBatch []json.RawMessage
-	if err := json.Unmarshal(trimmed, &rawBatch); err != nil || len(rawBatch) == 0 {
-		return true
-	}
-	for _, raw := range rawBatch {
-		if _, err := jsonrpc.DecodeMessage(raw); err != nil {
+		if b == '[' && r.batchDisallowed.Load() {
 			return true
 		}
+		r.atFrameStart = false
 	}
 	return false
+}
+
+func (r *batchGuardReader) Close() error {
+	if err := r.inner.Close(); err != nil {
+		return fmt.Errorf("close stdio reader: %w", err)
+	}
+	return nil
+}
+
+type stdioShutdownTransport struct {
+	inner        sdkmcp.Transport
+	eofSeen      *atomic.Bool
+	onEOF        func()
+	onFatalRead  func()
+	onConnClosed func()
+}
+
+func (t *stdioShutdownTransport) Connect(ctx context.Context) (sdkmcp.Connection, error) {
+	conn, err := t.inner.Connect(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("connect stdio transport: %w", err)
+	}
+	return &stdioShutdownConn{
+		Connection:   conn,
+		eofSeen:      t.eofSeen,
+		onEOF:        t.onEOF,
+		onFatalRead:  t.onFatalRead,
+		onConnClosed: t.onConnClosed,
+	}, nil
+}
+
+type stdioShutdownConn struct {
+	sdkmcp.Connection
+	eofSeen      *atomic.Bool
+	onEOF        func()
+	onFatalRead  func()
+	onConnClosed func()
+}
+
+func (c *stdioShutdownConn) Read(ctx context.Context) (jsonrpc.Message, error) {
+	msg, err := c.Connection.Read(ctx)
+	if err == nil {
+		return msg, nil
+	}
+	if errors.Is(err, io.EOF) {
+		c.eofSeen.Store(true)
+		c.onEOF()
+		return nil, io.EOF
+	}
+	c.onFatalRead()
+	return nil, fmt.Errorf("read stdio message: %w", err)
+}
+
+func (c *stdioShutdownConn) Close() error {
+	c.onConnClosed()
+	if err := c.Connection.Close(); err != nil {
+		return fmt.Errorf("close stdio connection: %w", err)
+	}
+	return nil
 }
 
 type writeResult struct {
@@ -329,7 +299,7 @@ type writeResult struct {
 }
 
 // cancelableWriter runs stdout writes on one dedicated goroutine with explicit
-// owned copies so shutdown (stdin EOF, SIGTERM, or fatal framing errors) can
+// owned copies so shutdown (stdin EOF, SIGTERM, or fatal SDK read errors) can
 // immediately unblock a backpressured pipe without mutating borrowed slices.
 type cancelableWriter struct {
 	shutdown       context.Context
@@ -374,7 +344,8 @@ func (w *cancelableWriter) Write(p []byte) (int, error) {
 	if err := w.shutdown.Err(); err != nil {
 		return 0, fmt.Errorf("write stdio: %w", err)
 	}
-	buf := bytes.Clone(p)
+	buf := make([]byte, len(p))
+	copy(buf, p)
 	select {
 	case w.reqs <- buf:
 	case <-w.shutdown.Done():
