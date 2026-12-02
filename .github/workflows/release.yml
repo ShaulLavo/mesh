@@ -274,7 +274,8 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.prove-transition.outputs.manifest_artifact || '0' }}
-          path: dist
+          # Action paths resolve from the workspace, not the job's legacy working directory.
+          path: legacy/dist
       - name: Collect every native proof asset
         run: python3 scripts/collect-update-proofs.py "$RUNNER_TEMP/proof-shards" proofs "$RUNNER_TEMP/mesh-policy/selection.json" "$MESH_BRIDGE_SOURCE"
       - name: Restore same-run verified history bytes for the fresh retention check
