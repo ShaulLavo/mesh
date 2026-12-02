@@ -183,11 +183,14 @@ printf '{"version":"${version}","commit":"${source}","digest":"%s","modified":fa
   run("python3", ["-c", `
 import os
 import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 sys.path.insert(0, "scripts")
+from fixtures import installed_publication
 from fixtures.installed_publication import bridge_gates_clear
 from fixtures.release_tool import validate_source_run
-from fixtures.release_worker_completion import validate_bridge_settlement
-from pathlib import Path
+from fixtures.release_worker_completion import final_label, validate_bridge_settlement
 source, tool, root = os.environ["MESH_BRIDGE_SOURCE"], os.environ["MESH_LEGACY_TOOL_SHA"], Path(sys.argv[1])
 run = {"head_sha": source, "head_branch": "main", "event": "workflow_dispatch", "path": ".github/workflows/release.yml"}
 validate_source_run(run, tool, 42, 24)
@@ -206,13 +209,29 @@ for gate in (gates.parent / "activation.gate", gates / "activation-pending"):
     assert not bridge_gates_clear(root)
     gate.unlink()
 assert bridge_gates_clear(root)
-helper = {"sha256": "old", "pid": 100}
-build = {"digest": "bridge", "stateVersion": 17, "workerProtocol": 1}
-evidence = {"helper": helper, "build": build, "journal": {"verified": {"build": build}},
+helper = {"sha256": "old", "pid": 100, "device": 1, "inode": 2}
+restarted = helper | {"pid": 101}
+build = {"digest": "bridge", "stateVersion": 19, "workerProtocol": 1}
+evidence = {"helper": restarted, "build": build, "journal": {"verified": {"build": build}},
             "legacyBridge": {"activationGateCleared": True, "helperActivationCleared": True, "helperRetired": True}}
-validate_bridge_settlement(evidence, helper, {"digest": "old"})
+steps = Mock()
+steps.observe_workers.return_value = ["old"]
+case = SimpleNamespace(
+    state=root, releases=SimpleNamespace(verification={"version": "bridge", "source": source}),
+    mapped_helper=Mock(return_value=restarted), control=Mock(return_value={"host": {"build": build}}),
+    inspect_retained=Mock(), expected_workers=1, route_observer=SimpleNamespace(snapshot=Mock(return_value={})),
+    cohort=SimpleNamespace(verify=steps.observe_workers),
+)
+record = {"hops": [], "priorHelper": helper, "authenticatedTarget": {"version": "bridge", "binary": "bridge", "metadata": "pin"}}
+ledger = {"entries": [{"version": "bridge", "metadata": "pin", "workersPreserved": 1}]}
+with patch.multiple(installed_publication, verify_observed_route=Mock(), register_running_build=Mock(), retire_bridge_helper=steps.retire_helper):
+    installed_publication.validate_published_route(case, record, evidence["journal"], ledger, "bridge", None, False, set())
+assert [call[0] for call in steps.mock_calls] == ["retire_helper", "observe_workers"]
+steps.retire_helper.assert_called_once_with(case, restarted)
+steps.observe_workers.assert_called_once_with(final_label(record))
+validate_bridge_settlement(record["final"], helper, {"digest": "old"})
 try:
-    validate_bridge_settlement(evidence | {"helper": helper | {"pid": 101}}, helper, {"digest": "old"})
+    validate_bridge_settlement(evidence | {"helper": restarted | {"inode": 3}}, helper, {"digest": "old"})
 except ValueError:
     pass
 else:

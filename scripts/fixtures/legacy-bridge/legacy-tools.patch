@@ -165,7 +165,7 @@ index 925411b2..03b1ac89 100644
              actual = hashlib.file_digest(stream, "sha256").hexdigest()
          if preparation["sha256"].get(name) != actual:
 diff --git i/scripts/fixtures/installed_publication.py w/scripts/fixtures/installed_publication.py
-index 971d40a2..ea86f8b7 100644
+index 971d40a2..9ee65742 100644
 --- i/scripts/fixtures/installed_publication.py
 +++ w/scripts/fixtures/installed_publication.py
 @@ -237,8 +237,9 @@ def prove_platform(root, output, native, version, source, preparer, registry, pr
@@ -257,15 +257,17 @@ index 971d40a2..ea86f8b7 100644
 +        predecessor = record["hops"][-1]["helper"] if record["hops"] else record["priorHelper"]
 +        expected_helper = predecessor["sha256"]
      helper = case.mapped_helper(expected=expected_helper, deadline=deadline)
-+    if bridge and (helper != predecessor or not bridge_gates_clear(case.state)):
++    if bridge and (not release_worker_completion.same_helper_image(helper, predecessor) or not bridge_gates_clear(case.state)):
 +        raise RuntimeError("terminal legacy helper did not retain its old image and clear both activation gates")
      if helper["sha256"] != expected_helper:
          raise RuntimeError("final published helper differs from the authenticated expected release image")
      build = case.control("host.info")["host"]["build"]
-@@ -624,6 +679,17 @@ def validate_published_route(case, record, journal, ledger, target, fault, rollb
+@@ -623,7 +678,18 @@ def validate_published_route(case, record, journal, ledger, target, fault, rollb
+         if not committed:
              raise RuntimeError("real published updater lacks its exact pinned preserved-worker commit")
      record["final"] = {"build": build, "ledger": ledger, "journal": journal, "route": case.route_observer.snapshot(),
-                        "workers": case.cohort.verify(release_worker_completion.final_label(record)), "helper": helper}
+-                       "workers": case.cohort.verify(release_worker_completion.final_label(record)), "helper": helper}
++                       "helper": helper}
 +    if bridge:
 +        verified = journal["verified"]["build"]
 +        if any(verified[key] != build[key] for key in ("digest", "stateVersion", "workerProtocol")):
@@ -273,10 +275,10 @@ index 971d40a2..ea86f8b7 100644
 +        retire_bridge_helper(case, helper)
 +        if case.control("host.info")["host"]["build"]["digest"] != build["digest"]:
 +            raise RuntimeError("retiring the legacy helper changed the daemon")
-+        case.cohort.verify(release_worker_completion.final_label(record))
 +        record["final"]["legacyBridge"] = {
 +            "activationGateCleared": True, "helperActivationCleared": True, "helperRetired": True,
 +        }
++    record["final"]["workers"] = case.cohort.verify(release_worker_completion.final_label(record))
 
 
  def register_running_build(case, record, build, rollback):
@@ -344,10 +346,10 @@ index 1761ba1e..49142a15 100644
 
  def current_artifact(assets, name, run):
 diff --git i/scripts/fixtures/release_worker_completion.py w/scripts/fixtures/release_worker_completion.py
-index 53b479e9..ac8adef6 100644
+index 53b479e9..aa4e26a2 100644
 --- i/scripts/fixtures/release_worker_completion.py
 +++ w/scripts/fixtures/release_worker_completion.py
-@@ -544,11 +544,26 @@ def validate_route_update(update, version, rollback, previous, result, publicati
+@@ -544,11 +544,30 @@ def validate_route_update(update, version, rollback, previous, result, publicati
      if not rollback and version == result["realDraft"]:
          expected = publication["candidate"]
      validate_build(final["build"], expected)
@@ -363,9 +365,13 @@ index 53b479e9..ac8adef6 100644
      validate_route_outcome(update, worker_count)
 
 
++def same_helper_image(observed, predecessor):
++    return all(observed[key] == predecessor[key] for key in ("sha256", "device", "inode"))
++
++
 +def validate_bridge_settlement(final, predecessor, restored):
 +    gates = {"activationGateCleared": True, "helperActivationCleared": True, "helperRetired": True}
-+    if final.get("legacyBridge") != gates or final["helper"] != predecessor or predecessor["sha256"] != restored["digest"]:
++    if final.get("legacyBridge") != gates or not same_helper_image(final["helper"], predecessor) or predecessor["sha256"] != restored["digest"]:
 +        raise ValueError("terminal legacy outcome must keep the authenticated predecessor helper and clear both gates")
 +    verified = final["journal"]["verified"]["build"]
 +    if any(verified[key] != final["build"][key] for key in ("digest", "stateVersion", "workerProtocol")):
