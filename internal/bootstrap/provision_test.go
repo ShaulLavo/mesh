@@ -640,16 +640,13 @@ func TestApplyAPTInstallPlanSucceedsWithBoundedDownloads(t *testing.T) {
 		if index >= len(wantCommands) || command != wantCommands[index] {
 			t.Fatalf("command %d = %q, want %q", index, command, wantCommands[index])
 		}
+		if (index == 0 || index == 1) && !reflect.DeepEqual(limits, []remoteOutputLimits{{Stdout: maximumRepositoryAssetBytes + 1}}) {
+			t.Fatalf("output limits = %#v, want %d", limits, maximumRepositoryAssetBytes+1)
+		}
 		switch index {
 		case 0:
-			if want := []remoteOutputLimits{{Stdout: maximumRepositoryAssetBytes + 1}}; !reflect.DeepEqual(limits, want) {
-				t.Fatalf("output limits = %#v, want %#v", limits, want)
-			}
 			return key, nil, nil
 		case 1:
-			if want := []remoteOutputLimits{{Stdout: maximumRepositoryAssetBytes + 1}}; !reflect.DeepEqual(limits, want) {
-				t.Fatalf("output limits = %#v, want %#v", limits, want)
-			}
 			return list, nil, nil
 		case 3:
 			assertReaderContents(t, stdin, string(key))
@@ -679,13 +676,13 @@ func TestApplyPinnedInstallerSucceedsAfterChecksumWithBoundedDownload(t *testing
 	commands := 0
 	remote := &stubRemote{runWithLimits: func(command string, stdin io.Reader, limits []remoteOutputLimits) ([]byte, []byte, error) {
 		commands++
+		if commands == 1 && !reflect.DeepEqual(limits, []remoteOutputLimits{{Stdout: maximumInstallerBytes + 1}}) {
+			t.Fatalf("output limits = %#v, want %d", limits, maximumInstallerBytes+1)
+		}
 		switch commands {
 		case 1:
 			if command != "wget -q --tries=4 --waitretry=2 --timeout=30 -O- 'https://example.invalid/installer.sh'" || stdin != nil {
 				t.Fatalf("download command = %q, stdin = %v", command, stdin)
-			}
-			if want := []remoteOutputLimits{{Stdout: maximumInstallerBytes + 1}}; !reflect.DeepEqual(limits, want) {
-				t.Fatalf("output limits = %#v, want %#v", limits, want)
 			}
 			return installer, nil, nil
 		case 2:
