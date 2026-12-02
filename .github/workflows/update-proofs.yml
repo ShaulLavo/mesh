@@ -403,7 +403,11 @@ jobs:
           ref: ${{ inputs.source_sha }}
           path: bridge
           persist-credentials: false
-          sparse-checkout: scripts/fixtures/legacy-bridge
+          # The pinned boundary tool embeds only the legacy SQL; the proof
+          # migrates through the bridge's own files.
+          sparse-checkout: |
+            scripts/fixtures/legacy-bridge
+            db/migrations
       - name: Apply the reviewed terminal-hop adapters to pinned tools
         run: |
           test "$(git rev-parse HEAD)" = "$MESH_LEGACY_TOOL_SHA"
@@ -470,9 +474,12 @@ jobs:
           SHARDS: ${{ needs.policy.outputs.shards }}
           DRAFT: ${{ inputs.draft }}
           SOURCE: ${{ inputs.source_sha }}
+          MESH_BOUNDARY_MIGRATIONS: ${{ github.workspace }}/bridge/db/migrations
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git -C "$GITHUB_WORKSPACE/bridge" rev-parse HEAD)" = "$SOURCE"
+          test -d "$MESH_BOUNDARY_MIGRATIONS"
           scratch=$(mktemp -u /tmp/ms-XXXXXX).noindex && mkdir -m 700 "$scratch"
           trap 'rm -rf -- "$scratch"' EXIT
           export TMPDIR="$scratch" MESH_SHORT_TMP="$scratch" PYTHONDONTWRITEBYTECODE=1

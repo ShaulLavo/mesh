@@ -4,7 +4,9 @@ The bridge candidate is the tested main commit that runs `.github/workflows/rele
 The workflow checks out the legacy release tools at `e18ba83d8432fff9aa5355cccca7ae624bc441ab`.
 It compiles the old Go tools from that clean checkout and applies `legacy-tools.patch` to
 the disposable scripts. The candidate checkout stays clean. The legacy signer verifies the
-original release workflow identity on main.
+original release workflow identity on main. The pinned boundary tool embeds only the legacy
+Goose files, so the transition proofs pass it `-migrations` with the bridge checkout's
+`db/migrations`. Every boundary, fault and rollback then runs the SQL the bridge ships.
 
 The old graph requires an updater marker for every admitted destination. For this release the
 marker identifies the epoch that can install the bridge. Native probes bind the marker to
@@ -25,6 +27,12 @@ or first settle on a managed legacy release.
   attempt. Sign the exact `mesh-update-v2.json` bytes offline. Upload that manifest, its
   64-byte raw signature as `mesh-update-v2.sig`, and the three raw executables to the
   reserved draft. Approve the environment deployment only after the upload.
+- This bridge ships schema 19. Migration 18 refuses a database that still has hosted MCP
+  definitions or instances, and a daemon started with `--apps` imports legacy app state.
+  Before a host becomes eligible, export and remove its hosted MCP services, keep `--apps`
+  hosts manual until their hosting cutover, and take a verified private SQLite backup with
+  the executable and effective service definition. The old helper restores only the
+  executable, so recovery from a rolled-back hop restores all three together.
 - Finalization requires the owner approval record. It verifies the five assets downloaded
   by immutable ID against the captured, tested archives and verifies the exact combined
   inventory again before publishing. Retire the old helper on each host only after its own
