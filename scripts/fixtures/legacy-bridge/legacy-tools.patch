@@ -517,7 +517,7 @@ index 7006e83a..d215a681 100644
      if build.get("version") != version or build.get("digest") != digest or build.get("platform") != expected_platform or build.get("modified") is not False:
          raise ValueError("candidate reader capabilities differ from the executing release artifact")
 diff --git i/scripts/prove-release-transition.sh w/scripts/prove-release-transition.sh
-index 62dc68cc..85f96606 100755
+index 62dc68cc..2a5e0c26 100755
 --- i/scripts/prove-release-transition.sh
 +++ w/scripts/prove-release-transition.sh
 @@ -338,7 +338,7 @@ rollback_source() {
@@ -529,6 +529,36 @@ index 62dc68cc..85f96606 100755
    helper_pid=$!
    wait_for_helper_rollback "$label"
    old_daemon=$(cat "$test_root/managed-daemon.pid")
+@@ -393,9 +393,19 @@ wait_for_helper_rollback() {
+   fail "helper rollback did not finish at $label (phase $phase): $(cat "$test_root/helper-$label.log")"
+ }
+
++# The pinned tool embeds only the legacy SQL. A candidate that adds migrations
++# names its own checkout's files so every boundary runs the SQL it ships.
++candidate_migrations() {
++  if [[ -n ${MESH_BOUNDARY_MIGRATIONS:-} ]]; then
++    "$boundary_tool" -migrations "$MESH_BOUNDARY_MIGRATIONS" "$@"
++  else
++    "$boundary_tool" "$@"
++  fi
++}
++
+ apply_boundary() {
+   local target=$1 fault=$2 expected=$3 status=0
+-  "$boundary_tool" -database "$state/mesh.db" -version "$target" -fault "$fault" >"$test_root/boundary.log" 2>&1 || status=$?
++  candidate_migrations -database "$state/mesh.db" -version "$target" -fault "$fault" >"$test_root/boundary.log" 2>&1 || status=$?
+   [[ $status == "$expected" ]] || fail "boundary driver $target/$fault exited $status, expected $expected: $(cat "$test_root/boundary.log")"
+ }
+
+@@ -600,7 +610,7 @@ if [[ $proof_mode == full ]]; then
+   cmp -s "$test_root/boundary-final-schema.json" "$test_root/candidate-final-schema.json" || fail 'boundary driver schema/history differs from actual candidate startup'
+ fi
+ fixture candidate-writes "$state" || fail 'candidate representative writes failed'
+-"$boundary_tool" -database "$state/mesh.db" -version "$candidate_state_version" -write-cache || fail 'candidate cache writes failed'
++candidate_migrations -database "$state/mesh.db" -version "$candidate_state_version" -write-cache || fail 'candidate cache writes failed'
+ fixture verify-cache "$state/mesh.db"
+ candidate_written_state=$(read_state_version)
+ [[ $candidate_written_state == "$candidate_state_version" ]] || fail 'candidate database schema differs from its reported state version'
 diff --git i/scripts/record-update-preparation.py w/scripts/record-update-preparation.py
 index b37a63ed..9524cf9a 100644
 --- i/scripts/record-update-preparation.py
@@ -569,14 +599,15 @@ index b37a63ed..9524cf9a 100644
      return value
 
 diff --git i/scripts/run-update-proofs.py w/scripts/run-update-proofs.py
-index 7f70c7eb..45570a22 100644
+index 7f70c7eb..7e069385 100644
 --- i/scripts/run-update-proofs.py
 +++ w/scripts/run-update-proofs.py
-@@ -86,6 +86,7 @@ def main():
+@@ -86,6 +86,8 @@ def main():
      environment = dict(os.environ, MESH_BOUNDARY_TOOL=str(args.tools / "boundary"),
                         MESH_STARTUP_FAULT_BINARY=str(args.tools / "startup-fault-candidate"),
                         MESH_WORKER_PROBE=str(args.tools / "worker-probe"),
 +                       MESH_LEGACY_HELPER=str(args.tools / "legacy-helper"),
++                       MESH_BOUNDARY_MIGRATIONS=str(Path(os.environ["MESH_BOUNDARY_MIGRATIONS"]).resolve(strict=True)),
                         MESH_ROLLBACK_MANIFEST=str(args.manifest.resolve()),
                         MESH_WORKER_REGISTRY=str(args.baselines.parent / "retained" / "workers.json"))
      if not Path(environment["MESH_WORKER_REGISTRY"]).is_file():

@@ -4,7 +4,9 @@ The bridge candidate is the tested main commit that runs `.github/workflows/rele
 The workflow checks out the legacy release tools at `e18ba83d8432fff9aa5355cccca7ae624bc441ab`.
 It compiles the old Go tools from that clean checkout and applies `legacy-tools.patch` to
 the disposable scripts. The candidate checkout stays clean. The legacy signer verifies the
-original release workflow identity on main.
+original release workflow identity on main. The pinned boundary tool embeds only the legacy
+Goose files, so the transition proofs pass it `-migrations` with the bridge checkout's
+`db/migrations`. Every boundary, fault and rollback then runs the SQL the bridge ships.
 
 The old graph requires an updater marker for every admitted destination. For this release the
 marker identifies the epoch that can install the bridge. Native probes bind the marker to
