@@ -57,10 +57,9 @@ Growth of an already-baselined complexity score is not ratcheted; new findings a
 per-key finding-count growth still fail. Goconst uses only the literal within its file,
 so a representative occurrence or reported count can change without churning the key.
 ShellCheck and Ruff retain source-statement keys, preventing a fixed exception from
-covering an unrelated replacement warning. Goconst, gocognit, and dupl exclude
-`_test.go`; all security linters still check tests. Dupl's exclusion filters report
-location, not analyzer input, so a production-side report of a test/production clone
-still fails unless baselined.
+covering an unrelated replacement warning. Goconst and gocognit exclude `_test.go`;
+dupl and all security linters still check tests, so repeated test setup belongs in a
+shared helper or table case.
 New findings fail. Fixed findings also fail until you run
 `./scripts/gates.sh --update-baseline`. That command removes entries or reduces
 counts, but refuses all additions without changing the baseline. Any new exception

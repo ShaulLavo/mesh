@@ -1,37 +1,17 @@
 package tui
 
-import (
-	"fmt"
-	"strings"
-	"testing"
-
-	"github.com/charmbracelet/x/exp/golden"
-)
+import "testing"
 
 func TestServedWebsiteDesignSpace(t *testing.T) {
-	designs := []struct {
-		name  string
-		lines []string
-	}{
+	requireDesignComparison(t, "Served-website picker comparison", []string{
+		"A keeps full URLs in the host view and takes rows from the screen preview. CHOSEN.",
+		"B preserves preview height, but makes both session labels and URLs too narrow.",
+		"C fits every field, but hides websites behind another mode.",
+	}, [3]designSketch{
 		{name: "A: inline section", lines: inlineServicesSketch()},
 		{name: "B: split row", lines: splitServicesSketch()},
 		{name: "C: separate tab", lines: tabbedServicesSketch()},
-	}
-
-	frames := make([][]string, len(designs))
-	for index, design := range designs {
-		frames[index] = exactFrame(t, design.name, design.lines)
-	}
-
-	var output strings.Builder
-	output.WriteString("Served-website picker comparison, each frame is exactly 80x24\n\n")
-	output.WriteString("A keeps full URLs in the host view and takes rows from the screen preview. CHOSEN.\n")
-	output.WriteString("B preserves preview height, but makes both session labels and URLs too narrow.\n")
-	output.WriteString("C fits every field, but hides websites behind another mode.\n\n")
-	for row := range designHeight {
-		fmt.Fprintf(&output, "%s │ %s │ %s │\n", frames[0][row], frames[1][row], frames[2][row])
-	}
-	golden.RequireEqual(t, output.String())
+	})
 }
 
 func inlineServicesSketch() []string {

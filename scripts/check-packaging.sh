@@ -121,11 +121,10 @@ check_source_contract() {
       - path: _test\.go$
         linters:
           - goconst
-          - gocognit
-          - dupl'
+          - gocognit'
   local actual_exclusions
   actual_exclusions=$(sed -n '/^  exclusions:/,/^  settings:/{ /^  settings:/d; p; }' .golangci.yml)
-  [[ $actual_exclusions == "$expected_exclusions" ]] || fail 'only the three approved test-only lint exclusions are allowed'
+  [[ $actual_exclusions == "$expected_exclusions" ]] || fail 'only the two approved test-only lint exclusions are allowed'
   [[ $(grep -c 'exclusions:' .golangci.yml) == 1 ]] || fail 'additional lint exclusions are forbidden'
   does_not_contain .golangci.yml 'exclude-rules:'
   does_not_contain .golangci.yml 'exclude-dirs:'

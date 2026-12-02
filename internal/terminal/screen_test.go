@@ -490,14 +490,7 @@ func TestSnapshotRecreatesScreen(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			capture := original.Snapshot()
-			if !capture.Restorable {
-				t.Fatal("ordinary screen was not restorable")
-			}
-			restored := NewScreen(20, 6)
-			if _, err := restored.Write(capture.Bytes); err != nil {
-				t.Fatal(err)
-			}
+			restored := restoreSnapshot(t, original, "ordinary screen")
 
 			got, want := restored.Snapshot(), original.Snapshot()
 			if got.Restorable != want.Restorable || !bytes.Equal(got.Bytes, want.Bytes) {
@@ -584,14 +577,7 @@ func TestSnapshotPreservesIncompleteParserSequence(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			capture := original.Snapshot()
-			if !capture.Restorable {
-				t.Fatal("incomplete parser sequence was not restorable")
-			}
-			restored := NewScreen(20, 6)
-			if _, err := restored.Write(capture.Bytes); err != nil {
-				t.Fatal(err)
-			}
+			restored := restoreSnapshot(t, original, "incomplete parser sequence")
 
 			if _, err := original.Write(tt.suffix); err != nil {
 				t.Fatal(err)
@@ -625,26 +611,7 @@ func TestSnapshotRestoresPenForFutureOutput(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			original := NewScreen(20, 6)
-			if _, err := original.Write([]byte(tt.output)); err != nil {
-				t.Fatal(err)
-			}
-			capture := original.Snapshot()
-			if !capture.Restorable {
-				t.Fatal("screen was not restorable")
-			}
-			restored := NewScreen(20, 6)
-			if _, err := restored.Write(capture.Bytes); err != nil {
-				t.Fatal(err)
-			}
-
-			if _, err := original.Write([]byte("X")); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := restored.Write([]byte("X")); err != nil {
-				t.Fatal(err)
-			}
-			assertEquivalentActiveState(t, restored.(*emulatorScreen), original.(*emulatorScreen))
+			checkSnapshotRestoresActiveState(t, tt.output)
 		})
 	}
 }
@@ -672,26 +639,7 @@ func TestSnapshotRestoresHyperlinkForFutureOutput(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			original := NewScreen(20, 6)
-			if _, err := original.Write([]byte(tt.sequence)); err != nil {
-				t.Fatal(err)
-			}
-			capture := original.Snapshot()
-			if !capture.Restorable {
-				t.Fatal("screen was not restorable")
-			}
-			restored := NewScreen(20, 6)
-			if _, err := restored.Write(capture.Bytes); err != nil {
-				t.Fatal(err)
-			}
-
-			if _, err := original.Write([]byte("X")); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := restored.Write([]byte("X")); err != nil {
-				t.Fatal(err)
-			}
-			assertEquivalentActiveState(t, restored.(*emulatorScreen), original.(*emulatorScreen))
+			checkSnapshotRestoresActiveState(t, tt.sequence)
 		})
 	}
 }
@@ -811,6 +759,38 @@ func TestSnapshotIsIndependentCopy(t *testing.T) {
 	if bytes.Equal(snapshot, screen.Snapshot().Bytes) {
 		t.Fatal("snapshot changed with later screen output")
 	}
+}
+
+// restoreSnapshot replays a 20x6 original's snapshot into a fresh 20x6 screen,
+// naming what in the failure when the snapshot cannot be replayed.
+func restoreSnapshot(t *testing.T, original Screen, what string) Screen {
+	t.Helper()
+	capture := original.Snapshot()
+	if !capture.Restorable {
+		t.Fatalf("%s was not restorable", what)
+	}
+	restored := NewScreen(20, 6)
+	if _, err := restored.Write(capture.Bytes); err != nil {
+		t.Fatal(err)
+	}
+	return restored
+}
+
+// checkSnapshotRestoresActiveState checks that a screen restored from output's
+// snapshot renders later output the same way as the original screen.
+func checkSnapshotRestoresActiveState(t *testing.T, output string) {
+	t.Helper()
+	original := NewScreen(20, 6)
+	if _, err := original.Write([]byte(output)); err != nil {
+		t.Fatal(err)
+	}
+	restored := restoreSnapshot(t, original, "screen")
+	for _, screen := range []Screen{original, restored} {
+		if _, err := screen.Write([]byte("X")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertEquivalentActiveState(t, restored.(*emulatorScreen), original.(*emulatorScreen))
 }
 
 func assertEquivalentScreens(t *testing.T, got, want *emulatorScreen) {

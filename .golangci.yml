@@ -37,7 +37,6 @@ linters:
         linters:
           - goconst
           - gocognit
-          - dupl
   settings:
     staticcheck:
       checks:
