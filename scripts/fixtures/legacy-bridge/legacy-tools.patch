@@ -381,6 +381,27 @@ index 53b479e9..aa4e26a2 100644
  def validate_route_outcome(update, worker_count):
      final, target = update["final"], update["authenticatedTarget"]
      phase = "rolled_back" if update["rollback"] else "committed"
+diff --git i/scripts/fixtures/release_worker_groups.py w/scripts/fixtures/release_worker_groups.py
+index 17b69953..5f659a23 100644
+--- i/scripts/fixtures/release_worker_groups.py
++++ w/scripts/fixtures/release_worker_groups.py
+@@ -289,12 +289,16 @@ def run(source, candidate, platform, output):
+     original = source.stat().st_size
+     groups = partition(selected, original)
+     installed_clock.native_selection(groups)
++    print(f"native proof groups: {len(groups)}", file=sys.stderr, flush=True)
+     root = output / "groups" / ctx["sourceDigest"] / profile
+     root.mkdir(parents=True)
+     leaves = output / "groups" / "leaves"
+     entries, started = [], time.monotonic()
+     for group in groups:
++        label = f"group {group['index'] + 1}/{len(groups)}"
++        print(f"native proof progress: {label} started", file=sys.stderr, flush=True)
+         entries.append(run_group(source, candidate, platform, root, leaves, group, original, environment))
++        print(f"native proof progress: {label} verified and cleaned", file=sys.stderr, flush=True)
+     if digest(Path(registry).read_bytes()) != ctx["registrySha256"]:
+         raise ValueError("authoritative worker registry changed during independent group runs")
+     peaks = [peak_rss(entry, leaves) for entry in entries]
 diff --git i/scripts/fixtures/release_worker_index.py w/scripts/fixtures/release_worker_index.py
 index b69c2247..01304bf2 100644
 --- i/scripts/fixtures/release_worker_index.py
@@ -524,7 +545,7 @@ index 7006e83a..d215a681 100644
      if build.get("version") != version or build.get("digest") != digest or build.get("platform") != expected_platform or build.get("modified") is not False:
          raise ValueError("candidate reader capabilities differ from the executing release artifact")
 diff --git i/scripts/prove-release-transition.sh w/scripts/prove-release-transition.sh
-index 62dc68cc..b64824da 100755
+index 62dc68cc..55340343 100755
 --- i/scripts/prove-release-transition.sh
 +++ w/scripts/prove-release-transition.sh
 @@ -338,7 +338,7 @@ rollback_source() {
@@ -546,7 +567,15 @@ index 62dc68cc..b64824da 100755
    [[ $status == "$expected" ]] || fail "boundary driver $target/$fault exited $status, expected $expected: $(cat "$test_root/boundary.log")"
  }
 
-@@ -600,7 +601,7 @@ if [[ $proof_mode == full ]]; then
+@@ -540,6 +541,7 @@ if [[ -n ${MESH_WORKER_REGISTRY:-} ]]; then
+   source_version=$(build_field "$old_binary" version '')
+   python3 "$cohort_tool" start "$state" "$config" "$MESH_WORKER_REGISTRY" "$source_version" "$old_binary" "$cohort"
+ fi
++printf 'native proof progress: source workers ready\n' >&2
+
+ # Live checkpoints belong to the worker and must remain free to change.
+ saved_session=$(python3 - "$state" "$session" <<'PY'
+@@ -600,7 +602,7 @@ if [[ $proof_mode == full ]]; then
    cmp -s "$test_root/boundary-final-schema.json" "$test_root/candidate-final-schema.json" || fail 'boundary driver schema/history differs from actual candidate startup'
  fi
  fixture candidate-writes "$state" || fail 'candidate representative writes failed'
@@ -555,6 +584,22 @@ index 62dc68cc..b64824da 100755
  fixture verify-cache "$state/mesh.db"
  candidate_written_state=$(read_state_version)
  [[ $candidate_written_state == "$candidate_state_version" ]] || fail 'candidate database schema differs from its reported state version'
+@@ -618,6 +620,7 @@ wait_for_token "$test_root/candidate.out" "CANDIDATE_REATTACH_$session" || fail
+ assert_session_processes
+ assert_live_recovery || fail 'candidate did not accept retained worker checkpoint'
+ verify_worker_cohort candidate
++printf 'native proof progress: retained workers verified on candidate\n' >&2
+ printf '\035' >&4
+ wait_for_exit "$client" || fail 'candidate client did not detach'
+ wait "$client" 2>/dev/null || true
+@@ -644,6 +647,7 @@ wait_for_token "$test_root/restart.out" "CANDIDATE_RESTART_$session" || fail 'ca
+ assert_session_processes
+ assert_live_recovery || fail 'candidate restart did not accept worker checkpoint after restart'
+ verify_worker_cohort restart
++printf 'native proof progress: retained workers verified after restart\n' >&2
+ recovery_after=$(sha256sum "$state/s/$saved_session/recovery.json" 2>/dev/null | awk '{print $1}' || shasum -a 256 "$state/s/$saved_session/recovery.json" | awk '{print $1}')
+ [[ $recovery_after == "$recovery_before" ]] || fail 'recovery record changed across candidate upgrade and restart'
+ printf '\035' >&5
 diff --git i/scripts/record-update-preparation.py w/scripts/record-update-preparation.py
 index b37a63ed..9524cf9a 100644
 --- i/scripts/record-update-preparation.py
@@ -595,10 +640,96 @@ index b37a63ed..9524cf9a 100644
      return value
 
 diff --git i/scripts/run-update-proofs.py w/scripts/run-update-proofs.py
-index 7f70c7eb..45570a22 100644
+index 7f70c7eb..6d46ff1b 100644
 --- i/scripts/run-update-proofs.py
 +++ w/scripts/run-update-proofs.py
-@@ -86,6 +86,7 @@ def main():
+@@ -11,12 +11,20 @@ import signal
+ import subprocess
+ import time
+
++from fixtures import installed_clock
+
+-def run(command, environment, log):
++SETUP_SECONDS = 600
++STALL_SECONDS = 3 * installed_clock.CLEANUP_SECONDS
++PROOF_PLAN = re.compile(rb"native proof groups: ([1-9][0-9]*)\n")
++# Diagnostics can continue during a stall. Only proof milestones renew it.
++PROOF_PROGRESS = re.compile(rb"(?:native proof progress: .+|rollback boundary \S+ passed, worker [0-9]+, shell [0-9]+)\n")
++
++
++def run(command, environment, log, *, transition=False):
+     with log.open("wb") as stream, subprocess.Popen(command, env=environment, stdout=stream,
+             stderr=subprocess.STDOUT, start_new_session=True) as process:
+         try:
+-            status = process.wait(timeout=600)
++            status = wait_for_transition(process, log) if transition else process.wait(timeout=SETUP_SECONDS)
+         except BaseException:
+             stop_group(process)
+             raise
+@@ -24,6 +32,62 @@ def run(command, environment, log):
+         raise RuntimeError(f"native proof failed ({status}), see {log}")
+
+
++def complete_log_lines(reader):
++    end = os.fstat(reader.fileno()).st_size
++    while reader.tell() < end:
++        offset = reader.tell()
++        line = reader.readline(end - offset)
++        if not line.endswith(b"\n"):
++            reader.seek(offset)
++            return
++        yield line
++
++
++class TransitionProgress:
++    def __init__(self):
++        self.planned = False
++        self.ceiling = self.stall = time.monotonic() + SETUP_SECONDS
++        self.milestone = "group planning"
++
++    def observe(self, line):
++        plan = PROOF_PLAN.fullmatch(line)
++        if plan and not self.planned:
++            now = time.monotonic()
++            self.planned = True
++            self.ceiling = now + int(plan[1]) * installed_clock.HANDOFF_SECONDS + installed_clock.CLEANUP_SECONDS
++            self.stall = now + STALL_SECONDS
++            return
++        if self.planned and PROOF_PROGRESS.fullmatch(line):
++            self.milestone = line.decode().strip()
++            self.stall = time.monotonic() + STALL_SECONDS
++
++    def wait_seconds(self, log):
++        remaining = min(self.ceiling, self.stall) - time.monotonic()
++        if remaining <= 0:
++            reason = "exceeded bounded group budget" if self.ceiling < self.stall else "made no progress"
++            raise RuntimeError(f"native transition {reason} after {self.milestone}, see {log}")
++        return min(1, remaining)
++
++
++def wait_for_transition(process, log):
++    with log.open("rb") as reader:
++        return wait_for_progress(process, reader, log)
++
++
++def wait_for_progress(process, reader, log):
++    progress = TransitionProgress()
++    while True:
++        for line in complete_log_lines(reader):
++            progress.observe(line)
++        status = process.poll()
++        if status is not None:
++            return status
++        try:
++            return process.wait(timeout=progress.wait_seconds(log))
++        except subprocess.TimeoutExpired:
++            continue
++
++
+ def stop_group(process):
+     if process.poll() is not None:
+         return
+@@ -86,6 +150,7 @@ def main():
      environment = dict(os.environ, MESH_BOUNDARY_TOOL=str(args.tools / "boundary"),
                         MESH_STARTUP_FAULT_BINARY=str(args.tools / "startup-fault-candidate"),
                         MESH_WORKER_PROBE=str(args.tools / "worker-probe"),
@@ -606,6 +737,15 @@ index 7f70c7eb..45570a22 100644
                         MESH_ROLLBACK_MANIFEST=str(args.manifest.resolve()),
                         MESH_WORKER_REGISTRY=str(args.baselines.parent / "retained" / "workers.json"))
      if not Path(environment["MESH_WORKER_REGISTRY"]).is_file():
+@@ -114,7 +179,7 @@ def main():
+         environment["MESH_TRANSITION_PROOF_MODE"] = "full" if evidence["rollback"] else "forward-only"
+         start = time.monotonic()
+         run([str(root / "scripts/prove-release-transition.sh"), str(binary), str(args.tools / "candidate"),
+-             args.platform, str(args.output / "proofs")], environment, args.output / f"{label}.transition.log")
++             args.platform, str(args.output / "proofs")], environment, args.output / f"{label}.transition.log", transition=True)
+         elapsed = time.monotonic() - start
+         results.append({"source": label, "sourceDigest": digest, "seconds": elapsed, "rollback": evidence["rollback"]})
+         print(f"{label} {args.platform}: {elapsed:.2f} seconds; rollback={evidence['rollback']}", flush=True)
 diff --git i/scripts/stage-release-publication.py w/scripts/stage-release-publication.py
 index a5337bd8..744710ef 100644
 --- i/scripts/stage-release-publication.py
