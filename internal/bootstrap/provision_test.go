@@ -643,6 +643,9 @@ func TestApplyAPTInstallPlanSucceedsWithBoundedDownloads(t *testing.T) {
 		if (index == 0 || index == 1) && !reflect.DeepEqual(limits, []remoteOutputLimits{{Stdout: maximumRepositoryAssetBytes + 1}}) {
 			t.Fatalf("output limits = %#v, want %d", limits, maximumRepositoryAssetBytes+1)
 		}
+		if index != 3 && index != 4 && stdin != nil {
+			t.Fatalf("command %d received unexpected stdin", index)
+		}
 		switch index {
 		case 0:
 			return key, nil, nil
@@ -652,10 +655,6 @@ func TestApplyAPTInstallPlanSucceedsWithBoundedDownloads(t *testing.T) {
 			assertReaderContents(t, stdin, string(key))
 		case 4:
 			assertReaderContents(t, stdin, string(list))
-		default:
-			if stdin != nil {
-				t.Fatalf("command %d received unexpected stdin", index)
-			}
 		}
 		return nil, nil, nil
 	}}
@@ -679,22 +678,21 @@ func TestApplyPinnedInstallerSucceedsAfterChecksumWithBoundedDownload(t *testing
 		if commands == 1 && !reflect.DeepEqual(limits, []remoteOutputLimits{{Stdout: maximumInstallerBytes + 1}}) {
 			t.Fatalf("output limits = %#v, want %d", limits, maximumInstallerBytes+1)
 		}
-		switch commands {
-		case 1:
-			if command != "wget -q --tries=4 --waitretry=2 --timeout=30 -O- 'https://example.invalid/installer.sh'" || stdin != nil {
-				t.Fatalf("download command = %q, stdin = %v", command, stdin)
-			}
+		if commands == 1 && (command != "wget -q --tries=4 --waitretry=2 --timeout=30 -O- 'https://example.invalid/installer.sh'" || stdin != nil) {
+			t.Fatalf("download command = %q, stdin = %v", command, stdin)
+		}
+		if commands == 1 {
 			return installer, nil, nil
-		case 2:
-			if command != "/bin/sh -s" || len(limits) != 0 {
-				t.Fatalf("execute command = %q, limits = %#v", command, limits)
-			}
+		}
+		if commands == 2 && (command != "/bin/sh -s" || len(limits) != 0) {
+			t.Fatalf("execute command = %q, limits = %#v", command, limits)
+		}
+		if commands == 2 {
 			assertReaderContents(t, stdin, string(installer))
 			return nil, nil, nil
-		default:
-			t.Fatalf("unexpected command %q", command)
-			return nil, nil, nil
 		}
+		t.Fatalf("unexpected command %q", command)
+		return nil, nil, nil
 	}}
 	outcome, err := applyInstallPlan(context.Background(), remote, plan, privilege{Spec: privilegeSpec{Mode: privilegeRoot}})
 	if err != nil || !outcome.Changed || !outcome.PackageInstalled || commands != 2 {
