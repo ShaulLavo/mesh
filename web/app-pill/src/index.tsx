@@ -140,7 +140,7 @@ export function FloatingPill(props: FloatingPillProps) {
     }
     if (open) revealTimer = setTimeout(reveal, REVEAL_FALLBACK_MS);
   };
-  createEffect(() => { collapsed(); props.actions; dock(); queueMicrotask(redock); });
+  createEffect(() => { collapsed(); void props.actions; dock(); queueMicrotask(redock); });
   onMount(() => {
     const abort = new AbortController();
     const { signal } = abort;
@@ -172,14 +172,14 @@ export function FloatingPill(props: FloatingPillProps) {
     event.preventDefault(); setDock({ edge: next, ratio: dock().ratio }); redock(); saveDock();
   };
   return <>
-    <link rel="stylesheet" href={props.stylesheetHref}/><div class="safe" ref={safe}/>
-    <div ref={shell} class="shell" role="toolbar" aria-label={props.label ?? "Floating controls"}
+    <link rel="stylesheet" href={props.stylesheetHref}/><div class="safe" ref={el => { safe = el; }}/>
+    <div ref={el => { shell = el; }} class="shell" role="toolbar" aria-label={props.label ?? "Floating controls"}
       classList={{ closed: collapsed(), vertical: !isHorizontalEdge(dock().edge), dragging: drag.isDragging(), snapping: snapping(), animated: animated(), revealed: revealed(), resizing: resizing(), keyboard: keyboardMotion() }}
       style={{ transform: `translate3d(${position().x}px,${position().y}px,0)`, width: `${box().width}px`, height: `${box().height}px` }} onKeyDown={keyboard}
       onPointerDown={event => { setKeyboardMotion(false); drag.handlePointerDown(event); }}>
-      <button ref={dotButton} class="dot-target" type="button" aria-label={collapsed() ? `Open ${props.label ?? 'floating controls'}. Drag to move; Alt and arrow keys to dock.` : `Close ${props.label ?? 'floating controls'}`} aria-expanded={!collapsed()}
+      <button ref={el => { dotButton = el; }} class="dot-target" type="button" aria-label={collapsed() ? `Open ${props.label ?? 'floating controls'}. Drag to move; Alt and arrow keys to dock.` : `Close ${props.label ?? 'floating controls'}`} aria-expanded={!collapsed()}
         style={{ left: `${offsets().dot.x}px`, top: `${offsets().dot.y}px` }} onClick={drag.dragAware(() => setOpen(collapsed()))}><span class="dot"/></button>
-      <div ref={morph} class="morph" inert={collapsed()} aria-hidden={collapsed()} onTransitionEnd={event => { if (event.target === morph) reveal(); }} onTransitionCancel={event => { if (event.target === morph) reveal(); }} style={{ left: `${offsets().pill.x}px`, top: `${offsets().pill.y}px`, 'clip-path': clip() }}>
+      <div ref={el => { morph = el; }} class="morph" inert={collapsed()} aria-hidden={collapsed()} onTransitionEnd={event => { if (event.target === morph) reveal(); }} onTransitionCancel={event => { if (event.target === morph) reveal(); }} style={{ left: `${offsets().pill.x}px`, top: `${offsets().pill.y}px`, 'clip-path': clip() }}>
         <div class="panel" classList={{ trailing: !dotLeads(dock()) }}>
           <span class="dot-slot"/>
           <div class="controls">

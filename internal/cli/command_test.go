@@ -497,10 +497,10 @@ func TestProtocolSessionTableLabelsEscapesAndBoundsLaunchDirectory(t *testing.T)
 func TestLocalSessionTableLabelsAndEscapesLaunchDirectory(t *testing.T) {
 	var output bytes.Buffer
 	malicious := "/work\tFAKE\nROW\x1b[31m\u202e"
-	err := writeLocalSessions(&output, commandTestTime, []protocol.SessionInfo{{
+	_, err := writeLocalSessionList(&output, commandTestTime, []protocol.SessionInfo{{
 		ID: "7K3D", Command: []string{"bash"}, Cwd: malicious,
 		State: worker.StateRunning, CreatedAt: commandTestTime,
-	}})
+	}}, fullListView)
 	if err != nil {
 		t.Fatal(err)
 	}

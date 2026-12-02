@@ -1281,11 +1281,6 @@ func (v listView) writeTable(output io.Writer, render func(io.Writer) error) err
 	return nil
 }
 
-func writeLocalSessions(output io.Writer, now time.Time, sessions []protocol.SessionInfo) error {
-	_, err := writeLocalSessionList(output, now, sessions, fullListView)
-	return err
-}
-
 func writeLocalSessionList(output io.Writer, now time.Time, sessions []protocol.SessionInfo, view listView) (int, error) {
 	shown := slices.DeleteFunc(slices.Clone(sessions), func(row protocol.SessionInfo) bool { return !view.shows(row) })
 	hidden := len(sessions) - len(shown)

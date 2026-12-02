@@ -442,7 +442,7 @@ func TestProvisionDarwinUsesExistingApplicationCLI(t *testing.T) {
 	remote := &stubRemote{run: func(command string, stdin io.Reader) ([]byte, []byte, error) {
 		commands = append(commands, command)
 		switch command {
-		case tailscaleUpCommand(Platform{OS: Darwin, Arch: ARM64}, tailscaleObservation{Variant: tailscaleVariantApplication, CLIPath: tailscaleApplicationCLI}, privilegeSpec{Mode: privilegeRoot}, true):
+		case tailscaleUpCommand(Platform{OS: Darwin, Arch: ARM64}, tailscaleObservation{Variant: tailscaleVariantApplication, CLIPath: tailscaleApplicationCLI}, privilegeSpec{Mode: privilegeRoot}):
 			contents, err := io.ReadAll(stdin)
 			if err != nil || string(contents) != secret+"\n" {
 				t.Fatalf("auth stdin = %q, %v", contents, err)
@@ -506,7 +506,7 @@ func TestProvisionDarwinInstallsWithHomebrew(t *testing.T) {
 				return []byte(`{"BackendState":"NeedsLogin"}`), nil, nil
 			}
 			return runningStatus("mac.tail.example", "100.64.0.9"), nil, nil
-		case tailscaleUpCommand(Platform{OS: Darwin, Arch: ARM64}, tailscaleObservation{}, noninteractiveSudoSpec(), true):
+		case tailscaleUpCommand(Platform{OS: Darwin, Arch: ARM64}, tailscaleObservation{}, noninteractiveSudoSpec()):
 			if contents, err := io.ReadAll(stdin); err != nil || string(contents) != "tskey-auth-mac\n" {
 				t.Fatalf("auth stdin = %q, %v", contents, err)
 			}
@@ -640,21 +640,21 @@ func TestApplyAPTInstallPlanSucceedsWithBoundedDownloads(t *testing.T) {
 		if index >= len(wantCommands) || command != wantCommands[index] {
 			t.Fatalf("command %d = %q, want %q", index, command, wantCommands[index])
 		}
+		if (index == 0 || index == 1) && !reflect.DeepEqual(limits, []remoteOutputLimits{{Stdout: maximumRepositoryAssetBytes + 1}}) {
+			t.Fatalf("output limits = %#v, want %d", limits, maximumRepositoryAssetBytes+1)
+		}
+		if index != 3 && index != 4 && stdin != nil {
+			t.Fatalf("command %d received unexpected stdin", index)
+		}
 		switch index {
 		case 0:
-			assertOutputLimits(t, limits, maximumRepositoryAssetBytes+1)
 			return key, nil, nil
 		case 1:
-			assertOutputLimits(t, limits, maximumRepositoryAssetBytes+1)
 			return list, nil, nil
 		case 3:
 			assertReaderContents(t, stdin, string(key))
 		case 4:
 			assertReaderContents(t, stdin, string(list))
-		default:
-			if stdin != nil {
-				t.Fatalf("command %d received unexpected stdin", index)
-			}
 		}
 		return nil, nil, nil
 	}}
@@ -675,23 +675,24 @@ func TestApplyPinnedInstallerSucceedsAfterChecksumWithBoundedDownload(t *testing
 	commands := 0
 	remote := &stubRemote{runWithLimits: func(command string, stdin io.Reader, limits []remoteOutputLimits) ([]byte, []byte, error) {
 		commands++
-		switch commands {
-		case 1:
-			if command != "wget -q --tries=4 --waitretry=2 --timeout=30 -O- 'https://example.invalid/installer.sh'" || stdin != nil {
-				t.Fatalf("download command = %q, stdin = %v", command, stdin)
-			}
-			assertOutputLimits(t, limits, maximumInstallerBytes+1)
+		if commands == 1 && !reflect.DeepEqual(limits, []remoteOutputLimits{{Stdout: maximumInstallerBytes + 1}}) {
+			t.Fatalf("output limits = %#v, want %d", limits, maximumInstallerBytes+1)
+		}
+		if commands == 1 && (command != "wget -q --tries=4 --waitretry=2 --timeout=30 -O- 'https://example.invalid/installer.sh'" || stdin != nil) {
+			t.Fatalf("download command = %q, stdin = %v", command, stdin)
+		}
+		if commands == 1 {
 			return installer, nil, nil
-		case 2:
-			if command != "/bin/sh -s" || len(limits) != 0 {
-				t.Fatalf("execute command = %q, limits = %#v", command, limits)
-			}
+		}
+		if commands == 2 && (command != "/bin/sh -s" || len(limits) != 0) {
+			t.Fatalf("execute command = %q, limits = %#v", command, limits)
+		}
+		if commands == 2 {
 			assertReaderContents(t, stdin, string(installer))
 			return nil, nil, nil
-		default:
-			t.Fatalf("unexpected command %q", command)
-			return nil, nil, nil
 		}
+		t.Fatalf("unexpected command %q", command)
+		return nil, nil, nil
 	}}
 	outcome, err := applyInstallPlan(context.Background(), remote, plan, privilege{Spec: privilegeSpec{Mode: privilegeRoot}})
 	if err != nil || !outcome.Changed || !outcome.PackageInstalled || commands != 2 {
@@ -708,7 +709,9 @@ func TestApplyPinnedInstallerRejectsOversizedDownloadBeforeMutation(t *testing.T
 	commands := 0
 	remote := &stubRemote{runWithLimits: func(_ string, _ io.Reader, limits []remoteOutputLimits) ([]byte, []byte, error) {
 		commands++
-		assertOutputLimits(t, limits, maximumInstallerBytes+1)
+		if want := []remoteOutputLimits{{Stdout: maximumInstallerBytes + 1}}; !reflect.DeepEqual(limits, want) {
+			t.Fatalf("output limits = %#v, want %#v", limits, want)
+		}
 		return bytes.Repeat([]byte("x"), maximumInstallerBytes+1), nil, nil
 	}}
 	_, err := applyInstallPlan(context.Background(), remote, installPlan{
@@ -832,8 +835,8 @@ func TestAuthCommandReadsKeyFromDevStdin(t *testing.T) {
 	if err := os.WriteFile(fixture, []byte(script), 0o700); err != nil { //nolint:gosec // the test fixture must be executable
 		t.Fatal(err)
 	}
-	const secret = "stdin-auth-key-fixture"                                                                                                                                                       //nolint:gosec // inert sentinel proves /dev/stdin reaches the CLI
-	command := exec.CommandContext(context.Background(), "/bin/sh", "-c", tailscaleUpCommand(Platform{OS: Linux, Arch: AMD64}, tailscaleObservation{}, privilegeSpec{Mode: privilegeRoot}, true)) //nolint:gosec // the command is generated from fixed internal values
+	const secret = "stdin-auth-key-fixture"                                                                                                                                                 //nolint:gosec // inert sentinel proves /dev/stdin reaches the CLI
+	command := exec.CommandContext(context.Background(), "/bin/sh", "-c", tailscaleUpCommand(Platform{OS: Linux, Arch: AMD64}, tailscaleObservation{}, privilegeSpec{Mode: privilegeRoot})) //nolint:gosec // the command is generated from fixed internal values
 	command.Env = append(os.Environ(), "PATH="+directory)
 	command.Stdin = strings.NewReader(secret)
 	output, err := command.Output()
@@ -877,7 +880,6 @@ esac
 		Platform{OS: Linux, Arch: AMD64},
 		tailscaleObservation{Variant: tailscaleVariantSystem, CLIPath: tailscalePath},
 		privilegeSpec{Mode: privilegeSudoPassword, SudoPath: sudoPath},
-		true,
 	)
 	command := exec.CommandContext(context.Background(), "/bin/sh", "-c", commandText) //nolint:gosec // generated only from fixed test paths and internal commands
 	command.Stdin = strings.NewReader("sudo-password-fixture\n" + secret)
@@ -994,12 +996,12 @@ func assertReaderContents(t *testing.T, reader io.Reader, want string) {
 	}
 }
 
-func assertOutputLimits(t *testing.T, got []remoteOutputLimits, stdout int) {
-	t.Helper()
-	want := []remoteOutputLimits{{Stdout: stdout}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("output limits = %#v, want %#v", got, want)
+func tailscaleUpCommand(platform Platform, observation tailscaleObservation, privilege privilegeSpec) string {
+	step := tailscaleUpStep(platform, observation, true)
+	if step.Privileged {
+		return privilege.command(step.Command)
 	}
+	return step.Command
 }
 
 func noninteractiveSudoProbe() []byte {

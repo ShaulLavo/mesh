@@ -2,7 +2,6 @@
 """Explicit command recipes and previous attempts remain usable after exits."""
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile

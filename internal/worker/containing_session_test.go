@@ -5,21 +5,6 @@ import (
 	"testing"
 )
 
-func TestContainingSessionIDWalksToTheOwningWorker(t *testing.T) {
-	processes := map[int]ancestorProcess{
-		40: {parentID: 30, args: []string{"mesh"}},
-		30: {parentID: 20, args: []string{"claude", "tool"}},
-		20: {parentID: 1, args: []string{"/opt/mesh", "session-worker", "--id", "7k3d", "--", "bash"}},
-	}
-	read := func(pid int) (ancestorProcess, bool) {
-		process, ok := processes[pid]
-		return process, ok
-	}
-	if got := containingSessionIDFromAncestors(40, read); got != "7K3D" {
-		t.Fatalf("containing session = %q, want 7K3D", got)
-	}
-}
-
 func TestContainingSessionWorkerReturnsValidatedIDAndDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "7K3D")
 	processes := map[int]ancestorProcess{
@@ -67,7 +52,7 @@ func TestContainingSessionIDRejectsLookalikesAndParentLoops(t *testing.T) {
 	loop := func(pid int) (ancestorProcess, bool) {
 		return ancestorProcess{parentID: pid, args: []string{"mesh"}}, true
 	}
-	if got := containingSessionIDFromAncestors(40, loop); got != "" {
-		t.Fatalf("parent loop produced session %q", got)
+	if got, ok := containingSessionWorkerFromAncestors(40, loop); ok || got != (SessionWorkerLocation{}) {
+		t.Fatalf("parent loop produced worker %#v (ok=%t)", got, ok)
 	}
 }

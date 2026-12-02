@@ -90,7 +90,7 @@ func (s privilegeSpec) acquire(ctx context.Context, remote remoteHost, target st
 		return privilege{}, diagnostic(DiagnosticSudoAuth, errors.New("remote sudo password contains a NUL byte or line break"))
 	}
 	result.Password = append([]byte(nil), provided...)
-	if _, _, err := result.run(ctx, remote, "verify remote sudo password", "true", nil, true, DiagnosticSudoAuth); err != nil {
+	if _, err := result.run(ctx, remote, "verify remote sudo password", "true", nil, true, DiagnosticSudoAuth); err != nil {
 		clear(result.Password)
 		return privilege{}, err
 	}
@@ -125,7 +125,7 @@ func (s privilegeSpec) command(command string) string {
 	}
 }
 
-func (p privilege) run(ctx context.Context, remote remoteHost, operation, command string, payload []byte, sensitive bool, code DiagnosticCode, limits ...remoteOutputLimits) ([]byte, []byte, error) {
+func (p privilege) run(ctx context.Context, remote remoteHost, operation, command string, payload []byte, sensitive bool, code DiagnosticCode, limits ...remoteOutputLimits) ([]byte, error) {
 	command = p.Spec.command(command)
 	stdin, disposable := p.stdin(payload)
 	defer clear(disposable)
@@ -134,22 +134,22 @@ func (p privilege) run(ctx context.Context, remote remoteHost, operation, comman
 		if sensitive || p.Spec.Mode == privilegeSudoPassword {
 			clear(stdout)
 			clear(stderr)
-			return nil, nil, nil
+			return nil, nil
 		}
-		return stdout, stderr, nil
+		return stdout, nil
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return nil, nil, diagnostic(code, ctxErr)
+		return nil, diagnostic(code, ctxErr)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return nil, nil, diagnostic(code, err)
+		return nil, diagnostic(code, err)
 	}
 	if sensitive || p.Spec.Mode == privilegeSudoPassword {
 		clear(stdout)
 		clear(stderr)
-		return nil, nil, diagnostic(code, fmt.Errorf("%s failed; remote output was discarded because stdin contained a secret", operation))
+		return nil, diagnostic(code, fmt.Errorf("%s failed; remote output was discarded because stdin contained a secret", operation))
 	}
-	return nil, nil, diagnostic(code, remoteCommandError(operation, err, stdout, stderr))
+	return nil, diagnostic(code, remoteCommandError(operation, err, stdout, stderr))
 }
 
 func (p privilege) stdin(payload []byte) (io.Reader, []byte) {

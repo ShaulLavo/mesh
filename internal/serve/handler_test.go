@@ -305,7 +305,7 @@ func TestProxyForwardsPathHeadersAndStreams(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	handler := mustProxyHandler(t, backend.URL, "/api")
+	handler := mustProxyHandler(t, backend.URL)
 	proxy := httptest.NewServer(handler)
 	defer proxy.Close()
 
@@ -417,7 +417,7 @@ func TestProxyPassesWebSocketUpgrade(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	proxy := httptest.NewServer(mustProxyHandler(t, backend.URL, "/api"))
+	proxy := httptest.NewServer(mustProxyHandler(t, backend.URL))
 	defer proxy.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -475,7 +475,7 @@ func TestRegistryUsesLongestRouteAndReservesProtocolPrefix(t *testing.T) {
 	}
 }
 
-func mustProxyHandler(t *testing.T, backendURL, prefix string) http.Handler {
+func mustProxyHandler(t *testing.T, backendURL string) http.Handler {
 	t.Helper()
 	parsed, err := url.Parse(backendURL)
 	if err != nil {
@@ -485,7 +485,7 @@ func mustProxyHandler(t *testing.T, backendURL, prefix string) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := Handler(Service{Name: "api", Kind: Proxy, Target: port}, prefix)
+	handler, err := Handler(Service{Name: "api", Kind: Proxy, Target: port}, "/api")
 	if err != nil {
 		t.Fatal(err)
 	}

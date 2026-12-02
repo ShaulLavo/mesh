@@ -1,0 +1,14 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "tests/confirm.mjs",
+    "tests/injection.mjs"
+  ],
+  "project": [
+    "src/**/*.{ts,tsx}",
+    "tests/**/*.mjs"
+  ],
+  "ignoreBinaries": [
+    "go"
+  ]
+}

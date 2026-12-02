@@ -14,13 +14,13 @@ import (
 
 func TestSFTPFstatDistinguishesReplacedPathHandles(t *testing.T) {
 	f := newFixture(t)
-	original := openHandle(t, f.client, "/files/nested/value.txt")
+	original := openHandle(t, f.client)
 	local := filepath.Join(f.root, "nested", "value.txt")
 	if err := os.Rename(local, local+".old"); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, local, "x")
-	replacement := openHandle(t, f.client, "/files/nested/value.txt")
+	replacement := openHandle(t, f.client)
 
 	assertHandle(t, original, "download bytes\x00\xff\n")
 	assertHandle(t, replacement, "x")
@@ -32,7 +32,7 @@ func TestSFTPFstatDistinguishesReplacedPathHandles(t *testing.T) {
 
 func TestSFTPFstatSurvivesUnlinkedPath(t *testing.T) {
 	f := newFixture(t)
-	handle := openHandle(t, f.client, "/files/nested/value.txt")
+	handle := openHandle(t, f.client)
 	if err := os.Remove(filepath.Join(f.root, "nested", "value.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -41,14 +41,14 @@ func TestSFTPFstatSurvivesUnlinkedPath(t *testing.T) {
 
 func TestSFTPFstatReportsCurrentDescriptorMetadata(t *testing.T) {
 	f := newFixture(t)
-	handle := openHandle(t, f.client, "/files/nested/value.txt")
+	handle := openHandle(t, f.client)
 	writeFile(t, filepath.Join(f.root, "nested", "value.txt"), "updated bytes")
 	assertHandle(t, handle, "updated bytes")
 }
 
 func TestSFTPFstatSurvivesServiceReplacement(t *testing.T) {
 	f := newFixture(t)
-	handle := openHandle(t, f.client, "/files/nested/value.txt")
+	handle := openHandle(t, f.client)
 	if err := f.registry.Replace(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestSFTPFstatSurvivesServiceReplacement(t *testing.T) {
 	if err := f.registry.Replace([]serve.Service{{Name: "files/nested", Kind: serve.Files, Target: replacementRoot}}); err != nil {
 		t.Fatal(err)
 	}
-	replacement := openHandle(t, f.client, "/files/nested/value.txt")
+	replacement := openHandle(t, f.client)
 	assertHandle(t, handle, "download bytes\x00\xff\n")
 	assertHandle(t, replacement, "new root")
 }
@@ -212,9 +212,9 @@ func (client *rawHandleClient) response(t *testing.T) []byte {
 	return response
 }
 
-func openHandle(t *testing.T, client *sftp.Client, name string) *sftp.File {
+func openHandle(t *testing.T, client *sftp.Client) *sftp.File {
 	t.Helper()
-	handle, err := client.Open(name)
+	handle, err := client.Open("/files/nested/value.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

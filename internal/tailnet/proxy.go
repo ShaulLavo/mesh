@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/netip"
 	"slices"
@@ -132,26 +131,4 @@ func parseProxySource(line string) (netip.AddrPort, error) {
 		return netip.AddrPort{}, errors.New("tailnet: invalid PROXY addresses")
 	}
 	return netip.AddrPortFrom(source, uint16(port)), nil
-}
-
-// WriteProxyHeader sends validated source metadata to another trusted listener.
-func WriteProxyHeader(w io.Writer, source net.Addr, destination net.Addr) error {
-	src, err := netip.ParseAddrPort(source.String())
-	if err != nil {
-		return err
-	}
-	dst, err := netip.ParseAddrPort(destination.String())
-	if err != nil {
-		return err
-	}
-	protocol := "TCP6"
-	if src.Addr().Is4() {
-		protocol = "TCP4"
-		dst = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), dst.Port())
-	}
-	if !src.Addr().Is4() {
-		dst = netip.AddrPortFrom(netip.IPv6Loopback(), dst.Port())
-	}
-	_, err = fmt.Fprintf(w, "PROXY %s %s %s %d %d\r\n", protocol, src.Addr(), dst.Addr(), src.Port(), dst.Port())
-	return err
 }

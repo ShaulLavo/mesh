@@ -54,20 +54,19 @@ func namedCookie(t *testing.T, w *httptest.ResponseRecorder, name string) *http.
 	t.Fatalf("missing %s cookie", name)
 	return nil
 }
-func pair(t *testing.T, s *Service, owner string, old ...*http.Cookie) (*http.Cookie, Session) {
+func pair(t *testing.T, s *Service) (*http.Cookie, Session) {
 	t.Helper()
 	ctx := context.Background()
 	begin := httptest.NewRecorder()
-	p, err := s.Begin(ctx, begin, request(old...), netip.MustParseAddr("192.0.2.1"))
+	p, err := s.Begin(ctx, begin, request(), netip.MustParseAddr("192.0.2.1"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.Approve(ctx, p.Code, owner); err != nil {
+	if err = s.Approve(ctx, p.Code, "owner-a"); err != nil {
 		t.Fatal(err)
 	}
-	cookies := append(old, namedCookie(t, begin, PairCookie))
 	promote := httptest.NewRecorder()
-	session, err := s.Promote(ctx, promote, request(cookies...))
+	session, err := s.Promote(ctx, promote, request(namedCookie(t, begin, PairCookie)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +149,7 @@ func TestPairingExpiryRateLimitAndPersistence(t *testing.T) {
 func TestMultiOwnerPairingBoundToExistingSessionAndRevocation(t *testing.T) {
 	s, _, _ := fixture(t)
 	ctx := context.Background()
-	owner, first := pair(t, s, "owner-a")
+	owner, first := pair(t, s)
 	begin := httptest.NewRecorder()
 	p, err := s.Begin(ctx, begin, request(owner), netip.MustParseAddr("192.0.2.1"))
 	if err != nil {
@@ -194,7 +193,7 @@ func TestMultiOwnerPairingBoundToExistingSessionAndRevocation(t *testing.T) {
 }
 func TestMutationChecksOriginCSRFAndMethod(t *testing.T) {
 	s, _, _ := fixture(t)
-	cookie, session := pair(t, s, "owner-a")
+	cookie, session := pair(t, s)
 	tests := []struct {
 		name, method, origin, csrf string
 		want                       bool
@@ -229,7 +228,7 @@ func TestMutationChecksOriginCSRFAndMethod(t *testing.T) {
 func TestViewTicketScopeReplayRevocationAndRestart(t *testing.T) {
 	s, store, _ := fixture(t)
 	ctx := context.Background()
-	cookie, session := pair(t, s, "owner-a")
+	cookie, session := pair(t, s)
 	nonceResponse := httptest.NewRecorder()
 	nonceHash, err := s.BeginView(nonceResponse)
 	if err != nil {
@@ -310,7 +309,7 @@ func TestFailedPersistenceDoesNotApproveOrConsume(t *testing.T) {
 }
 func TestSessionExpiryAndDuplicateCookies(t *testing.T) {
 	s, _, now := fixture(t)
-	cookie, _ := pair(t, s, "owner-a")
+	cookie, _ := pair(t, s)
 	ctx := context.Background()
 	if _, err := s.Browser(ctx, request(cookie, cookie)); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("ambiguous cookie: %v", err)
@@ -322,7 +321,7 @@ func TestSessionExpiryAndDuplicateCookies(t *testing.T) {
 }
 func TestStoredStateVersionFailsClosed(t *testing.T) {
 	s, store, _ := fixture(t)
-	pair(t, s, "owner-a")
+	pair(t, s)
 	var stored map[string]any
 	if err := json.Unmarshal(store.raw, &stored); err != nil {
 		t.Fatal(err)

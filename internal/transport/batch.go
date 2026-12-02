@@ -38,19 +38,6 @@ type BatchingConn struct {
 	closeErr  error
 }
 
-// NewBatchingConn wraps dst with bounded, timer-driven data coalescing.
-func NewBatchingConn(dst Conn, opts BatchOptions) (*BatchingConn, error) {
-	if dst == nil {
-		return nil, fmt.Errorf("transport: nil batching destination")
-	}
-	var err error
-	opts, err = normalizeBatchOptions(opts)
-	if err != nil {
-		return nil, err
-	}
-	return &BatchingConn{dst: dst, opts: opts}, nil
-}
-
 func normalizeBatchOptions(opts BatchOptions) (BatchOptions, error) {
 	if opts.MaxBytes == 0 {
 		opts.MaxBytes = defaultBatchBytes

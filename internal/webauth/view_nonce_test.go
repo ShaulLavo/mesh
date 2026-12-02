@@ -11,7 +11,7 @@ import (
 
 func TestViewNonceBindingAndAdditiveRestart(t *testing.T) {
 	s, store, _ := fixture(t)
-	owner, _ := pair(t, s, "owner-a")
+	owner, _ := pair(t, s)
 	start := httptest.NewRecorder()
 	nonceHash, err := s.BeginView(start)
 	if err != nil {
@@ -48,7 +48,7 @@ func TestViewNonceBindingAndAdditiveRestart(t *testing.T) {
 
 func TestUnboundLegacyViewTicketFailsClosed(t *testing.T) {
 	s, _, _ := fixture(t)
-	owner, session := pair(t, s, "owner-a")
+	owner, session := pair(t, s)
 	start := httptest.NewRecorder()
 	nonceHash, err := s.BeginView(start)
 	if err != nil {
@@ -82,7 +82,7 @@ func TestRejectedViewConsumptionDoesNotTouchDurableState(t *testing.T) {
 	for _, mode := range []string{"absent", "wrong nonce", "expired", "revoked"} {
 		t.Run(mode, func(t *testing.T) {
 			s, store, now := fixture(t)
-			owner, session := pair(t, s, "owner-a")
+			owner, session := pair(t, s)
 			start := httptest.NewRecorder()
 			nonceHash, err := s.BeginView(start)
 			if err != nil {
