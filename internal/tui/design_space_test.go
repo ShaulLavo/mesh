@@ -14,26 +14,36 @@ const (
 	designHeight = 24
 )
 
+// designSketch is one 80x24 picker candidate in a design comparison.
+type designSketch struct {
+	name  string
+	lines []string
+}
+
 func TestDesignSpace(t *testing.T) {
-	designs := []struct {
-		name  string
-		lines []string
-	}{
+	requireDesignComparison(t, "T09 picker design comparison", []string{
+		"A keeps both levels visible, but truncates command and cwd at the target size.",
+		"B adds one Enter/Esc step and gives session metadata the full terminal width. CHOSEN.",
+		"C minimizes navigation, but mixes host actions with sessions and obscures hierarchy.",
+	}, [3]designSketch{
 		{name: "A: two panes", lines: twoPaneSketch()},
 		{name: "B: drill down", lines: drillDownSketch()},
 		{name: "C: action palette", lines: actionPaletteSketch()},
-	}
+	})
+}
 
-	frames := make([][]string, len(designs))
+// requireDesignComparison renders three sketches side by side under a title
+// and one note per line, and compares the result with the test's golden file.
+func requireDesignComparison(t *testing.T, title string, notes []string, designs [3]designSketch) {
+	t.Helper()
+	var frames [3][]string
 	for i, design := range designs {
 		frames[i] = exactFrame(t, design.name, design.lines)
 	}
 
 	var output strings.Builder
-	output.WriteString("T09 picker design comparison, each frame is exactly 80x24\n\n")
-	output.WriteString("A keeps both levels visible, but truncates command and cwd at the target size.\n")
-	output.WriteString("B adds one Enter/Esc step and gives session metadata the full terminal width. CHOSEN.\n")
-	output.WriteString("C minimizes navigation, but mixes host actions with sessions and obscures hierarchy.\n\n")
+	output.WriteString(title + ", each frame is exactly 80x24\n\n")
+	output.WriteString(strings.Join(notes, "\n") + "\n\n")
 	for row := range designHeight {
 		fmt.Fprintf(&output, "%s │ %s │ %s │\n", frames[0][row], frames[1][row], frames[2][row])
 	}

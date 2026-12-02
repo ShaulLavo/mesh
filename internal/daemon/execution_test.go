@@ -12,7 +12,6 @@ import (
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/storage"
-	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -36,13 +35,7 @@ func TestAcceptedReceiptSurvivesErrorConversion(t *testing.T) {
 }
 func TestExecutionCreateKeepsAcceptedBindingWhenCatalogFails(t *testing.T) {
 	catalog := &lifecycleTestCatalog{reconcileErr: errors.New("catalog unavailable")}
-	l, err := newLifecycle(lifecycleConfig{Catalog: catalog, Connector: lifecycleConnectorFunc(func(context.Context, protocol.SessionID) (transport.Conn, error) { return nil, errors.New("unused") }), Host: storage.Host{ID: "host", MeshIdentity: "host"}, SessionsDir: filepath.Join(t.TempDir(), "s"), Env: []string{"PATH=/bin"}, Launch: func(cfg worker.LaunchConfig) (worker.Launched, error) {
-		return worker.Launched{Meta: worker.Meta{Reservation: cfg.Reservation, ID: cfg.Reservation.ID}}, nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(l.closeExecution)
+	l := executionCatalogLifecycle(t, catalog)
 	ctx := context.WithValue(t.Context(), localClientKey{}, true)
 	request := protocol.Control{Type: protocol.TypeExecutionCreate, RequestID: "r", RequestKey: "job", ExecutionKind: "pty", Command: []string{"/bin/true"}, Cwd: "/work"}
 	response, handled, err := l.HandleControl(ctx, request)
