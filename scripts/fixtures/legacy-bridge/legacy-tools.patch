@@ -165,7 +165,7 @@ index 925411b2..03b1ac89 100644
              actual = hashlib.file_digest(stream, "sha256").hexdigest()
          if preparation["sha256"].get(name) != actual:
 diff --git i/scripts/fixtures/installed_publication.py w/scripts/fixtures/installed_publication.py
-index 971d40a2..edd1faf5 100644
+index 971d40a2..ea86f8b7 100644
 --- i/scripts/fixtures/installed_publication.py
 +++ w/scripts/fixtures/installed_publication.py
 @@ -237,8 +237,9 @@ def prove_platform(root, output, native, version, source, preparer, registry, pr
@@ -199,7 +199,7 @@ index 971d40a2..edd1faf5 100644
              validate_published_route(case, record, journal, ledger, target, fault, rollback, seen, deadline=deadline)
              return
          time.sleep(0.05)
-@@ -602,11 +606,61 @@ def observe_published_hop(case, record, first, target, seen):
+@@ -602,11 +606,62 @@ def observe_published_hop(case, record, first, target, seen):
          os.kill(pid, signal.SIGCONT)
 
 
@@ -229,7 +229,8 @@ index 971d40a2..edd1faf5 100644
 +    else:
 +        units.stop("helper")
 +    installed_native.native_services.wait_for(
-+        lambda: not manager.manager_pid() and not installed_native.native_services.alive(pid),
++        # launchd forgets a booted-out job, so querying its manager PID raises.
++        lambda: not installed_native.native_services.alive(pid),
 +        "retired helper still has a running process",
 +    )
 +    service.unlink(missing_ok=True)
@@ -261,7 +262,7 @@ index 971d40a2..edd1faf5 100644
      if helper["sha256"] != expected_helper:
          raise RuntimeError("final published helper differs from the authenticated expected release image")
      build = case.control("host.info")["host"]["build"]
-@@ -624,6 +678,17 @@ def validate_published_route(case, record, journal, ledger, target, fault, rollb
+@@ -624,6 +679,17 @@ def validate_published_route(case, record, journal, ledger, target, fault, rollb
              raise RuntimeError("real published updater lacks its exact pinned preserved-worker commit")
      record["final"] = {"build": build, "ledger": ledger, "journal": journal, "route": case.route_observer.snapshot(),
                         "workers": case.cohort.verify(release_worker_completion.final_label(record)), "helper": helper}
@@ -517,7 +518,7 @@ index 7006e83a..d215a681 100644
      if build.get("version") != version or build.get("digest") != digest or build.get("platform") != expected_platform or build.get("modified") is not False:
          raise ValueError("candidate reader capabilities differ from the executing release artifact")
 diff --git i/scripts/prove-release-transition.sh w/scripts/prove-release-transition.sh
-index 62dc68cc..2a5e0c26 100755
+index 62dc68cc..b64824da 100755
 --- i/scripts/prove-release-transition.sh
 +++ w/scripts/prove-release-transition.sh
 @@ -338,7 +338,7 @@ rollback_source() {
@@ -529,33 +530,22 @@ index 62dc68cc..2a5e0c26 100755
    helper_pid=$!
    wait_for_helper_rollback "$label"
    old_daemon=$(cat "$test_root/managed-daemon.pid")
-@@ -393,9 +393,19 @@ wait_for_helper_rollback() {
-   fail "helper rollback did not finish at $label (phase $phase): $(cat "$test_root/helper-$label.log")"
- }
+@@ -395,7 +395,8 @@ wait_for_helper_rollback() {
 
-+# The pinned tool embeds only the legacy SQL. A candidate that adds migrations
-+# names its own checkout's files so every boundary runs the SQL it ships.
-+candidate_migrations() {
-+  if [[ -n ${MESH_BOUNDARY_MIGRATIONS:-} ]]; then
-+    "$boundary_tool" -migrations "$MESH_BOUNDARY_MIGRATIONS" "$@"
-+  else
-+    "$boundary_tool" "$@"
-+  fi
-+}
-+
  apply_boundary() {
    local target=$1 fault=$2 expected=$3 status=0
 -  "$boundary_tool" -database "$state/mesh.db" -version "$target" -fault "$fault" >"$test_root/boundary.log" 2>&1 || status=$?
-+  candidate_migrations -database "$state/mesh.db" -version "$target" -fault "$fault" >"$test_root/boundary.log" 2>&1 || status=$?
++  # An empty -migrations keeps the pinned tool's embedded legacy SQL.
++  "$boundary_tool" -migrations "${MESH_BOUNDARY_MIGRATIONS:-}" -database "$state/mesh.db" -version "$target" -fault "$fault" >"$test_root/boundary.log" 2>&1 || status=$?
    [[ $status == "$expected" ]] || fail "boundary driver $target/$fault exited $status, expected $expected: $(cat "$test_root/boundary.log")"
  }
 
-@@ -600,7 +610,7 @@ if [[ $proof_mode == full ]]; then
+@@ -600,7 +601,7 @@ if [[ $proof_mode == full ]]; then
    cmp -s "$test_root/boundary-final-schema.json" "$test_root/candidate-final-schema.json" || fail 'boundary driver schema/history differs from actual candidate startup'
  fi
  fixture candidate-writes "$state" || fail 'candidate representative writes failed'
 -"$boundary_tool" -database "$state/mesh.db" -version "$candidate_state_version" -write-cache || fail 'candidate cache writes failed'
-+candidate_migrations -database "$state/mesh.db" -version "$candidate_state_version" -write-cache || fail 'candidate cache writes failed'
++"$boundary_tool" -migrations "${MESH_BOUNDARY_MIGRATIONS:-}" -database "$state/mesh.db" -version "$candidate_state_version" -write-cache || fail 'candidate cache writes failed'
  fixture verify-cache "$state/mesh.db"
  candidate_written_state=$(read_state_version)
  [[ $candidate_written_state == "$candidate_state_version" ]] || fail 'candidate database schema differs from its reported state version'
@@ -599,15 +589,14 @@ index b37a63ed..9524cf9a 100644
      return value
 
 diff --git i/scripts/run-update-proofs.py w/scripts/run-update-proofs.py
-index 7f70c7eb..7e069385 100644
+index 7f70c7eb..45570a22 100644
 --- i/scripts/run-update-proofs.py
 +++ w/scripts/run-update-proofs.py
-@@ -86,6 +86,8 @@ def main():
+@@ -86,6 +86,7 @@ def main():
      environment = dict(os.environ, MESH_BOUNDARY_TOOL=str(args.tools / "boundary"),
                         MESH_STARTUP_FAULT_BINARY=str(args.tools / "startup-fault-candidate"),
                         MESH_WORKER_PROBE=str(args.tools / "worker-probe"),
 +                       MESH_LEGACY_HELPER=str(args.tools / "legacy-helper"),
-+                       MESH_BOUNDARY_MIGRATIONS=str(Path(os.environ["MESH_BOUNDARY_MIGRATIONS"]).resolve(strict=True)),
                         MESH_ROLLBACK_MANIFEST=str(args.manifest.resolve()),
                         MESH_WORKER_REGISTRY=str(args.baselines.parent / "retained" / "workers.json"))
      if not Path(environment["MESH_WORKER_REGISTRY"]).is_file():
@@ -628,3 +617,44 @@ index a5337bd8..744710ef 100644
      value["readers"] = readers
      input_path.write_text(json.dumps(value, sort_keys=True) + "\n")
      candidate = root / "documents" / version
+diff --git i/scripts/test-installed-catchup.py w/scripts/test-installed-catchup.py
+index 6870a0eb..925b0dc4 100644
+--- i/scripts/test-installed-catchup.py
++++ w/scripts/test-installed-catchup.py
+@@ -1672,6 +1672,36 @@ class PublicationModeTest(unittest.TestCase):
+                                             helper.resolve(), None, None)
+
+
++class BridgeHelperRetirementTest(unittest.TestCase):
++    def test_darwin_retirement_does_not_query_the_booted_out_job(self):
++        with tempfile.TemporaryDirectory() as temporary:
++            root = Path(temporary)
++            helper_dir = root / "state/update/helper"
++            helper_dir.mkdir(parents=True)
++            service = root / "dev.shaulavo.mesh-update-helper.plist"
++            executable = helper_dir / "image"
++            service.touch()
++            executable.touch()
++            (helper_dir / "current").symlink_to(executable)
++            (helper_dir / "installed.json").write_text(json.dumps(
++                {"servicePath": str(service), "executable": str(executable), "digest": "d"}))
++            manager = Mock(system="Darwin", label="dev.shaulavo.mesh-update-helper")
++            booted_out = []
++            def manager_pid():
++                if booted_out:
++                    raise subprocess.CalledProcessError(113, ["launchctl", "print"])
++                return 42
++            manager.manager_pid.side_effect = manager_pid
++            units = Mock(managers={"helper": manager})
++            units.stop.side_effect = lambda _name: booted_out.append(True)
++            case = SimpleNamespace(units=units, state=root / "state", root=root)
++            with patch.object(installed_native.native_services, "alive", return_value=False):
++                installed_publication.retire_bridge_helper(case, {"pid": 42, "sha256": "d"})
++            units.stop.assert_called_once_with("helper")
++            units.verify_removed.assert_called_once_with(manager)
++            self.assertFalse(service.exists() or executable.exists() or (helper_dir / "installed.json").exists())
++
++
+ def load_tests(loader, tests, _pattern):
+     return unittest.TestSuite((tests, loader.loadTestsFromModule(installed_review_controls),
+                                loader.loadTestsFromModule(installed_listener_controls), loader.loadTestsFromModule(installed_attachment_controls),
