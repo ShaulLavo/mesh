@@ -16,6 +16,29 @@ import (
 	"github.com/shaul/mesh/internal/transport"
 )
 
+type stateCancelAfterWrite struct {
+	*serverTestConn
+	cancel context.CancelFunc
+}
+
+func (c stateCancelAfterWrite) WriteFrame(frame protocol.Frame) error {
+	defer c.cancel()
+	return c.serverTestConn.WriteFrame(frame)
+}
+
+func TestStateWriteKeepsSuccessWhenContextCancelsAfterDelivery(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn := stateCancelAfterWrite{serverTestConn: newServerTestConn(), cancel: cancel}
+	message := protocol.Control{Type: protocol.TypeStateSnapshot, RequestID: "snapshot", StateSnapshot: &protocol.StateSnapshot{}}
+	if err := writeState(ctx, conn, message); err != nil {
+		t.Fatal(err)
+	}
+	if got := decodeServerControl(t, conn.nextWrite(t)); got.Type != message.Type || got.RequestID != message.RequestID {
+		t.Fatalf("delivered message = %+v", got)
+	}
+}
+
 func TestWatchConcurrentSnapshotCommitHasNoLostChange(t *testing.T) {
 	for range 100 {
 		broker := newStateBroker(2, time.Now)

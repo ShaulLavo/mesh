@@ -120,11 +120,11 @@ func writeStatePage(ctx context.Context, conn transport.Conn, read func() (proto
 	if err == nil {
 		err = conn.WriteFrame(frame)
 	}
+	if err == nil {
+		return nil
+	}
 	if err := writeCtx.Err(); err != nil {
 		return fmt.Errorf("daemon: write %s deadline: %w", message.Type, err)
 	}
-	if err != nil {
-		return fmt.Errorf("daemon: write %s: %w", message.Type, err)
-	}
-	return nil
+	return fmt.Errorf("daemon: write %s: %w", message.Type, err)
 }
