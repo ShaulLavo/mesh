@@ -499,15 +499,6 @@ jobs:
         with:
           artifact-ids: ${{ needs.publish.outputs.signed-draft-artifact || '0' }}
           path: ${{ runner.temp }}/publication-draft-input/${{ needs.reserve.outputs.version }}
-      - name: Acquire the exact same-run SOURCE release tool
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEY: ${{ matrix.key }}
-          MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.legacy-tool }}
-          MESH_RELEASE_TOOL_RUN: ${{ github.run_id }}
-          MESH_RELEASE_TOOL_ROLE: source
-          ARTIFACT: ${{ needs.publish.outputs[format('tool-{0}', matrix.key)] }}
-        run: PYTHONPATH=scripts python3 -m fixtures.release_tool download "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$MESH_RELEASE_TOOL_SOURCE" source "$KEY" "$RUNNER_TEMP/release-source-tools" "$ARTIFACT"
       - name: Build reviewed immutable harness verifier and native helper
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -533,6 +524,16 @@ jobs:
           test "$(git rev-parse HEAD)" = "$MESH_LEGACY_TOOL_SHA"
           test -z "$(git status --porcelain)"
           git apply "$GITHUB_WORKSPACE/bridge/scripts/fixtures/legacy-bridge/legacy-tools.patch"
+      # The clean pinned downloader rejects a bridge run; only the patched one accepts it.
+      - name: Acquire the exact same-run SOURCE release tool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ matrix.key }}
+          MESH_RELEASE_TOOL_SOURCE: ${{ needs.reserve.outputs.legacy-tool }}
+          MESH_RELEASE_TOOL_RUN: ${{ github.run_id }}
+          MESH_RELEASE_TOOL_ROLE: source
+          ARTIFACT: ${{ needs.publish.outputs[format('tool-{0}', matrix.key)] }}
+        run: PYTHONPATH=scripts python3 -m fixtures.release_tool download "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$MESH_RELEASE_TOOL_SOURCE" source "$KEY" "$RUNNER_TEMP/release-source-tools" "$ARTIFACT"
       - name: Generate native SOURCE reader packets for the signed draft
         env:
           VERSION: ${{ needs.reserve.outputs.version }}
