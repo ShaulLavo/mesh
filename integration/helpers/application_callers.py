@@ -13,6 +13,7 @@ from terminal_window import eventually, print_diagnostics
 
 
 JOB = 'cat; printf "%s " "$GREETING"; pwd -P'
+GREETING = "fixture-only@application-env"
 # Every CLI reply, accepted or rejected, is checked for credential leaks.
 REPLIES = []
 
@@ -59,11 +60,13 @@ def scenario(fixture):
 
     work = fixture.root / "work"
     (work / "sub").mkdir(parents=True)
-    alice = ctx("alice", "open", "--request-key", "ctx", "--cwd", str(work), "--shell", "sh", "--env", "GREETING=hi")
+    alice_open = ("--request-key", "ctx", "--cwd", str(work), "--shell", "sh",
+                  "--label", "high priority", "--env", f"GREETING={GREETING}")
+    alice = ctx("alice", "open", *alice_open)
     bob = ctx("bob", "open", "--request-key", "ctx", "--cwd", str(work))
     assert alice["contextId"] != bob["contextId"] and alice["envNames"] == ["GREETING"]
-    assert "hi" not in json.dumps(alice)
-    replay = ctx("alice", "open", "--request-key", "ctx", "--cwd", str(work), "--shell", "sh", "--env", "GREETING=hi")
+    assert GREETING not in json.dumps(alice)
+    replay = ctx("alice", "open", *alice_open)
     assert replay["contextId"] == alice["contextId"]
     assert ctx("alice", "open", "--request-key", "ctx", "--cwd", str(work / "sub"), ok=False) == "request.key_conflict"
     assert ctx("bob", "get", alice["contextId"], ok=False) == "context.not_found"
@@ -118,7 +121,7 @@ def scenario(fixture):
     output = mesh(fixture, "session", "logs", *target, *owned, "--stream", "stdout")
     # The job kept the revision it was reserved against: the first directory.
     text = base64.b64decode(output["bytesBase64"]).decode()
-    assert text == f"hi {os.path.realpath(work)}\n", text
+    assert text == f"{GREETING} {os.path.realpath(work)}\n", text
 
     # Equal input in a distinct context is a distinct job; closure keeps receipts.
     second = ctx("alice", "open", "--request-key", "ctx-2", "--cwd", str(work))
