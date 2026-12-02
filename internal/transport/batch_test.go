@@ -13,11 +13,22 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 )
 
+func newBatchingConn(dst Conn, opts BatchOptions) (*BatchingConn, error) {
+	if dst == nil {
+		return nil, fmt.Errorf("transport: nil batching destination")
+	}
+	opts, err := normalizeBatchOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	return &BatchingConn{dst: dst, opts: opts}, nil
+}
+
 func TestBatchingConnCoalescesContiguousOutputAndFlushesBeforeControl(t *testing.T) {
 	t.Parallel()
 
 	dst := &recordingConn{}
-	conn, err := NewBatchingConn(dst, BatchOptions{
+	conn, err := newBatchingConn(dst, BatchOptions{
 		MaxBytes:      32,
 		FlushInterval: time.Hour,
 	})
@@ -58,7 +69,7 @@ func TestBatchingConnFlushesAtSizeAndOnTimer(t *testing.T) {
 	t.Parallel()
 
 	dst := &recordingConn{wrote: make(chan struct{}, 4)}
-	conn, err := NewBatchingConn(dst, BatchOptions{
+	conn, err := newBatchingConn(dst, BatchOptions{
 		MaxBytes:      4,
 		FlushInterval: 10 * time.Millisecond,
 	})
@@ -128,7 +139,7 @@ func TestBatchingConnCloseInterruptsBlockedWrite(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			dst := newCloseUnblocksConn()
-			conn, err := NewBatchingConn(dst, BatchOptions{
+			conn, err := newBatchingConn(dst, BatchOptions{
 				MaxBytes:      32,
 				FlushInterval: time.Millisecond,
 			})
@@ -269,7 +280,7 @@ func TestAdmittedControlRechecksAfterPendingDataFlush(t *testing.T) {
 	resume := func() { unblock.Do(func() { close(release) }) }
 	defer resume()
 	sink := &pausedBatchSink{entered: make(chan struct{}), release: release}
-	batch, err := NewBatchingConn(sink, BatchOptions{FlushInterval: time.Hour})
+	batch, err := newBatchingConn(sink, BatchOptions{FlushInterval: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}

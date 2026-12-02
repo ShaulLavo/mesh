@@ -489,7 +489,7 @@ func convergeTailscale(ctx context.Context, remote remoteHost, request provision
 			}
 			request.Progress(Event{Step: StepProvision, Detail: "start the Tailscale daemon"})
 			command := tailscaleDaemonStartCommand(request.Platform, brewPath)
-			if _, _, err := access.run(ctx, remote, "start the Tailscale daemon", command, nil, false, DiagnosticTailscaleUnavailable); err != nil {
+			if _, err := access.run(ctx, remote, "start the Tailscale daemon", command, nil, false, DiagnosticTailscaleUnavailable); err != nil {
 				return tailscaleObservation{}, false, err
 			}
 			changed = true
@@ -733,9 +733,9 @@ func applyInstallPlan(ctx context.Context, remote remoteHost, plan installPlan, 
 			limits = []remoteOutputLimits{{Stdout: maximumInstallerBytes + 1}}
 		}
 		if step.Privileged {
-			stdout, _, err = access.run(ctx, remote, step.Operation, step.Command, payload, false, DiagnosticTailscaleUnavailable, limits...)
+			stdout, err = access.run(ctx, remote, step.Operation, step.Command, payload, false, DiagnosticTailscaleUnavailable, limits...)
 		} else {
-			stdout, _, err = (privilege{Spec: privilegeSpec{Mode: privilegeRoot}}).run(ctx, remote, step.Operation, step.Command, payload, false, DiagnosticTailscaleUnavailable, limits...)
+			stdout, err = (privilege{Spec: privilegeSpec{Mode: privilegeRoot}}).run(ctx, remote, step.Operation, step.Command, payload, false, DiagnosticTailscaleUnavailable, limits...)
 		}
 		if err != nil {
 			return outcome, installStepFailure(outcome, step, err)
@@ -809,7 +809,7 @@ func runTailscaleUp(ctx context.Context, remote remoteHost, platform Platform, o
 	if withAuth {
 		code = DiagnosticTailscaleLoggedOut
 	}
-	_, _, err := runner.run(ctx, remote, "run tailscale up", step.Command, payload, withAuth, code)
+	_, err := runner.run(ctx, remote, "run tailscale up", step.Command, payload, withAuth, code)
 	if err == nil {
 		return nil
 	}
@@ -838,14 +838,6 @@ func tailscaleUpStep(platform Platform, observation tailscaleObservation, withAu
 	return installStep{Operation: "run tailscale up", Command: cli + " " + arguments, Privileged: true}
 }
 
-func tailscaleUpCommand(platform Platform, observation tailscaleObservation, privilege privilegeSpec, withAuth bool) string {
-	step := tailscaleUpStep(platform, observation, withAuth)
-	if step.Privileged {
-		return privilege.command(step.Command)
-	}
-	return step.Command
-}
-
 func tailscaleDaemonStartCommand(platform Platform, brewPath string) string {
 	if platform.OS == Darwin {
 		return shellQuote(brewPath) + " services start tailscale"
@@ -855,7 +847,7 @@ func tailscaleDaemonStartCommand(platform Platform, brewPath string) string {
 
 func enableUserLingering(ctx context.Context, remote remoteHost, service linuxUserService, access privilege) error {
 	command := "loginctl enable-linger " + shellQuote(service.User)
-	_, _, err := access.run(ctx, remote, "enable remote user lingering", command, nil, false, DiagnosticNoUserLingering)
+	_, err := access.run(ctx, remote, "enable remote user lingering", command, nil, false, DiagnosticNoUserLingering)
 	if err != nil {
 		return err
 	}

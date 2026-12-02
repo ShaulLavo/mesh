@@ -57,6 +57,7 @@ jobs:
           cache: true
           cache_dependency_path: web/app-pill/pnpm-lock.yaml
       - run: pnpm --dir web/app-pill install --frozen-lockfile
+      - run: pnpm --dir web/app-pill run quality
       - run: pnpm --dir web/app-pill build
       - name: Require current embedded assets
         run: git diff --exit-code -- internal/apppill/assets

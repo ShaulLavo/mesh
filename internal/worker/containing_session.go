@@ -31,14 +31,6 @@ func ContainingSessionWorker() (SessionWorkerLocation, bool) {
 	return containingSessionWorkerFromAncestors(os.Getpid(), readAncestorProcess)
 }
 
-// ContainingSessionID finds the session worker above the calling process. New
-// workers also export MESH_SESSION_ID, but walking the bounded parent chain
-// lets an updated client do the right thing inside sessions that were already
-// running when that identity was introduced.
-func ContainingSessionID() string {
-	return containingSessionIDFromAncestors(os.Getpid(), readAncestorProcess)
-}
-
 func containingSessionWorkerFromAncestors(pid int, read ancestorProcessReader) (SessionWorkerLocation, bool) {
 	seen := make(map[int]struct{}, containingSessionAncestorLimit)
 	for range containingSessionAncestorLimit {
@@ -59,28 +51,6 @@ func containingSessionWorkerFromAncestors(pid int, read ancestorProcessReader) (
 		pid = process.parentID
 	}
 	return SessionWorkerLocation{}, false
-}
-
-func containingSessionIDFromAncestors(pid int, read ancestorProcessReader) string {
-	seen := make(map[int]struct{}, containingSessionAncestorLimit)
-	for range containingSessionAncestorLimit {
-		if pid <= 1 {
-			return ""
-		}
-		if _, exists := seen[pid]; exists {
-			return ""
-		}
-		seen[pid] = struct{}{}
-		process, ok := read(pid)
-		if !ok {
-			return ""
-		}
-		if id := SessionIDFromWorkerArgs(process.args); id != "" {
-			return id
-		}
-		pid = process.parentID
-	}
-	return ""
 }
 
 // SessionIDFromWorkerArgs recognises the exact `mesh session-worker --id ID`

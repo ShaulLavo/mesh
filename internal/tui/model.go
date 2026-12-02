@@ -463,7 +463,7 @@ func (m *model) enterSessions(hostIndex int) {
 	}
 }
 
-func (m *model) openHostSessions(hostID string) bool {
+func (m *model) openHostSessions(hostID string) {
 	for index := range m.hosts {
 		if m.hosts[index].id != hostID {
 			continue
@@ -471,9 +471,8 @@ func (m *model) openHostSessions(hostID string) bool {
 		m.list.Select(index)
 		m.enterSessions(index)
 		m.refreshOnInit = true
-		return true
+		return
 	}
-	return false
 }
 
 func (m *model) showHosts() {

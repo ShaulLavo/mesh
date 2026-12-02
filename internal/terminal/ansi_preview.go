@@ -6,16 +6,6 @@ import (
 	"strings"
 )
 
-// PreviewANSIOutput replays raw terminal output on a blank viewport and returns
-// the final rendered cells. It preserves only presentation carried by the ANSI
-// stream; it does not infer styles from the resulting text.
-//
-// A caller replaying a log suffix must treat the result as best effort because
-// the suffix may begin after terminal state that affected its first bytes.
-func PreviewANSIOutput(output []byte, cols, rows int) (Preview, error) {
-	return PreviewANSIOutputAtSize(output, cols, rows, cols, rows)
-}
-
 // PreviewANSIOutputAtSize replays output using the source terminal dimensions,
 // then returns a separately bounded crop. Keeping those dimensions distinct is
 // required for faithful wrapping before a smaller picker preview is requested.

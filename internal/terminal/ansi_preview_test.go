@@ -9,8 +9,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+func previewANSIOutput(output []byte, cols, rows int) (Preview, error) {
+	return PreviewANSIOutputAtSize(output, cols, rows, cols, rows)
+}
+
 func TestPreviewANSIOutputReplaysRawTerminalStylesWithinRequestedViewport(t *testing.T) {
-	preview, err := PreviewANSIOutput(
+	preview, err := previewANSIOutput(
 		[]byte("plain \x1b[1;31mred\x1b[0m\r\n\x1b[48;5;22mwide\u754c\x1b[0m"),
 		12,
 		2,
@@ -52,7 +56,7 @@ func TestPreviewANSIOutputReplaysRawTerminalStylesWithinRequestedViewport(t *tes
 
 func TestPreviewANSIOutputDoesNotInventPresentationForPlainLogs(t *testing.T) {
 	const output = "func main() {\r\n  echo '+ unchanged'\r\n}"
-	preview, err := PreviewANSIOutput([]byte(output), 40, 3)
+	preview, err := previewANSIOutput([]byte(output), 40, 3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +76,7 @@ func TestPreviewANSIOutputDoesNotInventPresentationForPlainLogs(t *testing.T) {
 
 func TestPreviewANSIOutputConsumesControlsAndConcealsTextWithoutChangingWidth(t *testing.T) {
 	output := []byte("A\x1b[8;48;5;22m\u754cx\x1b[0mB\x1b]8;;https://evil.invalid\x07link\x1b]8;;\x07")
-	preview, err := PreviewANSIOutput(output, 20, 1)
+	preview, err := previewANSIOutput(output, 20, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,14 +101,14 @@ func TestPreviewANSIOutputConsumesControlsAndConcealsTextWithoutChangingWidth(t 
 
 func TestPreviewANSIOutputRejectsNonpositiveViewport(t *testing.T) {
 	for _, dimensions := range [][2]int{{0, 1}, {1, 0}, {-1, 1}, {1, -1}} {
-		if _, err := PreviewANSIOutput(nil, dimensions[0], dimensions[1]); err == nil {
-			t.Fatalf("PreviewANSIOutput(%d, %d) error = nil", dimensions[0], dimensions[1])
+		if _, err := previewANSIOutput(nil, dimensions[0], dimensions[1]); err == nil {
+			t.Fatalf("previewANSIOutput(%d, %d) error = nil", dimensions[0], dimensions[1])
 		}
 	}
 }
 
 func TestMatchPreviewStylesRequiresTheCompleteAuthoritativeScreen(t *testing.T) {
-	replayed, err := PreviewANSIOutput([]byte("plain \x1b[32mgreen\x1b[0m\r\nnext"), 20, 2)
+	replayed, err := previewANSIOutput([]byte("plain \x1b[32mgreen\x1b[0m\r\nnext"), 20, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +136,7 @@ func TestMatchPreviewStylesRequiresTheCompleteAuthoritativeScreen(t *testing.T) 
 }
 
 func TestMatchPreviewStylesTrimsOnlyEmulatorBlankCellsAndNeverInventsColor(t *testing.T) {
-	replayed, err := PreviewANSIOutput([]byte("\x1b[44mcolored\x1b[K\x1b[0m"), 12, 1)
+	replayed, err := previewANSIOutput([]byte("\x1b[44mcolored\x1b[K\x1b[0m"), 12, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +148,7 @@ func TestMatchPreviewStylesTrimsOnlyEmulatorBlankCellsAndNeverInventsColor(t *te
 		t.Fatalf("trimmed text = %q, want colored", got)
 	}
 
-	plain, err := PreviewANSIOutput([]byte("func main() {}"), 20, 1)
+	plain, err := previewANSIOutput([]byte("func main() {}"), 20, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

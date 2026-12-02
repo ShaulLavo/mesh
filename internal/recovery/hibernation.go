@@ -3,7 +3,6 @@ package recovery
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -66,12 +65,4 @@ func ReadHibernation(dir string) (Hibernation, error) {
 		return Hibernation{}, err
 	}
 	return hibernation, nil
-}
-
-// RemoveHibernation clears a marker whose stop never happened.
-func RemoveHibernation(dir string) error {
-	if err := os.Remove(filepath.Join(dir, HibernationFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("recovery: remove hibernation marker: %w", err)
-	}
-	return nil
 }

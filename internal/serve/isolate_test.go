@@ -33,7 +33,7 @@ func TestProxyRedirectsBareMountToTrailingSlash(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	handler := mustProxyHandler(t, backend.URL, "/api")
+	handler := mustProxyHandler(t, backend.URL)
 	for path, want := range map[string]string{
 		"/api":     "/api/",
 		"/api?x=1": "/api/?x=1",
@@ -55,7 +55,7 @@ func TestProxyStillForwardsPathsUnderTheMount(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	handler := mustProxyHandler(t, backend.URL, "/api")
+	handler := mustProxyHandler(t, backend.URL)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/", nil))
 	if recorder.Code != http.StatusNoContent {

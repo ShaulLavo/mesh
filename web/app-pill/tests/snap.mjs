@@ -70,8 +70,8 @@ async function drag(page, edge, expanded, size) {
 }
 
 // A fake clock fixes the release velocity at 15px per 8ms, whatever the machine's load.
-async function flick(page, edge, expanded) {
-  await page.evaluate(({ edge, expanded }) => {
+async function flick(page, edge) {
+  await page.evaluate(({ edge }) => {
     const root = document.querySelector('floating-pill').shadowRoot;
     const target = root.querySelector('.dot-target');
     const bounds = target.getBoundingClientRect();
@@ -92,11 +92,11 @@ async function flick(page, edge, expanded) {
     } finally {
       performance.now = now;
     }
-  }, { edge, expanded });
+  }, { edge });
   await settle(page);
 }
 
-async function keyboardDock(page, edge, expanded) {
+async function keyboardDock(page, edge) {
   await page.locator('floating-pill .dot-target').focus();
   await page.keyboard.press(`Alt+${{ top: 'ArrowUp', bottom: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' }[edge]}`);
   await settle(page);
@@ -130,8 +130,8 @@ async function checkOrientation(browser, engine, orientation, size) {
           rests.push([path, result]);
         };
         await drag(page, edge, expanded, size); await record('drag');
-        await flick(page, edge, expanded); await record('flick');
-        await keyboardDock(page, edge, expanded); await record('keyboard');
+        await flick(page, edge); await record('flick');
+        await keyboardDock(page, edge); await record('keyboard');
         await page.setViewportSize({ width: size.width - 1, height: size.height }); await settle(page);
         await page.setViewportSize(size); await settle(page); await record('resize');
         await page.reload(); await page.locator('floating-pill .shell').waitFor(); await settle(page);
@@ -164,7 +164,7 @@ async function checkOrientation(browser, engine, orientation, size) {
       }
     }
     await setExpanded(page, false);
-    await keyboardDock(page, 'bottom', false);
+    await keyboardDock(page, 'bottom');
     await page.evaluate(() => {
       Object.defineProperty(visualViewport, 'height', { configurable: true, value: innerHeight - 120 });
       Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, value: 40 });

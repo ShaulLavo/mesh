@@ -365,7 +365,7 @@ func TestSCPLegacySourceTransfersOnlyFileContents(t *testing.T) {
 	f := newFixture(t)
 	connection := newSSHClient(t, f.registry)
 	session, reader, input := startSCPDownload(t, connection, "scp -f /files/nested/value.txt")
-	assertSCPFileRecord(t, reader, input, "value.txt", "download bytes\x00\xff\n")
+	assertSCPFileRecord(t, reader, input, "download bytes\x00\xff\n")
 	if err := session.Wait(); err != nil {
 		t.Fatalf("SCP transfer exit: %v", err)
 	}
@@ -379,7 +379,7 @@ func TestSCPDownloadsSafeDirectorySymlink(t *testing.T) {
 	connection := newSSHClient(t, f.registry)
 	session, reader, input := startSCPDownload(t, connection, "scp -r -f /files/directory-link")
 	assertSCPHeader(t, reader, input, "D0500 0 directory-link\n")
-	assertSCPFileRecord(t, reader, input, "value.txt", "download bytes\x00\xff\n")
+	assertSCPFileRecord(t, reader, input, "download bytes\x00\xff\n")
 	assertSCPHeader(t, reader, input, "E\n")
 	if err := session.Wait(); err != nil {
 		t.Fatalf("recursive symlink download: %v", err)
@@ -424,7 +424,7 @@ func TestSCPRefusesDirectorySymlinkCycleAndKeepsConnectionAlive(t *testing.T) {
 	assertRead(t, client, "/files/nested/value.txt", "download bytes\x00\xff\n")
 }
 
-func assertSCPFileRecord(t *testing.T, reader *bufio.Reader, input io.Writer, wantName, want string) {
+func assertSCPFileRecord(t *testing.T, reader *bufio.Reader, input io.Writer, want string) {
 	t.Helper()
 	header := readSCPHeader(t, reader, input)
 	var mode uint32
@@ -433,7 +433,7 @@ func assertSCPFileRecord(t *testing.T, reader *bufio.Reader, input io.Writer, wa
 	if _, err := fmt.Sscanf(header, "C%o %d %s", &mode, &size, &name); err != nil {
 		t.Fatalf("invalid SCP header %q: %v", header, err)
 	}
-	if mode&0o222 != 0 || size != len(want) || name != wantName {
+	if mode&0o222 != 0 || size != len(want) || name != "value.txt" {
 		t.Fatalf("SCP header = %q", header)
 	}
 	assertSCPAcknowledge(t, input)
