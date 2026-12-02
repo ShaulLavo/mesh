@@ -327,16 +327,24 @@ func openPolicyFile(dir *os.File, name string, flags int, mode uint32) (*os.File
 		return nil, fmt.Errorf("open policy file: %w", err)
 	}
 	file := os.NewFile(uintptr(fd), name)
-	var stat unix.Stat_t
-	if err = unix.Fstat(fd, &stat); err != nil {
+	if err := validateOpenedPolicyFile(fd, flags); err != nil {
 		_ = file.Close()
-		return nil, fmt.Errorf("inspect policy file: %w", err)
-	}
-	if stat.Mode&unix.S_IFMT != unix.S_IFREG || int(stat.Uid) != os.Geteuid() || stat.Nlink != 1 || stat.Mode&0077 != 0 {
-		_ = file.Close()
-		return nil, errors.New("policy files must be private regular files owned by this user with one link")
+		return nil, err
 	}
 	return file, nil
+}
+
+func validateOpenedPolicyFile(fd, flags int) error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return fmt.Errorf("inspect policy file: %w", err)
+	}
+	// An atomic publication can unlink the old read-only snapshot after open.
+	validLinks := stat.Nlink == 1 || (stat.Nlink == 0 && flags&unix.O_ACCMODE == unix.O_RDONLY)
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG || int(stat.Uid) != os.Geteuid() || !validLinks || stat.Mode&0077 != 0 {
+		return errors.New("policy files must be private regular files owned by this user with one link")
+	}
+	return nil
 }
 func readPolicyFile(dir *os.File, name string, limit int64) ([]byte, error) {
 	file, err := openPolicyFile(dir, name, unix.O_RDONLY, 0)
