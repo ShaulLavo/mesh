@@ -1,30 +1,13 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { mkdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium, webkit } from 'playwright';
-import { fixturePage } from './fixture.mjs';
+import { startFixtureServer, withFixturePage } from './fixture.mjs';
 
-const assets = process.env.MESH_PILL_ASSETS ? new URL(`file://${resolve(process.env.MESH_PILL_ASSETS)}/`) : new URL('../../../internal/apppill/assets/', import.meta.url);
-const artifacts = process.env.MESH_PILL_ARTIFACTS_DIR;
-if (artifacts) await mkdir(resolve(artifacts), { recursive: true });
-const script = await readFile(new URL('pill.js', assets));
-const stylesheet = await readFile(new URL('pill.css', assets));
+const assets = process.env.MESH_PILL_ASSETS ? new URL(`file://${resolve(process.env.MESH_PILL_ASSETS)}/`) : undefined;
+const { origin, artifacts, close } = await startFixtureServer({ assets });
 const DOT_LINE = 38;
 const TARGET = 44;
 const GAP = 16;
-
-let origin;
-const server = createServer((request, response) => {
-  response.setHeader('Cache-Control', 'no-store');
-  if (request.url === '/pill.js') { response.setHeader('Content-Type', 'application/javascript'); response.end(script); return; }
-  if (request.url === '/pill.css') { response.setHeader('Content-Type', 'text/css'); response.end(stylesheet); return; }
-  response.setHeader('Content-Type', 'text/html; charset=utf-8');
-  response.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-test'; style-src ${origin}/pill.css`);
-  response.end(fixturePage());
-});
-await new Promise((resolveListen, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolveListen); });
-origin = `http://127.0.0.1:${server.address().port}`;
 
 const measure = page => page.evaluate(() => {
   const root = document.querySelector('floating-pill').shadowRoot;
@@ -110,12 +93,7 @@ async function setExpanded(page, expanded) {
 }
 
 async function checkOrientation(browser, engine, orientation, size) {
-  const context = await browser.newContext({ viewport: size, hasTouch: true, deviceScaleFactor: 2 });
-  try {
-    const page = await context.newPage();
-    page.setDefaultTimeout(5000);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+  await withFixturePage(browser, { viewport: size, hasTouch: true, deviceScaleFactor: 2 }, async (page, errors) => {
     await page.goto(origin);
     await page.locator('floating-pill .shell').waitFor();
     await settle(page);
@@ -175,9 +153,7 @@ async function checkOrientation(browser, engine, orientation, size) {
     assert(Math.abs(shifted.target.bottom + TARGET / 2 - DOT_LINE) < 0.5, `${engine} ${orientation}: a Safari toolbar keeps the dot ${DOT_LINE}px above the visible bottom, got ${shifted.target.bottom + TARGET / 2}`);
     assert.deepEqual(errors, [], 'The pill must not throw browser errors');
     console.log(`${engine} ${orientation}: one rest position per edge and state after drag, flick, keyboard, resize and reload`);
-  } finally {
-    await context.close();
-  }
+  });
 }
 
 const anchorOf = page => page.evaluate(() => {
@@ -200,12 +176,7 @@ const release = page => page.evaluate(() => {
 });
 
 async function checkAnchoring(browser, engine, reducedMotion) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion });
-  try {
-    const page = await context.newPage();
-    page.setDefaultTimeout(5000);
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+  await withFixturePage(browser, { viewport: { width: 390, height: 844 }, hasTouch: true, reducedMotion }, async (page, errors) => {
     const navigations = [];
     page.on('request', request => { if (new URL(request.url()).pathname === '/details') navigations.push(request.url()); });
     await page.goto(origin);
@@ -299,9 +270,7 @@ async function checkAnchoring(browser, engine, reducedMotion) {
     await page.waitForURL(`${origin}/details`);
     assert.deepEqual(errors, [], 'The pill must not throw browser errors');
     console.log(`${label}: corner drags keep the dot, a tap mid-snap keeps the anchor, and a quick second tap reverses the morph`);
-  } finally {
-    await context.close();
-  }
+  });
 }
 
 try {
@@ -318,5 +287,5 @@ try {
     }
   }
 } finally {
-  await new Promise((resolveClose, reject) => server.close(error => error ? reject(error) : resolveClose()));
+  await close();
 }

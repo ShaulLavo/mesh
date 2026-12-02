@@ -642,10 +642,14 @@ func TestApplyAPTInstallPlanSucceedsWithBoundedDownloads(t *testing.T) {
 		}
 		switch index {
 		case 0:
-			assertOutputLimits(t, limits, maximumRepositoryAssetBytes+1)
+			if want := []remoteOutputLimits{{Stdout: maximumRepositoryAssetBytes + 1}}; !reflect.DeepEqual(limits, want) {
+				t.Fatalf("output limits = %#v, want %#v", limits, want)
+			}
 			return key, nil, nil
 		case 1:
-			assertOutputLimits(t, limits, maximumRepositoryAssetBytes+1)
+			if want := []remoteOutputLimits{{Stdout: maximumRepositoryAssetBytes + 1}}; !reflect.DeepEqual(limits, want) {
+				t.Fatalf("output limits = %#v, want %#v", limits, want)
+			}
 			return list, nil, nil
 		case 3:
 			assertReaderContents(t, stdin, string(key))
@@ -680,7 +684,9 @@ func TestApplyPinnedInstallerSucceedsAfterChecksumWithBoundedDownload(t *testing
 			if command != "wget -q --tries=4 --waitretry=2 --timeout=30 -O- 'https://example.invalid/installer.sh'" || stdin != nil {
 				t.Fatalf("download command = %q, stdin = %v", command, stdin)
 			}
-			assertOutputLimits(t, limits, maximumInstallerBytes+1)
+			if want := []remoteOutputLimits{{Stdout: maximumInstallerBytes + 1}}; !reflect.DeepEqual(limits, want) {
+				t.Fatalf("output limits = %#v, want %#v", limits, want)
+			}
 			return installer, nil, nil
 		case 2:
 			if command != "/bin/sh -s" || len(limits) != 0 {
@@ -708,7 +714,9 @@ func TestApplyPinnedInstallerRejectsOversizedDownloadBeforeMutation(t *testing.T
 	commands := 0
 	remote := &stubRemote{runWithLimits: func(_ string, _ io.Reader, limits []remoteOutputLimits) ([]byte, []byte, error) {
 		commands++
-		assertOutputLimits(t, limits, maximumInstallerBytes+1)
+		if want := []remoteOutputLimits{{Stdout: maximumInstallerBytes + 1}}; !reflect.DeepEqual(limits, want) {
+			t.Fatalf("output limits = %#v, want %#v", limits, want)
+		}
 		return bytes.Repeat([]byte("x"), maximumInstallerBytes+1), nil, nil
 	}}
 	_, err := applyInstallPlan(context.Background(), remote, installPlan{
@@ -999,15 +1007,6 @@ func tailscaleUpCommand(platform Platform, observation tailscaleObservation, pri
 		return privilege.command(step.Command)
 	}
 	return step.Command
-}
-
-//nolint:unparam // distinct download limit constants currently share the same 1 MiB cap
-func assertOutputLimits(t *testing.T, got []remoteOutputLimits, stdout int) {
-	t.Helper()
-	want := []remoteOutputLimits{{Stdout: stdout}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("output limits = %#v, want %#v", got, want)
-	}
 }
 
 func noninteractiveSudoProbe() []byte {

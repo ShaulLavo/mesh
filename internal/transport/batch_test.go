@@ -14,9 +14,6 @@ import (
 )
 
 func newBatchingConn(dst Conn, opts BatchOptions) (*BatchingConn, error) {
-	if dst == nil {
-		return nil, fmt.Errorf("transport: nil batching destination")
-	}
 	opts, err := normalizeBatchOptions(opts)
 	if err != nil {
 		return nil, err

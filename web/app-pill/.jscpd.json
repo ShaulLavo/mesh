@@ -1,5 +1,5 @@
 {
-  "path": ["src"],
+  "path": ["src", "tests", "vite.config.ts"],
   "format": ["tsx", "typescript", "javascript"],
   "minLines": 6,
   "minTokens": 60,
