@@ -101,7 +101,10 @@ func (m *demandManager) checkAttributedListeners(
 	}
 	verified, err := m.verifyListeners(ctx, processes, ports)
 	if errors.Is(pidErr, worker.ErrCommandGone) {
-		return nil, false, errors.New("command exited before listener attribution")
+		// The worker reaps the command before it records why it exited, and
+		// that record can take a durable write. Keep polling: the session's
+		// exit, with its status, ends the wait.
+		return nil, false, nil
 	}
 	var fault sockdiag.ListenerFault
 	if errors.As(err, &fault) {
