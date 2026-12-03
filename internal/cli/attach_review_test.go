@@ -129,6 +129,7 @@ func TestCancelledAttachmentBindingDependsOnAcknowledgement(t *testing.T) {
 					}
 				}
 				ready := make(chan *bindingCancelConn, 1)
+				abort := make(chan struct{})
 				dial := func(ctx context.Context, record HostRecord) (transport.Conn, error) {
 					conn, err := host.dial(ctx, record)
 					if err != nil {
@@ -140,7 +141,7 @@ func TestCancelledAttachmentBindingDependsOnAcknowledgement(t *testing.T) {
 					}
 					attachment := &bindingCancelConn{cancelCommandAttachConn: &cancelCommandAttachConn{
 						commandTestConn: conn.(*commandTestConn), stage: stage,
-						entered: make(chan struct{}), closed: make(chan struct{}),
+						abort: abort, closed: make(chan struct{}),
 					}, processed: make(chan struct{})}
 					host.attachStart = func() { ready <- attachment }
 					return attachment, nil
@@ -158,7 +159,7 @@ func TestCancelledAttachmentBindingDependsOnAcknowledgement(t *testing.T) {
 				command := NewCommand(Dependencies{DialHost: dial, DialControl: dial, Stdin: input, Stdout: output, Stderr: output,
 					Terminal: fakeTerminal(key), Containment: func(context.Context) []protocol.SessionIdentity { return nil }})
 				command.SetArgs([]string{"pc", "-r", "--raw"})
-				cancel, done := startCancelableAttachCommand(t, command)
+				cancel, done := startCancelableAttachCommand(t, command, abort, writer)
 				attachment := awaitAttachCommandStart(t, ready, done)
 				if acknowledged {
 					select {

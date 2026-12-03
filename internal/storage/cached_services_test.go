@@ -82,6 +82,38 @@ func TestReplaceCachedServicesRejectsInvalidRowsBeforeChangingCache(t *testing.T
 	}
 }
 
+func TestCanceledCachedServiceReplacementSkipsCommitPreparation(t *testing.T) {
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tx, release, err := store.beginCatalogWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback() //nolint:errcheck // cancellation rolls back the staged replacement
+	host := Host{ID: "host-1", MeshIdentity: "identity", LastSeenAt: time.Now()}
+	values, err := hostParams(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageCachedServiceReplacement(ctx, store.queries.WithTx(tx), values, nil); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	prepare := func() error {
+		t.Error("canceled replacement ran commit preparation")
+		return nil
+	}
+	if err := commitCachedServiceReplacement(ctx, tx, prepare); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled replacement commit = %v", err)
+	}
+}
+
 func TestReplaceCachedServicesRollsBackAtGlobalBound(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(ctx, filepath.Join(t.TempDir(), "mesh.db"))

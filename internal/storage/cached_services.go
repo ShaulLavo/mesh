@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -42,15 +43,23 @@ func (s *Store) ReplaceCachedServices(ctx context.Context, host Host, services [
 	if err := stageCachedServiceReplacement(ctx, s.queries.WithTx(tx), hostValues, rows); err != nil {
 		return err
 	}
+	if err := commitCachedServiceReplacement(ctx, tx, prepareCommit); err != nil {
+		return fmt.Errorf("storage: commit cached services for host %s: %w", host.ID, err)
+	}
+	return nil
+}
+
+func commitCachedServiceReplacement(ctx context.Context, tx *sql.Tx, prepareCommit func() error) error {
+	// database/sql can roll back the staged replacement as soon as the caller cancels.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("cached-service transaction context ended: %w", err)
+	}
 	if prepareCommit != nil {
 		if err := prepareCommit(); err != nil {
 			return fmt.Errorf("storage: prepare cached-service commit: %w", err)
 		}
 	}
-	if err := commitTx(ctx, tx); err != nil {
-		return fmt.Errorf("storage: commit cached services for host %s: %w", host.ID, err)
-	}
-	return nil
+	return commitTx(ctx, tx)
 }
 
 func stageCachedServiceReplacement(ctx context.Context, queries *dbsqlc.Queries, host dbsqlc.UpsertHostParams, rows []dbsqlc.UpsertCachedServiceParams) error {
