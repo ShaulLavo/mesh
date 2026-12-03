@@ -285,10 +285,11 @@ func (f *nativePipeDaemon) readLogs(t *testing.T, req protocol.Control) *protoco
 }
 
 // pollLogs reads an execution.logs page until done accepts it. It reads
-// again after state.unavailable, the retryable reply to a lock that stayed
-// busy past its wait, which a loaded host gives whenever a durable write
-// holds that lock long enough. A read changes nothing, so asking again is
-// safe. One deadline bounds every read, the one in flight included.
+// again after a state.unavailable error, the retryable reply to a lock that
+// stayed busy past its wait, which a loaded host gives whenever a durable
+// write holds that lock long enough. A read changes nothing, so asking again
+// is safe. Any other error, or a success without a page, fails at once. One
+// deadline bounds every read, the one in flight included.
 func (f *nativePipeDaemon) pollLogs(t *testing.T, req protocol.Control, done func(*protocol.ExecutionPage) bool) *protocol.ExecutionPage {
 	t.Helper()
 	if req.Type != protocol.TypeExecutionLogs {
@@ -297,11 +298,17 @@ func (f *nativePipeDaemon) pollLogs(t *testing.T, req protocol.Control, done fun
 	deadline := time.Now().Add(testHangCap)
 	for {
 		reply, err := f.exchangeUntil(req, deadline)
-		retry := err == nil && reply.ErrorCode == stateUnavailableCode
-		if err != nil || (reply.Type == protocol.TypeError && !retry) {
-			t.Fatalf("%s: %+v, %v", req.Type, reply, err)
+		if err != nil {
+			t.Fatalf("%s: %v", req.Type, err)
 		}
-		if !retry && reply.ExecutionPage != nil && done(reply.ExecutionPage) {
+		unavailable := reply.Type == protocol.TypeError && reply.ErrorCode == stateUnavailableCode
+		if reply.Type == protocol.TypeError && !unavailable {
+			t.Fatalf("%s: %+v", req.Type, reply)
+		}
+		if !unavailable && reply.ExecutionPage == nil {
+			t.Fatalf("%s answered without a page: %+v", req.Type, reply)
+		}
+		if !unavailable && done(reply.ExecutionPage) {
 			return reply.ExecutionPage
 		}
 		if time.Now().After(deadline) {

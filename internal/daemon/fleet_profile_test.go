@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -196,75 +197,80 @@ func TestFleetDeliveryBackoffRestartAndMembership(t *testing.T) {
 		t.Fatal("removed member retained")
 	}
 }
+
+// The bubble's clock moves only once every goroutine in it waits, so the
+// contention below does not depend on how the scheduler orders the settles.
 func TestFleetDeliveryAdoptedCurrentSchedulesRelay(t *testing.T) {
-	f := newDeliveryFixture(t, 2)
-	host, key, err := identity.LoadPrivate(f.state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	clock := time.Now().UTC()
-	f.controller.now = func() time.Time { return clock }
-	next, err := hostprofile.SignFleet(hostprofile.Editable{SchemaVersion: 1, Instructions: "owner resolves divergence"}, "fixture", 2, clock, host.ID, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The relay member's settle holds the store's lock past its wait budget,
-	// as a sibling's durable writes on a slow disk do, while the other member
-	// returns the newer Current.
-	held := &heldFleetStore{fleetStore: f.controller.store, t: t, lock: filepath.Join(f.state, "fleet", ".lock"), holder: f.hosts[1].ID, holding: make(chan struct{}), waiting: make(chan struct{})}
-	f.controller.store = held
-	var relayed atomic.Uint64
-	f.controller.call = func(_ context.Context, member hostprofile.FleetMember, input hostprofile.PutRequest, output *hostprofile.PutResult) error {
-		doc := input.Document
-		result := hostprofile.PutResult{Outcome: hostprofile.Applied, Revision: doc.Revision, Digest: doc.Digest()}
-		if member.ID == f.hosts[0].ID {
-			held.awaitHolding()
-			result = hostprofile.PutResult{Outcome: hostprofile.Older, Revision: next.Revision, Digest: next.Digest(), Current: &next}
+	synctest.Test(t, func(t *testing.T) {
+		f := newDeliveryFixture(t, 2)
+		host, key, err := identity.LoadPrivate(f.state)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if member.ID == f.hosts[1].ID {
-			relayed.Store(doc.Revision)
+		clock := time.Now().UTC()
+		f.controller.now = func() time.Time { return clock }
+		next, err := hostprofile.SignFleet(hostprofile.Editable{SchemaVersion: 1, Instructions: "owner resolves divergence"}, "fixture", 2, clock, host.ID, key)
+		if err != nil {
+			t.Fatal(err)
 		}
-		*output = result
-		return nil
-	}
-	if err := f.controller.cycle(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	f.controller.store = held.fleetStore
-	out := deliveryResult(t, f)
-	if out.Digest != next.Digest() || relayed.Load() != f.doc.Revision {
-		t.Fatal("newer Current was not adopted during the old delivery batch", out, relayed.Load())
-	}
-	for _, member := range out.Members {
-		if member.HostID == f.hosts[1].ID && (member.State != hostprofile.Pending || member.LastError != nil) {
-			t.Fatal("new document relay was not freshly queued", member)
+		// The relay member's settle holds the store's lock past its wait budget,
+		// as a sibling's durable writes on a slow disk do, while the other member
+		// returns the newer Current.
+		held := &heldFleetStore{fleetStore: f.controller.store, t: t, lock: filepath.Join(f.state, "fleet", ".lock"), holder: f.hosts[1].ID, holding: make(chan struct{})}
+		f.controller.store = held
+		var relayed atomic.Uint64
+		f.controller.call = func(_ context.Context, member hostprofile.FleetMember, input hostprofile.PutRequest, output *hostprofile.PutResult) error {
+			doc := input.Document
+			result := hostprofile.PutResult{Outcome: hostprofile.Applied, Revision: doc.Revision, Digest: doc.Digest()}
+			if member.ID == f.hosts[0].ID {
+				held.awaitHolding()
+				result = hostprofile.PutResult{Outcome: hostprofile.Older, Revision: next.Revision, Digest: next.Digest(), Current: &next}
+			}
+			if member.ID == f.hosts[1].ID {
+				relayed.Store(doc.Revision)
+			}
+			*output = result
+			return nil
 		}
-	}
-	// The owner's later push is unchanged after Current adoption and cannot wake the loop.
-	data, err := json.Marshal(hostprofile.PutRequest{Document: next})
-	if err != nil {
-		t.Fatal(err)
-	}
-	accepted, err := f.controller.Put(t.Context(), data)
-	if err != nil || accepted.(hostprofile.PutResult).Outcome != hostprofile.Unchanged {
-		t.Fatal(accepted, err)
-	}
-	select {
-	case <-f.controller.poke:
-	default:
-		t.Fatal("adopted newer Current left the relay pending until the 30-second poll")
-	}
-	if err := f.controller.cycle(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if relayed.Load() != next.Revision {
-		t.Fatal("prior-digest retry blocked the new document", relayed.Load())
-	}
-	for _, member := range deliveryResult(t, f).Members {
-		if member.State != hostprofile.Delivered {
-			t.Fatal("new document did not settle", member)
+		if err := f.controller.cycle(t.Context()); err != nil {
+			t.Fatal(err)
 		}
-	}
+		f.controller.store = held.fleetStore
+		out := deliveryResult(t, f)
+		if out.Digest != next.Digest() || relayed.Load() != f.doc.Revision {
+			t.Fatal("newer Current was not adopted during the old delivery batch", out, relayed.Load())
+		}
+		for _, member := range out.Members {
+			if member.HostID == f.hosts[1].ID && (member.State != hostprofile.Pending || member.LastError != nil) {
+				t.Fatal("new document relay was not freshly queued", member)
+			}
+		}
+		// The owner's later push is unchanged after Current adoption and cannot wake the loop.
+		data, err := json.Marshal(hostprofile.PutRequest{Document: next})
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted, err := f.controller.Put(t.Context(), data)
+		if err != nil || accepted.(hostprofile.PutResult).Outcome != hostprofile.Unchanged {
+			t.Fatal(accepted, err)
+		}
+		select {
+		case <-f.controller.poke:
+		default:
+			t.Fatal("adopted newer Current left the relay pending until the 30-second poll")
+		}
+		if err := f.controller.cycle(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if relayed.Load() != next.Revision {
+			t.Fatal("prior-digest retry blocked the new document", relayed.Load())
+		}
+		for _, member := range deliveryResult(t, f).Members {
+			if member.State != hostprofile.Delivered {
+				t.Fatal("new document did not settle", member)
+			}
+		}
+	})
 }
 
 // fleetLockBudget is how long a fleet store write waits for its lock; the
@@ -279,14 +285,11 @@ type heldFleetStore struct {
 	lock    string
 	holder  string
 	holding chan struct{}
-	waiting chan struct{}
 }
 
 func (s *heldFleetStore) Settle(ctx context.Context, digest, member string, outcome hostprofile.Outcome, scope hostprofile.FleetScope) (hostprofile.FleetWrite, error) {
 	if member == s.holder {
 		s.hold()
-	} else {
-		close(s.waiting)
 	}
 	settled, err := s.fleetStore.Settle(ctx, digest, member, outcome, scope)
 	if err != nil {
@@ -295,28 +298,36 @@ func (s *heldFleetStore) Settle(ctx context.Context, digest, member string, outc
 	return settled, nil
 }
 
-// hold keeps the lock past the store's wait budget after another settle
-// starts. Settles that run one at a time never start during it, so then it
-// gives up after one budget.
+// hold keeps the lock for twice the store's wait budget. Inside a synctest
+// bubble that time passes only while every other goroutine waits too, so a
+// settle that runs beside this one spends its whole lock wait inside it.
 func (s *heldFleetStore) hold() {
-	file, err := os.OpenFile(s.lock, os.O_RDWR, 0) //nolint:gosec // the test's own state directory
+	file, err := takeFleetLock(s.lock)
 	if err != nil {
 		s.t.Error(err)
 		close(s.holding)
 		return
 	}
 	defer func() { _ = file.Close() }()
-	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
-		s.t.Error(err)
-	}
 	close(s.holding)
-	select {
-	case <-s.waiting:
-		time.Sleep(fleetLockBudget + 500*time.Millisecond)
-	case <-time.After(fleetLockBudget):
-	}
+	time.Sleep(2 * fleetLockBudget)
 }
 
+// takeFleetLock takes the lock without waiting: nothing else holds it yet,
+// so a busy lock fails the fixture at once.
+func takeFleetLock(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // the test's own state directory
+	if err != nil {
+		return nil, fmt.Errorf("open the fleet lock: %w", err)
+	}
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("take the fleet lock: %w", err)
+	}
+	return file, nil
+}
+
+// awaitHolding returns once the holder has the lock.
 func (s *heldFleetStore) awaitHolding() {
 	select {
 	case <-s.holding:

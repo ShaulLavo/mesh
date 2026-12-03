@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -186,9 +187,9 @@ func TestInlinePagesOfAJobFinishedAfterItsWaitMatchSeparateReads(t *testing.T) {
 		delete(want, inline.Stream)
 		logs := boundPipeRequest(protocol.TypeExecutionLogs, receipt)
 		logs.Stream, logs.MaxBytes = inline.Stream, 64
-		page := f.readLogs(t, logs)
-		if !bytes.Equal(page.Bytes, inline.Bytes) || page.EOF != inline.EOF || page.StreamClosed != inline.StreamClosed || page.CloseReason != inline.CloseReason {
-			t.Fatalf("inline %s page %+v differs from a separate read %+v", inline.Stream, inline, page)
+		// The whole page, cursors and binding included, as a separate read reports it.
+		if page := f.readLogs(t, logs); !reflect.DeepEqual(*page, inline) {
+			t.Fatalf("inline %s page %+v differs from a separate read %+v", inline.Stream, inline, *page)
 		}
 	}
 }
