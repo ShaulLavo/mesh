@@ -350,6 +350,10 @@ func (r Receipt) validatePhase() error {
 	}
 	return nil
 }
+
+// AttemptDir is the directory under state that holds b's attempt records.
+func AttemptDir(state string, b Binding) string { return filepath.Join(state, attempt(b, "")) }
+
 func attempt(b Binding, name string) string {
 	return filepath.Join("execution", "attempts", b.Reservation.Instance, name)
 }

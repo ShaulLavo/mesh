@@ -63,7 +63,20 @@ def create(fixture, key, command, stdin="closed"):
 
 
 def wait(fixture, job, millis=20000):
-    reply = exchange(fixture, bound("wait", job, timeoutMillis=millis), timeout=millis / 1000 + 10)
+    """Wait for the job's result, asking again while it is still live.
+
+    A pipe job's output reaches disk through synced capture commits, so how
+    long a job runs depends on the disk. A `timed_out` answer for a live job
+    is a correct reply, and a client is meant to wait again. The only limit
+    here is a hang cap.
+    """
+    request = bound("wait", job, timeoutMillis=millis)
+    deadline = time.monotonic() + 180
+    while True:
+        reply = exchange(fixture, request, timeout=millis / 1000 + 10)
+        live = reply.get("executionWait") == "timed_out" and receipt(reply)["phase"] == "live"
+        if not live or time.monotonic() > deadline:
+            break
     assert reply.get("executionWait") == "completed", reply
     done = receipt(reply)
     assert done["kind"] == "pipe", done

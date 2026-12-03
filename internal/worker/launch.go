@@ -23,8 +23,15 @@ import (
 )
 
 const (
+	// workerReadyTimeout is how long a launching worker may go without durable
+	// progress before its launch outcome is reported unknown.
 	workerReadyTimeout = 5 * time.Second
-	sessionIDAttempts  = 16
+	// workerReadyLimit caps a launch that keeps making progress. An execution
+	// worker makes about a dozen sequential durable writes before it
+	// publishes, so a slow disk can need more than workerReadyTimeout in all.
+	// The CLI gives a whole create 40 seconds.
+	workerReadyLimit  = 30 * time.Second
+	sessionIDAttempts = 16
 )
 
 // LaunchConfig describes a detached worker process. SessionsDir is explicit so
@@ -174,7 +181,8 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 	// worker removes it only after metadata and the socket are both ready.
 	cleanupReserved = false
 
-	if err := waitForWorker(dir, cmp.Or(cfg.ReadyTimeout, workerReadyTimeout), process, notice); err != nil {
+	ready := readinessWait{idle: cmp.Or(cfg.ReadyTimeout, workerReadyTimeout), limit: workerReadyLimit, progress: launchProgressDirs(cfg, dir)}
+	if err := waitForWorker(dir, ready, process, notice); err != nil {
 		return Launched{}, &StartedError{ID: id, Err: fmt.Errorf("launch worker %s: readiness (see %s): %w", id, logPath, err)}
 	}
 	meta, err := ReadMeta(dir)
@@ -264,11 +272,48 @@ func launchSessionDir(cfg LaunchConfig) (string, string, error) {
 	return ref.ID, dir, nil
 }
 
+// readinessWait bounds a launch. The worker may go idle without durable
+// progress in any progress directory, and the whole wait may last limit when
+// that is longer. A zero limit allows idle in all.
+type readinessWait struct {
+	idle     time.Duration
+	limit    time.Duration
+	progress []string
+}
+
+// launchProgressDirs names the directories a launching worker publishes its
+// durable records into: its session directory and, for an execution, the
+// attempt directory that holds its claim, captures and start record.
+func launchProgressDirs(cfg LaunchConfig, dir string) []string {
+	if cfg.Execution == nil {
+		return []string{dir}
+	}
+	return []string{dir, execution.AttemptDir(filepath.Dir(cfg.SessionsDir), *cfg.Execution)}
+}
+
+// progressMark lists the entries of every progress directory. Each durable
+// record a launching worker publishes adds a name, so a changed mark is
+// progress. An unreadable directory contributes nothing.
+func progressMark(dirs []string) string {
+	var mark strings.Builder
+	for _, dir := range dirs {
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			mark.WriteString(entry.Name())
+			mark.WriteByte(0)
+		}
+		mark.WriteByte('/')
+	}
+	return mark.String()
+}
+
 // waitForWorker polls until the worker has published itself, and checks at
 // once when notice closes, as a standby's publication notice does.
-func waitForWorker(dir string, timeout time.Duration, process *os.Process, notice <-chan struct{}) error {
+func waitForWorker(dir string, wait readinessWait, process *os.Process, notice <-chan struct{}) error {
 	started := time.Now()
-	deadline := started.Add(timeout)
+	limit := started.Add(max(wait.limit, wait.idle))
+	mark := progressMark(wait.progress)
+	deadline := earlier(started.Add(wait.idle), limit)
 	// A worker that publishes quickly is ready within milliseconds, so poll
 	// fast at first and settle at the steady interval.
 	pause := time.Millisecond
@@ -293,12 +338,24 @@ func waitForWorker(dir string, timeout time.Duration, process *os.Process, notic
 			phase = "launch-marker-present"
 			markerErr = fmt.Errorf("worker is still publishing state")
 		}
-		if time.Now().After(deadline) {
+		now := time.Now()
+		if next := progressMark(wait.progress); next != mark {
+			mark = next
+			deadline = earlier(now.Add(wait.idle), limit)
+		}
+		if now.After(deadline) {
 			return readinessTimeout(dir, process, started, deadline, phase, markerErr)
 		}
 		notice = sleepOrNotice(pause, notice)
 		pause = min(pause*2, 20*time.Millisecond)
 	}
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // sleepOrNotice waits pause or until notice closes, and returns the notice

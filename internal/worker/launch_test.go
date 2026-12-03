@@ -2,16 +2,20 @@ package worker
 
 import (
 	"errors"
+	"fmt"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/recovery"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func TestLaunchDetachedRejectsInvalidConfigBeforeCreatingState(t *testing.T) {
@@ -185,14 +189,14 @@ func TestWaitForWorkerAcceptsAWorkerThatAlreadyFinished(t *testing.T) {
 	if err := WriteMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForWorker(dir, 50*time.Millisecond, nil, nil); err == nil {
+	if err := waitForWorker(dir, readinessWait{idle: 50 * time.Millisecond}, nil, nil); err == nil {
 		t.Fatal("a published worker with no socket and no exit counted as ready")
 	}
 	meta.State, meta.ExitCode, meta.ExitedAt = StateExited, &code, &now
 	if err := WriteMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForWorker(dir, time.Second, nil, nil); err != nil {
+	if err := waitForWorker(dir, readinessWait{idle: time.Second}, nil, nil); err != nil {
 		t.Fatalf("a worker that recorded its exit before the dial: %v", err)
 	}
 }
@@ -215,4 +219,68 @@ func testReservationReference(t *testing.T, root, id string) *session.Reservatio
 		t.Fatal(err)
 	}
 	return &ref
+}
+
+// A launch on a slow disk publishes its durable records one by one. Each
+// record restarts the idle allowance, so the launch is ready even though the
+// whole publication takes longer than one allowance.
+func TestWaitForWorkerAllowsProgressBeyondIdleAllowance(t *testing.T) {
+	dir := testenv.SocketTempDir(t)
+	progress := filepath.Join(dir, "attempt")
+	if err := os.Mkdir(progress, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	published := make(chan error, 1)
+	go func() {
+		for step := range 8 {
+			time.Sleep(25 * time.Millisecond)
+			if err := os.WriteFile(filepath.Join(progress, fmt.Sprintf("record-%d", step)), nil, 0o600); err != nil {
+				published <- err
+				return
+			}
+		}
+		listener, err := net.Listen("unix", paths.Socket(dir))
+		if err != nil {
+			published <- err
+			return
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		published <- os.Remove(paths.Launching(dir))
+	}()
+	wait := readinessWait{idle: 100 * time.Millisecond, limit: time.Minute, progress: []string{dir, progress}}
+	if err := waitForWorker(dir, wait, nil, nil); err != nil {
+		t.Fatalf("progressing launch reported as stuck: %v", err)
+	}
+	if err := <-published; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Progress never extends a launch past its limit.
+func TestWaitForWorkerStopsProgressAtLimit(t *testing.T) {
+	dir := testenv.SocketTempDir(t)
+	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for step := 0; ; step++ {
+			select {
+			case <-stop:
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("record-%d", step)), nil, 0o600)
+		}
+	}()
+	defer func() { close(stop); <-done }()
+	err := waitForWorker(dir, readinessWait{idle: 200 * time.Millisecond, limit: 400 * time.Millisecond, progress: []string{dir}}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "phase=launch-marker-present") {
+		t.Fatalf("endless progress = %v, want a readiness timeout at the limit", err)
+	}
 }

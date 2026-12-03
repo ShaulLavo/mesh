@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,5 +114,81 @@ func dialWorkerWhenReady(t *testing.T, socketPath string) net.Conn {
 			t.Fatalf("dial worker socket: %v", err)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A client that returns as soon as it reads the exit frame, like `mesh` does
+// before a script runs `mesh logs` or removes the state directory, must find
+// the outcome and scrollback already on disk.
+func TestWorkerRecordsExitBeforeAnnouncingIt(t *testing.T) {
+	root := testenv.SocketTempDir(t)
+	dir := filepath.Join(root, "s")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stop := filepath.Join(root, "stop")
+	done := make(chan error, 1)
+	go func() {
+		_, err := Run(Config{
+			ID: "7K3E", Dir: dir, Cwd: root, Cols: 80, Rows: 24,
+			Env:     []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=C"},
+			Command: []string{"/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01; done; printf 'recorded-before-exit\n'; exit 5`, "record-exit", stop},
+		})
+		done <- err
+	}()
+	t.Cleanup(func() { _ = os.WriteFile(stop, nil, 0o600) })
+	conn := dialWorkerWhenReady(t, paths.Socket(dir))
+	defer conn.Close() //nolint:errcheck // test connection cleanup
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
+	if err := protocol.NewWriter(conn).WriteControlMsg(protocol.Control{Type: protocol.TypeAttach, SessionID: "7K3E"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stop, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readUntilExit(t, protocol.NewReader(conn), 5)
+
+	meta, err := ReadMeta(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.State != StateExited || meta.ExitCode == nil || *meta.ExitCode != 5 {
+		t.Fatalf("meta after exit frame = state %q, code %v; want exited with 5", meta.State, meta.ExitCode)
+	}
+	logged, err := os.ReadFile(paths.Log(dir))
+	if err != nil || !strings.Contains(string(logged), "recorded-before-exit") {
+		t.Fatalf("scrollback after exit frame = %q, %v", logged, err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("worker: %v", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("worker did not stop")
+	}
+}
+
+func readUntilExit(t *testing.T, reader *protocol.Reader, code int) {
+	t.Helper()
+	for {
+		frame, err := reader.ReadFrame()
+		if err != nil {
+			t.Fatalf("connection ended without the exit frame: %v", err)
+		}
+		if frame.Kind != protocol.KindControl {
+			continue
+		}
+		message, err := protocol.DecodeControl(frame.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if message.Type != protocol.TypeExit {
+			continue
+		}
+		if message.ExitCode == nil || *message.ExitCode != code {
+			t.Fatalf("exit frame = %+v, want status %d", message, code)
+		}
+		return
 	}
 }

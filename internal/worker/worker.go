@@ -675,9 +675,6 @@ func Run(cfg Config) (int, error) {
 	if cfg.AwaitInitialAttach && !hibernating {
 		w.waitForFirstAttachment()
 	}
-	w.finish(code)
-	w.stopRecovery()
-
 	now := time.Now()
 	meta.State = StateExited
 	meta.ExitCode = &code
@@ -688,9 +685,14 @@ func Run(cfg Config) (int, error) {
 	if err := w.flushScrollback(cfg.Dir); err != nil {
 		log.Printf("worker: retain scrollback: %v", err)
 	}
+	// Record the outcome before announcing it. A client that returns on the
+	// exit frame or a kill acknowledgment must find the session exited, with
+	// its scrollback, and no later write in the session directory.
 	if err := w.recordExit(meta); err != nil {
 		log.Printf("worker: record exit: %v", err)
 	}
+	w.finish(code)
+	w.stopRecovery()
 	_ = w.pty.Close()
 	w.closeInput()
 	if attempt != nil {
