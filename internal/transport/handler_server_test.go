@@ -108,7 +108,7 @@ func sendUntil[T any](done <-chan struct{}, ch chan<- T, value T) {
 // blocked in ReadFrame past its server's cleanup.
 func TestHandlerServerCleanupReleasesConnectedPeer(t *testing.T) {
 	returned := make(chan struct{})
-	var client Conn
+	parent := t
 	ok := t.Run("server", func(t *testing.T) {
 		reading := make(chan struct{})
 		server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -119,13 +119,14 @@ func TestHandlerServerCleanupReleasesConnectedPeer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		client = conn
+		// The client outlives the subtest, so the parent closes it even when
+		// the subtest's cleanup fails.
+		parent.Cleanup(func() { _ = conn.Close() })
 		<-reading
 	})
 	if !ok {
 		t.FailNow()
 	}
-	defer func() { _ = client.Close() }()
 	select {
 	case <-returned:
 	default:
