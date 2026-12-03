@@ -56,3 +56,13 @@ func (s *handlerServer) waitHandlers(t testing.TB) {
 		t.Fatal("server handlers did not return")
 	}
 }
+
+// sendServeResult hands a handler's result to its test, or drops it once the
+// test has ended, so an unexpected extra connection cannot block a handler on
+// a full channel while cleanup waits for it.
+func sendServeResult(t testing.TB, results chan<- error, err error) {
+	select {
+	case results <- err:
+	case <-t.Context().Done():
+	}
+}

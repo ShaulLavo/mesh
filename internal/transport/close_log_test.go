@@ -95,9 +95,9 @@ func TestTransportCloseLogsDaemonHandshakeEOF(t *testing.T) {
 	t.Cleanup(cancel)
 	result := make(chan error, 1)
 	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
-		result <- ServeWithOptions(w, r.WithContext(ctx), ServeOptions{Auth: &Authentication{Key: key, Authorize: func(string) bool { return true }}}, func(context.Context, Conn) error {
+		sendServeResult(t, result, ServeWithOptions(w, r.WithContext(ctx), ServeOptions{Auth: &Authentication{Key: key, Authorize: func(string) bool { return true }}}, func(context.Context, Conn) error {
 			return errors.New("closed handshake reached handler")
-		})
+		}))
 	})
 	ws, _, err := websocket.Dial(ctx, server.URL, &websocket.DialOptions{Subprotocols: []string{AuthProtocol}}) //nolint:bodyclose // websocket owns the response body
 	if err != nil {

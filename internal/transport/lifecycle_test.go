@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +33,7 @@ func TestServerLifecycleObservesApprovedOriginalAttachment(t *testing.T) {
 		r, finish := transporttrace.Request(r)
 		err := ServeWithOptions(w, r, ServeOptions{Auth: auth}, lifecycleAttachHandler)
 		finish()
-		done <- err
+		sendServeResult(t, done, err)
 	})
 	server.Config.BaseContext = func(_ net.Listener) context.Context { return ctx }
 	server.Start()
@@ -92,7 +91,7 @@ func testLifecycleAuthenticationEnd(t *testing.T, interrupt bool) {
 		r, finish := transporttrace.Request(r)
 		err := ServeWithOptions(w, r, ServeOptions{Auth: auth}, lifecycleAttachHandler)
 		finish()
-		done <- err
+		sendServeResult(t, done, err)
 	})
 	server.Config.BaseContext = func(net.Listener) context.Context { return ctx }
 	server.Start()

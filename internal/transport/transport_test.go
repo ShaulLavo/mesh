@@ -27,7 +27,7 @@ func TestWebSocketFrameRoundTrip(t *testing.T) {
 	var extension string
 	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		extension = r.Header.Get("Sec-WebSocket-Extensions")
-		serverErr <- Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendServeResult(t, serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			for range 4 {
 				frame, err := conn.ReadFrame()
 				if err != nil {
@@ -38,7 +38,7 @@ func TestWebSocketFrameRoundTrip(t *testing.T) {
 				}
 			}
 			return nil
-		})
+		}))
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -135,7 +135,7 @@ func TestServeDoesNotNegotiateCompression(t *testing.T) {
 
 	serverErr := make(chan error, 1)
 	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
-		serverErr <- Serve(w, r, func(context.Context, Conn) error { return nil })
+		sendServeResult(t, serverErr, Serve(w, r, func(context.Context, Conn) error { return nil }))
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -205,7 +205,7 @@ func TestReconnectResumesEverySessionAtItsNextByte(t *testing.T) {
 		generation := connections
 		mu.Unlock()
 
-		serverErr <- Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendServeResult(t, serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			for range 2 {
 				frame, err := conn.ReadFrame()
 				if err != nil {
@@ -253,7 +253,7 @@ func TestReconnectResumesEverySessionAtItsNextByte(t *testing.T) {
 				return errTestDisconnect
 			}
 			return nil
-		})
+		}))
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -332,7 +332,7 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 		generation := connections
 		mu.Unlock()
 
-		serverErr <- Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendServeResult(t, serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			frame, err := conn.ReadFrame()
 			if err != nil {
 				return err
@@ -371,7 +371,7 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 				return err
 			}
 			return conn.WriteFrame(protocol.Frame{Kind: protocol.KindControl, Payload: payload})
-		})
+		}))
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
