@@ -4,6 +4,7 @@ import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:cryp
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const tools = "e18ba83d8432fff9aa5355cccca7ae624bc441ab";
 const source = "7".repeat(40);
@@ -240,6 +241,82 @@ else:
 `, root], options);
 }
 
+function checkManagementReservationTransfer(root: string) {
+  const edgeBackup = join(root, "registry-edge.db");
+  const original = join(root, "registry-pc.db");
+  const copied = join(root, "registry-copy.db");
+  const conflict = join(root, "registry-edge-conflict.db");
+  const failed = join(root, "registry-failed.db");
+  const edge = Buffer.alloc(32, 1).toString("base64url");
+  const pc = Buffer.alloc(32, 2).toString("base64url");
+  const other = Buffer.alloc(32, 3).toString("base64url");
+  const schema = `
+    CREATE TABLE goose_db_version (version_id INTEGER, is_applied INTEGER);
+    CREATE TABLE app_names (hostname TEXT PRIMARY KEY, owner_id TEXT NOT NULL, active INTEGER NOT NULL);
+    CREATE TABLE private_app_state (key TEXT PRIMARY KEY, data BLOB NOT NULL);
+  `;
+  const frozenEdge = new DatabaseSync(edgeBackup);
+  frozenEdge.exec(schema + `
+    INSERT INTO goose_db_version VALUES (13, 1);
+    INSERT INTO private_app_state VALUES ('apps.edge', x'01'), ('browser-auth-v1', x'02');
+  `);
+  frozenEdge.prepare("INSERT INTO app_names VALUES (?, ?, 1), (?, ?, 1)")
+    .run("apps.shaulavo.dev", edge, "apps.sprockt.dev", edge);
+  const insert = frozenEdge.prepare("INSERT INTO app_names VALUES (?, ?, 0)");
+  for (let index = 0; index < 114; index++) {
+    insert.run(`expired-${index}.sprockt.dev`, edge);
+  }
+  frozenEdge.close();
+  const legacyPC = new DatabaseSync(original);
+  legacyPC.exec(schema + `
+    INSERT INTO goose_db_version VALUES (17, 1);
+    INSERT INTO private_app_state VALUES ('apps.origin', x'03');
+  `);
+  legacyPC.close();
+  copyFileSync(original, copied);
+  copyFileSync(original, failed);
+  copyFileSync(edgeBackup, conflict);
+
+  function registry(file: string) {
+    const snapshot = new DatabaseSync(file, { readOnly: true });
+    try {
+      return {
+        claims: snapshot.prepare("SELECT hostname, owner_id, active FROM app_names ORDER BY hostname").all()
+          .map((claim) => [claim.hostname, claim.owner_id, claim.active]),
+        blobs: snapshot.prepare("SELECT key, hex(data) AS data FROM private_app_state ORDER BY key").all()
+          .map((blob) => [blob.key, blob.data]),
+      };
+    } finally {
+      snapshot.close();
+    }
+  }
+
+  const script = join(import.meta.dirname, "../../transfer-n8-management-reservations.mts");
+  const before = registry(edgeBackup);
+  const beforePC = registry(original);
+  const args = [script, copied, edgeBackup, edge, pc];
+  assert.deepEqual(JSON.parse(run(process.execPath, args).toString()), { reservations: 116, transferred: 2 });
+  const after = registry(copied);
+  assert.deepEqual(after.claims, before.claims.map(([hostname, owner, active]) => [
+    hostname,
+    hostname === "apps.shaulavo.dev" || hostname === "apps.sprockt.dev" ? pc : owner,
+    active,
+  ]));
+  assert.deepEqual(after.blobs, [["apps.edge", "01"], ["apps.origin", "03"], ["browser-auth-v1", "02"]]);
+  assert.deepEqual(registry(original), beforePC);
+  assert.deepEqual(registry(edgeBackup), before);
+  rejects(/no existing app hostname reservations/, process.execPath, args);
+  assert.deepEqual(registry(copied), after);
+
+  const changed = new DatabaseSync(conflict);
+  changed.prepare("UPDATE app_names SET owner_id = ? WHERE hostname = 'apps.sprockt.dev'").run(other);
+  changed.close();
+  const beforeConflict = registry(conflict);
+  rejects(/expected old edge/, process.execPath, [script, failed, conflict, edge, pc]);
+  assert.deepEqual(registry(conflict), beforeConflict);
+  assert.deepEqual(registry(failed), beforePC);
+}
+
 function checkRollbackRoute(root: string, legacy: string) {
   // ARM64 artifact 15676474708, groups/published-chain-rb/0/published-chain-rb-managed-native-pair.json.
   const fixture = join(import.meta.dirname, "arm64-rollback-route.json");
@@ -361,6 +438,7 @@ function check(verifier: string) {
     run("git", ["apply", join(import.meta.dirname, "legacy-tools.patch")], { cwd: legacy });
     checkIntake(root, legacy, verifier);
     checkEvidence(root, legacy);
+    checkManagementReservationTransfer(root);
     checkRollbackRoute(root, legacy);
     checkProofProgress(root, legacy);
     process.stdout.write("Bridge draft intake and native evidence mocks passed\n");
