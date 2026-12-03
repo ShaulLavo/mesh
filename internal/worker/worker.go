@@ -161,8 +161,10 @@ type Worker struct {
 	// attachClosed, under mu, refuses new attachments once the exit record's
 	// snapshot is about to be taken, so none can change it unrecorded.
 	attachClosed bool
-	// childEnded closes once the command has exited and its output drained,
-	// before the exit is recorded and announced. Refused input waits on it.
+	// childEnded closes once the command has ended: for a terminal after its
+	// output drained, for a pipe job when the leader exits, before the drain.
+	// It comes before the exit is recorded. Stop acknowledgments and refused
+	// input wait on it.
 	childEnded chan struct{}
 	// stopForHibernation replaces kill in tests, whose fake PIDs must never
 	// receive a real signal.
@@ -701,9 +703,9 @@ func Run(cfg Config) (int, error) {
 	w.attachClosed = true
 	w.mu.Unlock()
 	// Record the outcome before announcing it. A client that returns on the
-	// exit frame or a kill acknowledgment must find the final recovery
-	// checkpoint, the scrollback and the exited metadata already written, and
-	// no later write in the session directory. Agent handlers are joined
+	// exit frame must find the final recovery checkpoint, the scrollback and
+	// the exited metadata already written, and no later write in the session
+	// directory. Stop acknowledgments follow the command's end instead. Agent handlers are joined
 	// first, so a provider's closing update lands in the final checkpoint.
 	w.closeAgents()
 	w.stopRecovery()
