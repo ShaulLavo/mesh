@@ -192,10 +192,16 @@ func TestPipeDrainBoundKeepsOutputTheLeaderLeftInThePipe(t *testing.T) {
 func TestPipeDrainSilenceKeepsOutputQueuedBehindAReturnedRead(t *testing.T) {
 	paused, resume := make(chan struct{}), make(chan struct{})
 	var once sync.Once
+	held := t.Context()
 	afterPipeRead = func() {
 		once.Do(func() {
 			close(paused)
-			<-resume
+			// The test's end also releases the reader, so a failed check
+			// cannot leave cleanup waiting on it.
+			select {
+			case <-resume:
+			case <-held.Done():
+			}
 		})
 	}
 	t.Cleanup(func() { afterPipeRead = func() {} })

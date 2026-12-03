@@ -119,6 +119,7 @@ func (w *Worker) serve(conn net.Conn) {
 	w.mu.Lock()
 	if w.finished || w.attachClosed {
 		w.mu.Unlock()
+		w.writeLateExit(conn)
 		return
 	}
 	if w.hibernating {
@@ -326,6 +327,23 @@ func (w *Worker) writeLogs(conn net.Conn, request protocol.Control) {
 	_ = conn.SetWriteDeadline(time.Now().Add(attachmentWriteTimeout))
 	defer conn.SetWriteDeadline(time.Time{}) //nolint:errcheck // one-shot connection closes next
 	_ = protocol.NewWriter(conn).WriteControlMsg(response)
+}
+
+// writeLateExit answers an attach that arrives once the session is ending:
+// it waits for the exit to be recorded, then reports it, so the client sees
+// how the session ended instead of a bare close.
+func (w *Worker) writeLateExit(conn net.Conn) {
+	<-w.exited
+	w.mu.Lock()
+	code := w.exitCode
+	w.mu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(attachmentWriteTimeout))
+	_ = protocol.NewWriter(conn).WriteControlMsg(protocol.Control{
+		Type:      protocol.TypeExit,
+		SessionID: w.cfg.ID,
+		ExitCode:  &code,
+		Reason:    protocol.ReasonExited,
+	})
 }
 
 func (w *Worker) writeAttachError(conn net.Conn, message string) {
