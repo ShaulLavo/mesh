@@ -2239,17 +2239,28 @@ func TestRenamedDirectoryAndReplacementMutateIndependently(t *testing.T) {
 	if err := os.Rename(p.dir, moved); err != nil {
 		t.Fatal(err)
 	}
-	result := make(chan error, 1)
-	p.workers.Go(func() { result <- updateStateWithPublisher(t.Context(), moved, queueEnrollment(1), p.publish) })
-	waitPending(t, moved, 1)
+	c, leave, dir := joinTestCommitter(t, moved)
+	defer func() { leave(); _ = dir.Close() }()
+	lock := newMutationLock(t, dir)
+	// The replacement's durable publication proves its lock is independent.
+	// Drive the moved directory's queued mutation once its holder releases it.
+	pending := c.submit(t.Context(), queueEnrollment(1))
+	defer c.withdraw(pending)
+	if committed, err := c.tryCommit(dir, lock, pending, p.publish); committed || err != nil {
+		t.Fatalf("commit while the renamed directory is locked = %t, %v", committed, err)
+	}
 	if err := updateState(t.Context(), p.dir, queueEnrollment(2)); err != nil {
 		t.Fatal(err)
 	}
 	p.gates[1].open()
-	for _, ch := range []<-chan error{holder, result} {
-		if err := queuedResult(t, ch); err != nil {
-			t.Fatal(err)
-		}
+	if err := queuedResult(t, holder); err != nil {
+		t.Fatal(err)
+	}
+	if committed, err := c.tryCommit(dir, lock, pending, p.publish); !committed || err != nil {
+		t.Fatalf("commit on the renamed directory = %t, %v", committed, err)
+	}
+	if err := queuedResult(t, pending.outcome); err != nil {
+		t.Fatal(err)
 	}
 	original, err := Peers(moved)
 	if err != nil || len(original) != 2 {
