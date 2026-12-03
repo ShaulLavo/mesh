@@ -486,7 +486,7 @@ func (c *serverTestConn) nextWrite(t *testing.T) protocol.Frame {
 	select {
 	case frame := <-c.writes:
 		return frame
-	case <-time.After(fakeConnHangCap):
+	case <-time.After(testHangCap):
 		t.Fatal("timed out waiting for server write")
 		return protocol.Frame{}
 	}
@@ -558,16 +558,18 @@ func serverCloneFrame(frame protocol.Frame) protocol.Frame {
 	return frame
 }
 
-// fakeConnHangCap bounds waits for a write, signal or result that the test
-// requires. It only ends a hung test: under -race on a loaded machine one
-// dispatch reply can take longer than a second.
-const fakeConnHangCap = 30 * time.Second
+// testHangCap bounds every wait for something a daemon test requires: a
+// write, signal, reply, launch or settled state. It only ends a hung test.
+// Under -race on a loaded machine a reply, a worker launch or a durable write
+// can take several seconds, so tests never wait against a tighter deadline
+// unless the deadline itself is what they check.
+const testHangCap = 30 * time.Second
 
 func waitServerSignal(t *testing.T, signal <-chan struct{}, name string) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(fakeConnHangCap):
+	case <-time.After(testHangCap):
 		t.Fatalf("timed out waiting for %s", name)
 	}
 }
@@ -577,7 +579,7 @@ func waitServerResult(t *testing.T, result <-chan error, name string) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(fakeConnHangCap):
+	case <-time.After(testHangCap):
 		t.Fatalf("timed out waiting for %s", name)
 		return nil
 	}

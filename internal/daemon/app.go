@@ -87,6 +87,8 @@ type runOptions struct {
 	serveSSH                func(context.Context, sshd.Config) error
 	tlsManager              *privatetls.Manager
 	networkOwners           func(context.Context, netip.Addr) ([]string, error)
+	// launch replaces the worker launcher; nil uses worker.LaunchDetached.
+	launch func(worker.LaunchConfig) (worker.Launched, error)
 }
 
 func defaultRunOptions() runOptions {
@@ -366,6 +368,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 		PrivateName: tlsRuntime.PrivateName,
 		WakeInfo:    power.info,
 		SessionsDir: sessionsDir,
+		Launch:      opts.launch,
 	})
 	if err != nil {
 		return err

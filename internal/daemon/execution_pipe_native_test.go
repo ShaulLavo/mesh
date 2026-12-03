@@ -26,13 +26,17 @@ const pipeNativeFixture = "MESH_PIPE_NATIVE_FIXTURE"
 // inlineAfterWaitFixture makes the fixture daemon pause after each inline wait.
 const inlineAfterWaitFixture = "MESH_PIPE_NATIVE_INLINE_PAUSE"
 
+// inlineWaitGateFixture names a directory: after each inline wait that
+// answered, the fixture daemon creates "paused" in it and waits for "resume".
+const inlineWaitGateFixture = "MESH_PIPE_NATIVE_INLINE_WAIT_GATE"
+
 // inlinePageGateFixture names a directory: between two inline pages the
 // fixture daemon creates "paused" in it and waits for "resume".
 const inlinePageGateFixture = "MESH_PIPE_NATIVE_INLINE_PAGE_GATE"
 
-func holdInlinePageGate(dir string) {
+func holdInlineGate(dir string) {
 	_ = os.WriteFile(filepath.Join(dir, "paused"), nil, 0o600) //nolint:gosec // dir is the test's own temporary directory, passed to its fixture daemon
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(filepath.Join(dir, "resume")); err == nil { //nolint:gosec // dir is the test's own temporary directory, passed to its fixture daemon
 			return
@@ -51,11 +55,22 @@ func runNativePipeDaemon(role string, args []string) error {
 	if pause, err := time.ParseDuration(os.Getenv(inlineAfterWaitFixture)); err == nil {
 		inlineAfterWait = func() { time.Sleep(pause) }
 	}
+	if gate := os.Getenv(inlineWaitGateFixture); gate != "" {
+		inlineAfterWait = func() { holdInlineGate(gate) }
+	}
 	if gate := os.Getenv(inlinePageGateFixture); gate != "" {
-		inlineBetweenPages = func() { holdInlinePageGate(gate) }
+		inlineBetweenPages = func() { holdInlineGate(gate) }
+	}
+	// The fixture's workers are this race-instrumented test binary, which can
+	// take longer than a production worker's readiness budget to publish on a
+	// loaded machine, so a launch here waits up to the hang cap.
+	opts := defaultRunOptions()
+	opts.launch = func(cfg worker.LaunchConfig) (worker.Launched, error) {
+		cfg.ReadyTimeout = testHangCap
+		return worker.LaunchDetached(cfg)
 	}
 	// The fixture's own workers handle the standby handoff, so it keeps one.
-	return Run(context.Background(), Config{StateDir: filepath.Join(role, "state"), ConfigDir: filepath.Join(role, "config"), StandbyWorkers: true})
+	return run(context.Background(), Config{StateDir: filepath.Join(role, "state"), ConfigDir: filepath.Join(role, "config"), StandbyWorkers: true}, opts)
 }
 
 // runNativeStandbyWorker is the fixture's standby: the same handoff as the
@@ -212,7 +227,7 @@ func (f *nativePipeDaemon) stopWorker(t *testing.T, id string) {
 	if err != nil || meta.Reservation == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHangCap)
 	defer cancel()
 	req := protocol.Control{Type: protocol.TypeExecutionKill, RequestID: "cleanup", SessionID: id, Instance: meta.Reservation.Instance}
 	_, _ = worker.ExchangeExecution(ctx, f.sessions, req)
@@ -222,13 +237,20 @@ func (f *nativePipeDaemon) stopWorker(t *testing.T, id string) {
 	})
 }
 
+// exchange gives a reply time for a worker launch plus the request's own wait
+// and page budgets, so only a hung daemon reaches its deadline.
 func (f *nativePipeDaemon) exchange(req protocol.Control) (protocol.Control, error) {
-	conn, err := net.DialTimeout("unix", SocketPath(f.state), 100*time.Millisecond)
+	return f.exchangeUntil(req, time.Now().Add(2*testHangCap))
+}
+
+func (f *nativePipeDaemon) exchangeUntil(req protocol.Control, deadline time.Time) (protocol.Control, error) {
+	dialer := net.Dialer{Deadline: deadline}
+	conn, err := dialer.Dial("unix", SocketPath(f.state))
 	if err != nil {
 		return protocol.Control{}, fmt.Errorf("dial native pipe daemon: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(12 * time.Second))
+	_ = conn.SetDeadline(deadline)
 	if err := protocol.NewWriter(conn).WriteControlMsg(req); err != nil {
 		return protocol.Control{}, fmt.Errorf("write native pipe control: %w", err)
 	}
@@ -256,9 +278,49 @@ func (f *nativePipeDaemon) request(t *testing.T, req protocol.Control) protocol.
 	return reply
 }
 
+// readLogs returns the page an execution.logs request reads.
+func (f *nativePipeDaemon) readLogs(t *testing.T, req protocol.Control) *protocol.ExecutionPage {
+	t.Helper()
+	return f.pollLogs(t, req, func(*protocol.ExecutionPage) bool { return true })
+}
+
+// pollLogs reads an execution.logs page until done accepts it. It reads
+// again after a state.unavailable error, the retryable reply to a lock that
+// stayed busy past its wait, which a loaded host gives whenever a durable
+// write holds that lock long enough. A read changes nothing, so asking again
+// is safe. Any other error, or a success without a page, fails at once. One
+// deadline bounds every read, the one in flight included.
+func (f *nativePipeDaemon) pollLogs(t *testing.T, req protocol.Control, done func(*protocol.ExecutionPage) bool) *protocol.ExecutionPage {
+	t.Helper()
+	if req.Type != protocol.TypeExecutionLogs {
+		t.Fatalf("pollLogs asked for %s", req.Type)
+	}
+	deadline := time.Now().Add(testHangCap)
+	for {
+		reply, err := f.exchangeUntil(req, deadline)
+		if err != nil {
+			t.Fatalf("%s: %v", req.Type, err)
+		}
+		unavailable := reply.Type == protocol.TypeError && reply.ErrorCode == stateUnavailableCode
+		if reply.Type == protocol.TypeError && !unavailable {
+			t.Fatalf("%s: %+v", req.Type, reply)
+		}
+		if !unavailable && reply.ExecutionPage == nil {
+			t.Fatalf("%s answered without a page: %+v", req.Type, reply)
+		}
+		if !unavailable && done(reply.ExecutionPage) {
+			return reply.ExecutionPage
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not settle: last reply %+v", req.Type, reply)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func pipeEventually(t *testing.T, check func() bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHangCap)
 	defer cancel()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
@@ -310,7 +372,7 @@ func assertPipeBytes(t *testing.T, f *nativePipeDaemon, job *protocol.ExecutionR
 	t.Helper()
 	log := boundPipeRequest(protocol.TypeExecutionLogs, job)
 	log.Stream = stream
-	page := f.request(t, log).ExecutionPage
+	page := f.readLogs(t, log)
 	if page == nil || !page.EOF || !bytes.Equal(page.Bytes, want) {
 		t.Fatalf("stream %s = %+v, want %x", stream, page, want)
 	}

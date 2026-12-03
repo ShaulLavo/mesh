@@ -26,8 +26,17 @@ type fleetRetry struct {
 	next   time.Time
 	delay  time.Duration
 }
+
+// fleetStore is the part of hostprofile.FleetStore the controller uses.
+type fleetStore interface {
+	ReadReplica(trusted func(string) bool) (hostprofile.Snapshot[hostprofile.FleetDocument], error)
+	Reconcile(ctx context.Context, scope hostprofile.FleetScope) (hostprofile.FleetWrite, error)
+	Settle(ctx context.Context, digest, member string, outcome hostprofile.Outcome, scope hostprofile.FleetScope) (hostprofile.FleetWrite, error)
+	Receive(ctx context.Context, doc hostprofile.FleetDocument, from string, scope hostprofile.FleetScope) (hostprofile.PutResult, error)
+}
+
 type fleetProfileController struct {
-	store          *hostprofile.FleetStore
+	store          fleetStore
 	membershipPath string
 	id             string
 	trusted        func(string) bool
@@ -179,38 +188,64 @@ func (c *fleetProfileController) deliver(ctx context.Context, doc hostprofile.Fl
 		attempts <- host
 	}
 	close(attempts)
+	// Calls run eight at a time, and their outcomes settle one at a time, here.
+	// The store's lock waits only briefly, for another process; a settle
+	// queued behind a sibling's durable write on a slow disk would spend that
+	// wait and lose its outcome.
+	outcomes := make(chan fleetAttempt)
 	var joined sync.WaitGroup
-	var mu sync.Mutex
 	for range 8 {
-		joined.Go(func() { c.deliverMembers(ctx, attempts, doc, scope, &mu) })
+		joined.Go(func() { c.deliverMembers(ctx, attempts, doc, outcomes) })
 	}
-	joined.Wait()
+	go func() {
+		joined.Wait()
+		close(outcomes)
+	}()
+	for attempt := range outcomes {
+		c.settle(ctx, attempt, doc, scope)
+	}
 	c.pruneRetries(pending, doc.Digest())
 }
-func (c *fleetProfileController) deliverMembers(ctx context.Context, attempts <-chan hostprofile.FleetMember, doc hostprofile.FleetDocument, scope hostprofile.FleetScope, mu *sync.Mutex) {
+
+// fleetAttempt is one member's delivery outcome, waiting to be settled.
+type fleetAttempt struct {
+	host    hostprofile.FleetMember
+	outcome hostprofile.Outcome
+}
+
+func (c *fleetProfileController) deliverMembers(ctx context.Context, attempts <-chan hostprofile.FleetMember, doc hostprofile.FleetDocument, outcomes chan<- fleetAttempt) {
 	for host := range attempts {
 		if ctx.Err() != nil {
 			return
 		}
-		c.attempt(ctx, host, doc, scope, mu)
+		outcome, ok := c.attempt(ctx, host, doc)
+		if !ok {
+			return
+		}
+		outcomes <- fleetAttempt{host: host, outcome: outcome}
 	}
 }
-func (c *fleetProfileController) attempt(ctx context.Context, host hostprofile.FleetMember, doc hostprofile.FleetDocument, scope hostprofile.FleetScope, mu *sync.Mutex) {
+
+// attempt delivers doc to host. It reports false when the controller stopped
+// during the call, whose outcome then is not settled.
+func (c *fleetProfileController) attempt(ctx context.Context, host hostprofile.FleetMember, doc hostprofile.FleetDocument) (hostprofile.Outcome, bool) {
 	attempt, cancel := context.WithTimeout(ctx, fleetAttemptTimeout)
 	defer cancel()
 	var result hostprofile.PutResult
 	err := c.call(attempt, host, hostprofile.PutRequest{Document: doc}, &result)
 	if ctx.Err() != nil {
-		return
+		return hostprofile.Outcome{}, false
 	}
-	outcome := fleetDeliveryOutcome(doc, result, err, c.trusted)
-	settled, settleErr := c.store.Settle(ctx, doc.Digest(), host.ID, outcome, scope)
+	return fleetDeliveryOutcome(doc, result, err, c.trusted), true
+}
+
+func (c *fleetProfileController) settle(ctx context.Context, attempt fleetAttempt, doc hostprofile.FleetDocument, scope hostprofile.FleetScope) {
+	host := attempt.host
+	settled, settleErr := c.store.Settle(ctx, doc.Digest(), host.ID, attempt.outcome, scope)
 	// Adopting a newer Current queues a new document without passing through Put.
 	if settled.Changed {
 		c.signal()
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	if settleErr != nil && c.report != nil {
 		c.report(fmt.Errorf("settle fleet profile member %s: %w", host.ID, settleErr))
 	}
