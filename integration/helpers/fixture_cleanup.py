@@ -11,8 +11,11 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from itertools import product
 from unittest.mock import patch
 
+from mcp_native import MCPFixture
+from pipe_execution import PipeFixture
 from terminal_window import (
     PROMPT,
     Fixture,
@@ -108,19 +111,30 @@ def exercise_unattached(binary, root):
             fixture.close()
 
 
-def exercise_peer_shutdown(binary, root, operation):
-    fixture = Fixture(binary, root)
+# Each fixture names its own kill; every one must survive a worker closing under it.
+KILL_FIXTURES = (
+    (Fixture, None, "session.kill"),
+    (PipeFixture, "pipe-execution", "execution.kill"),
+    (PipeFixture, "line-execution", "execution.kill"),
+    (MCPFixture, "pipe-execution", "execution.kill"),
+)
+
+
+def exercise_peer_shutdown(binary, root, operation, fixture_type, purpose, kill_type):
+    fixture = fixture_type(binary, root)
     close_started = False
     peer_closed = threading.Event()
     request_sent = threading.Event()
     finish_writing = threading.Event()
     observed = []
+    sent = []
     real_socket = socket.socket
 
     class ShutdownSocket(real_socket):
         def sendall(self, data, flags=0):
             if operation == "send":
                 require(peer_closed.wait(timeout=4), "peer did not close before the request")
+            sent.append(json.loads(data[5:])["type"])
             try:
                 super().sendall(data, flags)
             except BrokenPipeError as error:
@@ -140,6 +154,9 @@ def exercise_peer_shutdown(binary, root, operation):
     try:
         socket_path = fixture.local / "s" / "peer" / "sock"
         socket_path.parent.mkdir(parents=True)
+        if purpose is not None:
+            reservation = {"id": "peer", "instance": "peer-instance", "purpose": purpose}
+            (socket_path.parent / ".reservation").write_text(json.dumps(reservation))
         terminal = TeardownReached()
         daemon = TeardownReached()
         fixture.terminals.append(terminal)
@@ -186,7 +203,9 @@ def exercise_peer_shutdown(binary, root, operation):
                         "fixture.close preceded the final peer writes")
         expected = "BrokenPipeError" if operation == "send" else "ConnectionResetError"
         require(observed == [expected], f"did not exercise {expected}: {observed}")
-        print(f"PASS: {expected} still waits for final writes and cleans terminals and daemon")
+        require(sent == [kill_type], f"{fixture_type.__name__} sent {sent}, not {kill_type}")
+        print(f"PASS: {fixture_type.__name__} {purpose or 'session'} {expected} still waits for final writes"
+              " and cleans terminals and daemon")
     finally:
         finish_writing.set()
         if not close_started:
@@ -251,9 +270,10 @@ def exercise_failed_setup():
 
 def main():
     exercise_failed_setup()
-    for operation in ("send", "recv"):
+    for operation, (fixture_type, purpose, kill_type) in product(("send", "recv"), KILL_FIXTURES):
         with tempfile.TemporaryDirectory(prefix="mesh-peer-cleanup-") as root:
-            exercise_peer_shutdown(sys.argv[1], root, operation)
+            exercise_peer_shutdown(sys.argv[1], root, operation, fixture_type, purpose, kill_type)
+    for operation in ("send", "recv"):
         with tempfile.TemporaryDirectory(prefix="mesh-error-cleanup-") as root:
             exercise_unexpected_exchange(sys.argv[1], root, operation)
     with tempfile.TemporaryDirectory(prefix="mesh-fixture-cleanup-") as root:

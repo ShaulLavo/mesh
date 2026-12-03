@@ -522,12 +522,16 @@ class Fixture:
             if error.errno in (errno.ENOENT, errno.ECONNREFUSED):
                 return None
             raise
-        request = json.dumps({"type": "session.kill", "sessionId": socket_path.parent.name}).encode()
+        request = json.dumps(self.worker_kill_request(socket_path)).encode()
         try:
             connection.sendall(b"\x01" + struct.pack(">I", len(request)) + request)
         except (BrokenPipeError, ConnectionResetError):
             pass
         return connection
+
+    def worker_kill_request(self, socket_path):
+        """Name the kill a worker understands; the exchange around it is shared."""
+        return {"type": "session.kill", "sessionId": socket_path.parent.name}
 
     def await_worker(self, socket_path, connection, deadline):
         with WorkerFailure(self, socket_path, connection, deadline):
