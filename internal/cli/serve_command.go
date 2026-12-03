@@ -17,14 +17,16 @@ import (
 	"github.com/shaul/mesh/internal/privacy"
 	"github.com/shaul/mesh/internal/protocol"
 	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/worker"
 	"github.com/spf13/cobra"
 )
 
 const (
 	defaultServiceListTimeout = 2 * time.Second
 	maximumServiceListTimeout = 30 * time.Second
-	serviceMutationTimeout    = 30 * time.Second
-	unavailableServiceURL     = "unavailable"
+	// serviceMutationTimeout outlasts the daemon's own route stop deadline.
+	serviceMutationTimeout = worker.StopReplyBudget + 15*time.Second
+	unavailableServiceURL  = "unavailable"
 )
 
 func (a *application) serveCommand() *cobra.Command {

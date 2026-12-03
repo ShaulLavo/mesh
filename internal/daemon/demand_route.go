@@ -10,10 +10,13 @@ import (
 
 	"github.com/shaul/mesh/internal/protocol"
 	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/worker"
 )
 
 const (
-	demandStopTimeout = 30 * time.Second
+	// demandStopTimeout covers persisting the stop intent, the worker's own
+	// stop reply budget, and recording the outcome.
+	demandStopTimeout = worker.StopReplyBudget + 10*time.Second
 	// demandCleanupRetry spaces out stopping again a session whose stop
 	// failed, so a worker nobody can reach is retried steadily instead of by
 	// every request, Sync and supervisor tick.

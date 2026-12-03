@@ -20,8 +20,8 @@ import (
 )
 
 const (
-	// A stop waits out the worker's hangup grace before it escalates.
-	hibernationTimeout = 20 * time.Second
+	// A stop waits out the worker's hangup grace and its exit record.
+	hibernationTimeout = worker.StopReplyBudget + 5*time.Second
 	// Pickers list every second or so; memory is not worth a process scan
 	// that often, and a few seconds of staleness is invisible in a size.
 	memorySampleTTL = 10 * time.Second

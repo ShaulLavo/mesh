@@ -446,9 +446,10 @@ type pipeDrain struct {
 func (d pipeDrain) result() string {
 	for {
 		wait := d.silence - d.reader.silentFor(d.start)
-		// A reader can look silent for a moment after its read returned. Bytes
-		// still in the pipe mean it is not, so only an empty pipe is cut.
-		if wait <= 0 && pipePending(d.reader.file) == 0 {
+		// A reader can look silent for a moment after its read returned. A pipe
+		// with bytes queued or EOF pending is not silent, so only a pipe a read
+		// would block on is cut.
+		if wait <= 0 && !pipeReadable(d.reader.file) {
 			return finishedOrCut(d.reader.done)
 		}
 		wait = max(wait, 10*time.Millisecond)

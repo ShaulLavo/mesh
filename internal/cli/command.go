@@ -1980,7 +1980,7 @@ func (a *application) pickerSessionAction(ctx context.Context, hosts []HostRecor
 	default:
 		return fmt.Errorf("unknown picker session action %d", request.Action)
 	}
-	actionContext, cancel := context.WithTimeout(ctx, 12*time.Second)
+	actionContext, cancel := context.WithTimeout(ctx, remoteStopTimeout)
 	defer cancel()
 	return controlRemoteSession(actionContext, host, a.dependencies.DialControl, id, controlType, "")
 }

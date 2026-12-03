@@ -236,6 +236,44 @@ func TestPipeDrainSilenceKeepsOutputQueuedBehindAReturnedRead(t *testing.T) {
 	}
 }
 
+// A reader can pause right after taking the leader's last bytes, with every
+// writer already closed. The pipe is then empty but at EOF, and the silence
+// check must let the reader see that EOF rather than cut it off.
+func TestPipeDrainSilenceLetsAPausedReaderSeeEOF(t *testing.T) {
+	paused, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	held := t.Context()
+	afterPipeRead = func() {
+		once.Do(func() {
+			close(paused)
+			select {
+			case <-resume:
+			case <-held.Done():
+			}
+		})
+	}
+	t.Cleanup(func() { afterPipeRead = func() {} })
+	f := newPipeDrainFixture(t, execution.StreamStdout)
+	writes := f.streams[0].writes
+	if _, err := writes.Write([]byte("last bytes")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-paused:
+	case <-time.After(hangCap):
+		t.Fatal("reader never read")
+	}
+	if err := writes.Close(); err != nil {
+		t.Fatal(err)
+	}
+	silence := 50 * time.Millisecond
+	time.AfterFunc(6*silence, func() { close(resume) })
+	reasons := f.drain(pipeDrainLimits{silence: silence, total: time.Minute, owed: hangCap})
+	if reasons[0] != "eof" {
+		t.Fatalf("drain reason = %q, want eof", reasons[0])
+	}
+}
+
 // A capture that stays blocked past the drain bound loses the bytes the reader
 // holds, and the final flush reports that instead of claiming a result.
 func TestPipeDrainReportsNotRecordedWhileTheCaptureStaysBlocked(t *testing.T) {
