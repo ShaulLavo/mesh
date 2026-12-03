@@ -246,7 +246,7 @@ func (a sshApplication) action(ctx context.Context, request PickerSessionActionR
 }
 
 func (a sshApplication) control(ctx context.Context, id, operation string) error {
-	response, err := a.request(ctx, remoteStopTimeout, protocol.Control{Type: operation, SessionID: id})
+	response, err := a.request(ctx, 12*time.Second, protocol.Control{Type: operation, SessionID: id})
 	if err != nil {
 		return err
 	}

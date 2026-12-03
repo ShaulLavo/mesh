@@ -57,10 +57,10 @@ func (r *pipeReader) owedAt() int64 {
 	return r.taken.Load() + pending + pipeReadChunk
 }
 
-// consumed reports a reader parked on an empty pipe with every byte it took
-// already in the capture.
+// consumed reports a reader parked on a pipe a read would block on, with
+// every byte it took already in the capture. A pending EOF is not consumed.
 func (r *pipeReader) consumed() bool {
-	return r.waitingSince.Load() != 0 && pipePending(r.file) == 0 && r.taken.Load() == r.offered.Load()
+	return r.waitingSince.Load() != 0 && !pipeReadable(r.file) && r.taken.Load() == r.offered.Load()
 }
 
 // pipeEpoch anchors the drain clock. Offsets from it come from the monotonic

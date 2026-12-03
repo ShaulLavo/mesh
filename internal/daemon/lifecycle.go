@@ -752,7 +752,7 @@ func (l *lifecycle) forwardAdmittedOneShot(ctx context.Context, request protocol
 	if err != nil {
 		return protocol.Control{}, fmt.Errorf("daemon: encode session ID %s: %w", id, err)
 	}
-	ctx, cancel := workerOperationContext(ctx, l.context, oneShotTimeout(request.Type, l.operationTimeout))
+	ctx, cancel := workerOperationContext(ctx, l.context, l.operationTimeout)
 	defer cancel()
 	if err := admit(ctx); err != nil {
 		return protocol.Control{}, err
@@ -832,15 +832,6 @@ func (l *lifecycle) validateOneShot(id string, request protocol.Control) error {
 		return l.validateHibernateOwnership(id)
 	}
 	return nil
-}
-
-// oneShotTimeout bounds a worker operation. Kill and hibernation answer only
-// once the worker has durably recorded the exit.
-func oneShotTimeout(kind string, timeout time.Duration) time.Duration {
-	if kind == protocol.TypeKill || kind == protocol.TypeHibernate {
-		return max(timeout, worker.StopReplyBudget)
-	}
-	return timeout
 }
 
 func readOneShotResponse(conn transport.Conn, request, response protocol.Control) (protocol.Control, error) {

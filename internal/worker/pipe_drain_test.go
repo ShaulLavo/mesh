@@ -237,9 +237,19 @@ func TestPipeDrainSilenceKeepsOutputQueuedBehindAReturnedRead(t *testing.T) {
 }
 
 // A reader can pause right after taking the leader's last bytes, with every
-// writer already closed. The pipe is then empty but at EOF, and the silence
-// check must let the reader see that EOF rather than cut it off.
-func TestPipeDrainSilenceLetsAPausedReaderSeeEOF(t *testing.T) {
+// writer already closed. The pipe is then empty but at EOF, and neither the
+// silence check nor the drain bound may cut the reader off before it sees EOF.
+func TestPipeDrainLetsAPausedReaderSeeEOF(t *testing.T) {
+	limits := map[string]pipeDrainLimits{
+		"silence": {silence: 50 * time.Millisecond, total: time.Minute, owed: hangCap},
+		"bound":   {silence: time.Minute, total: 50 * time.Millisecond, owed: hangCap},
+	}
+	for name, limit := range limits {
+		t.Run(name, func(t *testing.T) { checkPausedReaderSeesEOF(t, limit) })
+	}
+}
+
+func checkPausedReaderSeesEOF(t *testing.T, limits pipeDrainLimits) {
 	paused, resume := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	held := t.Context()
@@ -266,10 +276,8 @@ func TestPipeDrainSilenceLetsAPausedReaderSeeEOF(t *testing.T) {
 	if err := writes.Close(); err != nil {
 		t.Fatal(err)
 	}
-	silence := 50 * time.Millisecond
-	time.AfterFunc(6*silence, func() { close(resume) })
-	reasons := f.drain(pipeDrainLimits{silence: silence, total: time.Minute, owed: hangCap})
-	if reasons[0] != "eof" {
+	time.AfterFunc(300*time.Millisecond, func() { close(resume) })
+	if reasons := f.drain(limits); reasons[0] != "eof" {
 		t.Fatalf("drain reason = %q, want eof", reasons[0])
 	}
 }

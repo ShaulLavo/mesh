@@ -348,27 +348,42 @@ func (w *Worker) signal(name string) {
 // taken away, before it is killed outright.
 const killGrace = 5 * time.Second
 
-// StopReplyBudget is how long a kill or hibernation acknowledgment may take:
-// the hangup grace, then the durable exit record the worker writes before it
-// acknowledges. Callers waiting on that answer allow at least this long.
-const StopReplyBudget = killGrace + 25*time.Second
-
 // kill ends the session the way closing a terminal window does: hang up the
 // process group, then insist. SIGTERM is deliberately not used, because an
 // interactive shell ignores it and `mesh kill` must always mean the session is
 // gone.
+//
+// It returns once the command has ended, before the worker records the exit,
+// as it always has: a stop acknowledgment does not wait on the disk.
 func (w *Worker) kill() {
 	w.signal("hup")
-	select {
-	case <-w.exited:
+	if w.awaitChildEnd(killGrace) {
 		return
-	case <-time.After(killGrace):
 	}
 	// Closing the PTY master drops the slave side too, so anything that
 	// survived the hangup loses its terminal as well.
 	_ = w.pty.Close()
 	w.signal("kill")
-	<-w.exited
+	w.awaitChildEnd(0)
+}
+
+// awaitChildEnd waits for the command to end, or for the worker to finish
+// without it, up to timeout. A zero timeout waits without limit.
+func (w *Worker) awaitChildEnd(timeout time.Duration) bool {
+	var expired <-chan time.Time
+	if timeout > 0 {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		expired = timer.C
+	}
+	select {
+	case <-w.childEnded:
+		return true
+	case <-w.exited:
+		return true
+	case <-expired:
+		return false
+	}
 }
 
 var signals = map[string]syscall.Signal{
