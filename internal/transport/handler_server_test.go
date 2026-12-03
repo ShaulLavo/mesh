@@ -1,9 +1,7 @@
 package transport
 
 import (
-	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -22,6 +20,7 @@ type handlerServer struct {
 	handlers sync.WaitGroup
 	mu       sync.Mutex
 	hijacked []net.Conn
+	closed   bool
 }
 
 // newHandlerServer starts a tracked server. Its cleanup closes the server and
@@ -40,8 +39,9 @@ func newUnstartedHandlerServer(t testing.TB, handler http.HandlerFunc) *handlerS
 	server.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		server.handlers.Add(1)
 		defer server.handlers.Done()
-		handler(hijackRecorder{ResponseWriter: w, server: server}, r)
+		handler(w, r)
 	}))
+	server.Config.ConnState = server.trackHijack
 	t.Cleanup(func() {
 		server.Close()
 		server.closeHijacked()
@@ -50,33 +50,29 @@ func newUnstartedHandlerServer(t testing.TB, handler http.HandlerFunc) *handlerS
 	return server
 }
 
-// hijackRecorder remembers each connection a handler hijacks, so cleanup can
-// close the sockets httptest no longer tracks and unblock their handlers.
-type hijackRecorder struct {
-	http.ResponseWriter
-	server *handlerServer
+// trackHijack remembers each connection a WebSocket hijacks, which httptest
+// stops tracking, so cleanup can close it and unblock its handler. A
+// connection hijacked after that close is closed as it arrives.
+func (s *handlerServer) trackHijack(conn net.Conn, state http.ConnState) {
+	if state != http.StateHijacked {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		_ = conn.Close()
+		return
+	}
+	s.hijacked = append(s.hijacked, conn)
 }
 
-func (w hijackRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	hijacker, ok := w.ResponseWriter.(http.Hijacker)
-	if !ok {
-		return nil, nil, errors.New("response writer cannot hijack")
-	}
-	conn, rw, err := hijacker.Hijack()
-	if err != nil {
-		return nil, nil, err //nolint:wrapcheck // the test writer passes the server's answer through
-	}
-	w.server.mu.Lock()
-	w.server.hijacked = append(w.server.hijacked, conn)
-	w.server.mu.Unlock()
-	return conn, rw, nil
-}
-
-// closeHijacked closes every hijacked connection. Handlers blocked reading a
-// peer that stays connected then fail their read and return.
+// closeHijacked closes every hijacked connection, now and later. Handlers
+// blocked reading a peer that stays connected then fail their read and
+// return.
 func (s *handlerServer) closeHijacked() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.closed = true
 	for _, conn := range s.hijacked {
 		_ = conn.Close()
 	}
@@ -113,17 +109,11 @@ func sendUntil[T any](done <-chan struct{}, ch chan<- T, value T) {
 func TestHandlerServerCleanupReleasesConnectedPeer(t *testing.T) {
 	returned := make(chan struct{})
 	var client Conn
-	t.Run("server", func(t *testing.T) {
+	ok := t.Run("server", func(t *testing.T) {
 		reading := make(chan struct{})
 		server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 			defer close(returned)
-			_ = Serve(w, r, func(_ context.Context, conn Conn) error {
-				close(reading)
-				if _, err := conn.ReadFrame(); err != nil {
-					return fmt.Errorf("read frame: %w", err)
-				}
-				return nil
-			})
+			_ = Serve(w, r, readOneFrame(reading))
 		})
 		conn, err := Dial(t.Context(), server.URL, DialOptions{})
 		if err != nil {
@@ -132,10 +122,24 @@ func TestHandlerServerCleanupReleasesConnectedPeer(t *testing.T) {
 		client = conn
 		<-reading
 	})
+	if !ok {
+		t.FailNow()
+	}
 	defer func() { _ = client.Close() }()
 	select {
 	case <-returned:
 	default:
 		t.Fatal("handler still running after its server's cleanup")
+	}
+}
+
+// readOneFrame signals reading, then blocks on one frame from its peer.
+func readOneFrame(reading chan<- struct{}) Handler {
+	return func(_ context.Context, conn Conn) error {
+		close(reading)
+		if _, err := conn.ReadFrame(); err != nil {
+			return fmt.Errorf("read frame: %w", err)
+		}
+		return nil
 	}
 }
