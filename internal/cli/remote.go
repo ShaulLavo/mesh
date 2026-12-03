@@ -67,11 +67,14 @@ func openVerifiedHostInfo(ctx context.Context, host HostRecord, dial HostDialer)
 		_ = conn.Close()
 		return nil, protocol.HostInfo{}, err
 	}
-	if err := rememberHostName(verifyCtx, host, *response.Host); err != nil {
+	// The verify deadline bounds the host's answer. The name cache and target
+	// check below are local durable work with their own lock bounds, and a busy
+	// disk must not turn an answered verification into a failed connection.
+	if err := rememberHostName(ctx, host, *response.Host); err != nil {
 		_ = conn.Close()
 		return nil, protocol.HostInfo{}, err
 	}
-	if err := verifyNamedTarget(verifyCtx, host, *response.Host); err != nil {
+	if err := verifyNamedTarget(ctx, host, *response.Host); err != nil {
 		_ = conn.Close()
 		return nil, protocol.HostInfo{}, err
 	}

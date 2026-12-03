@@ -105,6 +105,9 @@ func TestManagedLifecyclePassesExactReservationAndEnvironment(t *testing.T) {
 		if len(cfg.Env) != 2 || cfg.Env[0] != "BASE=daemon" || cfg.Env[1] != "MODE=recipe" {
 			t.Errorf("managed environment = %v", cfg.Env)
 		}
+		if cfg.ReadyTimeout != keptService().Demand.ReadyTimeout {
+			t.Errorf("managed launch readiness = %s, want the route's shorter ready timeout", cfg.ReadyTimeout)
+		}
 		return worker.Launched{Meta: worker.Meta{ID: cfg.Reservation.ID, Reservation: cfg.Reservation, BootID: cfg.Reservation.BootID}}, nil
 	})
 	lifecycle.env = []string{"BASE=daemon"}
@@ -116,5 +119,27 @@ func TestManagedLifecyclePassesExactReservationAndEnvironment(t *testing.T) {
 	service.Demand.Env = []string{"MODE=recipe"}
 	if err := lifecycle.startReserved(t.Context(), ref, service); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A long route ready timeout does not extend a worker's launch past the
+// worker default.
+func TestManagedLaunchReadinessStopsAtWorkerDefault(t *testing.T) {
+	var got time.Duration
+	lifecycle := labelledTestLifecycle(t, &lifecycleTestCatalog{}, func(cfg worker.LaunchConfig) (worker.Launched, error) {
+		got = cfg.ReadyTimeout
+		return worker.Launched{Meta: worker.Meta{ID: cfg.Reservation.ID, Reservation: cfg.Reservation, BootID: cfg.Reservation.BootID}}, nil
+	})
+	ref, err := lifecycle.reserveLabelled(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := keptService()
+	service.Demand.ReadyTimeout = time.Hour
+	if err := lifecycle.startReserved(t.Context(), ref, service); err != nil {
+		t.Fatal(err)
+	}
+	if got != worker.DefaultReadyTimeout {
+		t.Fatalf("managed launch readiness = %s, want %s", got, worker.DefaultReadyTimeout)
 	}
 }

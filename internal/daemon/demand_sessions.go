@@ -139,13 +139,29 @@ func (l *lifecycle) sessionExit(id string) (*int, bool) {
 	// moment draining output between reaping the command and recording why
 	// it exited, and that exit status is what a failed start reports.
 	if meta.PID > 0 && errors.Is(syscall.Kill(-meta.PID, 0), syscall.ESRCH) && errors.Is(syscall.Kill(meta.PID, 0), syscall.ESRCH) {
-		connection, err := net.DialTimeout("unix", paths.Socket(filepath.Join(l.sessionsDir, id)), demandProbeTimeout)
-		if err != nil {
-			return nil, true
-		}
-		_ = connection.Close()
+		return nil, !l.workerAnswers(id)
 	}
 	return nil, false
+}
+
+// exitRecordable checks the socket before the record: the worker closes its
+// socket only after recording the exit, so a worker that stopped answering
+// between the two looks has left its record behind.
+func (l *lifecycle) exitRecordable(id string) bool {
+	if l.workerAnswers(id) {
+		return true
+	}
+	meta, err := worker.ReadMeta(filepath.Join(l.sessionsDir, id))
+	return err == nil && meta.State == worker.StateExited
+}
+
+func (l *lifecycle) workerAnswers(id string) bool {
+	connection, err := net.DialTimeout("unix", paths.Socket(filepath.Join(l.sessionsDir, id)), demandProbeTimeout)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	return true
 }
 
 func (l *lifecycle) outputTail(ctx context.Context, id string) string {
@@ -281,7 +297,11 @@ func (l *lifecycle) startReserved(ctx context.Context, ref session.Reservation, 
 	env = append(env, service.Demand.Env...)
 	launched, err := l.launch(worker.LaunchConfig{SessionsDir: l.sessionsDir, HostID: string(l.host.ID), Executable: l.executable,
 		Reservation: &ref, Command: labelledCommand(hostShell(), service.Demand.Command), Cwd: service.Demand.Cwd, Env: env,
-		Cols: servedSessionCols, Rows: servedSessionRows, Term: servedSessionTerm, Label: service.Label()})
+		Cols: servedSessionCols, Rows: servedSessionRows, Term: servedSessionTerm, Label: service.Label(),
+		// A short route ready timeout also bounds the launch. A long one does
+		// not keep a wedged worker's launch, or daemon shutdown, waiting past
+		// the worker default.
+		ReadyTimeout: min(service.Demand.ReadyTimeout, worker.DefaultReadyTimeout)})
 	if err != nil {
 		return err
 	}

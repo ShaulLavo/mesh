@@ -23,8 +23,13 @@ import (
 )
 
 const (
-	workerReadyTimeout = 5 * time.Second
-	sessionIDAttempts  = 16
+	// DefaultReadyTimeout bounds a live worker's launch before its outcome is
+	// reported unknown. An execution worker makes about a dozen sequential
+	// durable writes before it publishes, and each can take a second on a busy
+	// disk. A worker that exits before publishing is reported at once. The CLI
+	// gives a whole create 40 seconds.
+	DefaultReadyTimeout = 30 * time.Second
+	sessionIDAttempts   = 16
 )
 
 // LaunchConfig describes a detached worker process. SessionsDir is explicit so
@@ -174,7 +179,7 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 	// worker removes it only after metadata and the socket are both ready.
 	cleanupReserved = false
 
-	if err := waitForWorker(dir, cmp.Or(cfg.ReadyTimeout, workerReadyTimeout), process, notice); err != nil {
+	if err := waitForWorker(dir, cmp.Or(cfg.ReadyTimeout, DefaultReadyTimeout), process, notice); err != nil {
 		return Launched{}, &StartedError{ID: id, Err: fmt.Errorf("launch worker %s: readiness (see %s): %w", id, logPath, err)}
 	}
 	meta, err := ReadMeta(dir)
@@ -273,25 +278,15 @@ func waitForWorker(dir string, timeout time.Duration, process *os.Process, notic
 	// fast at first and settle at the steady interval.
 	pause := time.Millisecond
 	for {
-		phase := "launch-marker-unreadable"
-		_, markerErr := os.Lstat(paths.Launching(dir))
-		if errors.Is(markerErr, os.ErrNotExist) {
-			phase = "socket-dial-failing"
-			conn, err := net.DialTimeout("unix", paths.Socket(dir), 200*time.Millisecond)
-			if err == nil {
-				_ = conn.Close()
-				return nil
-			}
-			// A worker that no first attach holds open can publish, run a
-			// command that exits at once, record the exit and close its socket
-			// before this dial. That session launched; it has also ended.
-			if meta, metaErr := ReadMeta(dir); metaErr == nil && meta.State == StateExited {
-				return nil
-			}
-			markerErr = err
-		} else if markerErr == nil {
-			phase = "launch-marker-present"
-			markerErr = fmt.Errorf("worker is still publishing state")
+		// Look at the process first: a worker that published, ran and exited
+		// between the two checks still counts as ready.
+		exited := workerExited(process)
+		ready, phase, markerErr := probeWorker(dir)
+		if ready {
+			return nil
+		}
+		if exited {
+			return readinessTimeout(dir, process, started, deadline, "worker-exited", markerErr)
 		}
 		if time.Now().After(deadline) {
 			return readinessTimeout(dir, process, started, deadline, phase, markerErr)
@@ -299,6 +294,37 @@ func waitForWorker(dir string, timeout time.Duration, process *os.Process, notic
 		notice = sleepOrNotice(pause, notice)
 		pause = min(pause*2, 20*time.Millisecond)
 	}
+}
+
+// workerExited reports a worker process known to be gone. An unknown process
+// is not.
+func workerExited(process *os.Process) bool {
+	_, alive := readinessProcess(process)
+	return alive == "false"
+}
+
+// probeWorker reports whether the worker has published, or the phase it is
+// stuck in and why.
+func probeWorker(dir string) (bool, string, error) {
+	_, markerErr := os.Lstat(paths.Launching(dir))
+	if markerErr == nil {
+		return false, "launch-marker-present", fmt.Errorf("worker is still publishing state")
+	}
+	if !errors.Is(markerErr, os.ErrNotExist) {
+		return false, "launch-marker-unreadable", fmt.Errorf("stat launch marker: %w", markerErr)
+	}
+	conn, err := net.DialTimeout("unix", paths.Socket(dir), 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return true, "", nil
+	}
+	// A worker that no first attach holds open can publish, run a command
+	// that exits at once, record the exit and close its socket before this
+	// dial. That session launched; it has also ended.
+	if meta, metaErr := ReadMeta(dir); metaErr == nil && meta.State == StateExited {
+		return true, "", nil
+	}
+	return false, "socket-dial-failing", fmt.Errorf("dial worker socket: %w", err)
 }
 
 // sleepOrNotice waits pause or until notice closes, and returns the notice
