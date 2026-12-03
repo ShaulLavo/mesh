@@ -105,6 +105,9 @@ func TestManagedLifecyclePassesExactReservationAndEnvironment(t *testing.T) {
 		if len(cfg.Env) != 2 || cfg.Env[0] != "BASE=daemon" || cfg.Env[1] != "MODE=recipe" {
 			t.Errorf("managed environment = %v", cfg.Env)
 		}
+		if cfg.ReadyTimeout != keptService().Demand.ReadyTimeout {
+			t.Errorf("managed launch readiness = %s, want the route's ready timeout", cfg.ReadyTimeout)
+		}
 		return worker.Launched{Meta: worker.Meta{ID: cfg.Reservation.ID, Reservation: cfg.Reservation, BootID: cfg.Reservation.BootID}}, nil
 	})
 	lifecycle.env = []string{"BASE=daemon"}

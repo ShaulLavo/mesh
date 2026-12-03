@@ -44,7 +44,7 @@ class PipeFixture(LifecycleFixture):
         return bound("kill", {"sessionId": ref["id"], "instance": ref["instance"]})
 
 
-def exchange(fixture, request, timeout=25, deadline_ns=None):
+def exchange(fixture, request, timeout=45, deadline_ns=None):
     return round_trip(str(fixture.local / "daemon.sock"), request, timeout=timeout, deadline_ns=deadline_ns)
 
 

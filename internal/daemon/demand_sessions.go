@@ -281,7 +281,9 @@ func (l *lifecycle) startReserved(ctx context.Context, ref session.Reservation, 
 	env = append(env, service.Demand.Env...)
 	launched, err := l.launch(worker.LaunchConfig{SessionsDir: l.sessionsDir, HostID: string(l.host.ID), Executable: l.executable,
 		Reservation: &ref, Command: labelledCommand(hostShell(), service.Demand.Command), Cwd: service.Demand.Cwd, Env: env,
-		Cols: servedSessionCols, Rows: servedSessionRows, Term: servedSessionTerm, Label: service.Label()})
+		Cols: servedSessionCols, Rows: servedSessionRows, Term: servedSessionTerm, Label: service.Label(),
+		// The route's ready timeout bounds the whole start, launch included.
+		ReadyTimeout: service.Demand.ReadyTimeout})
 	if err != nil {
 		return err
 	}

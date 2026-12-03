@@ -126,11 +126,14 @@ type Worker struct {
 	checkpointDone   chan struct{}
 	recoveryState    recovery.Record
 	agentMu          sync.Mutex
-	agentInvocation  *agentInvocation
-	agentExpected    *agentresume.Recipe
-	agentReaders     sync.WaitGroup
-	agentCaller      func(net.Conn, int) error
-	agentHookCaller  func(net.Conn, int) error
+	// agentsClosed, under agentMu, refuses new agent invocations once shutdown
+	// has closed and joined the current one.
+	agentsClosed    bool
+	agentInvocation *agentInvocation
+	agentExpected   *agentresume.Recipe
+	agentReaders    sync.WaitGroup
+	agentCaller     func(net.Conn, int) error
+	agentHookCaller func(net.Conn, int) error
 
 	// mu orders ring delivery, attachment ownership, and shutdown. A client
 	// attaching mid-write cannot miss bytes, and finish cannot race a new writer
