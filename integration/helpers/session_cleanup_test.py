@@ -13,6 +13,7 @@ import time
 import unittest
 
 from failed_fixture import process_identity
+from mesh_control import HANG_SECONDS
 
 
 HELPERS = Path(__file__).resolve().parent
@@ -32,7 +33,7 @@ class SessionCleanupTest(unittest.TestCase):
             self.assertEqual(self.app_update_process_status(child.pid, "running"), 0)
             self.assertEqual(self.app_update_process_status(child.pid, "stopped"), 1)
             child.stdin.close()
-            self.assertTrue(select.select([descriptor], [], [], 2)[0], "child did not exit")
+            self.assertTrue(select.select([descriptor], [], [], HANG_SECONDS)[0], "child did not exit")
             os.kill(child.pid, 0)
             self.assertEqual(Path(f"/proc/{child.pid}/stat").read_text().rsplit(")", 1)[1].split()[0], "Z")
             self.assertIsNone(process_identity(child.pid))
@@ -44,7 +45,7 @@ class SessionCleanupTest(unittest.TestCase):
             child.stdin.close()
             if child.poll() is None:
                 child.kill()
-            child.wait(timeout=2)
+            child.wait(timeout=HANG_SECONDS)
 
     def app_update_process_status(self, pid, state):
         entry = (HELPERS.parent / "temporary_app_update.sh").read_text()
@@ -52,7 +53,7 @@ class SessionCleanupTest(unittest.TestCase):
         predicate = entry[start:entry.index("\n}", start) + 2]
         result = subprocess.run(["bash", "-c", predicate + '\nprocess_is "$1" "$2"', "fixture", str(pid), state],
                                 env=os.environ | {"REPO_ROOT": str(HELPERS.parent.parent)},
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=2)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=HANG_SECONDS)
         self.assertEqual(result.stderr, "")
         return result.returncode
 
@@ -93,7 +94,7 @@ class SessionCleanupTest(unittest.TestCase):
             process = subprocess.Popen(["bash", "-c", command], env=environment, pass_fds=(write_fd,),
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
             try:
-                ready, _, _ = select.select([read_fd], [], [], 3)
+                ready, _, _ = select.select([read_fd], [], [], HANG_SECONDS)
                 self.assertTrue(tree.exists(), "cleanup removed state before the worker finished writing")
                 self.assertTrue(ready, "cleanup never observed the still-finishing worker")
                 self.assertIsNone(process.poll())
@@ -101,13 +102,13 @@ class SessionCleanupTest(unittest.TestCase):
                 socket.unlink()
                 with gate.open("w") as release:
                     release.write("finished\n")
-                stdout, stderr = process.communicate(timeout=3)
+                stdout, stderr = process.communicate(timeout=HANG_SECONDS)
                 self.assertEqual(process.returncode, 0, stdout + stderr)
                 self.assertFalse(tree.exists())
             finally:
                 if process.poll() is None:
                     os.killpg(process.pid, signal.SIGKILL)
-                process.communicate(timeout=3)
+                process.communicate(timeout=HANG_SECONDS)
 
     def test_non_errexit_exit_trap_propagates_cleanup_failure(self):
         entry = (HELPERS.parent / "logs_does_not_attach.sh").read_text()
@@ -126,7 +127,7 @@ class SessionCleanupTest(unittest.TestCase):
                 environment = os.environ | {"T": str(tree), "MESH_STATE_DIR": str(state),
                                             "MESH": "fixture_mesh", "SID": "", "CLIENT": ""}
                 result = subprocess.run(["bash", "-c", command], env=environment,
-                                        capture_output=True, text=True, timeout=3)
+                                        capture_output=True, text=True, timeout=HANG_SECONDS)
                 self.assertEqual(result.returncode, test_status or 1, result.stdout + result.stderr)
                 self.assertIn(str(socket), result.stderr)
                 self.assertTrue(socket.exists())
@@ -140,7 +141,7 @@ class SessionCleanupTest(unittest.TestCase):
             command = (f"source {shlex.quote(str(HELPERS / 'session_cleanup.sh'))}\n"
                        f"{SIMULATED_CLOCK}\nMESH=fixture_mesh\n"
                        f"wait_for_fixture_workers {shlex.quote(str(state))}")
-            result = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=3)
+            result = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=HANG_SECONDS)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn(str(socket), result.stderr)
             self.assertIn("did not finish writing session data", result.stderr)
