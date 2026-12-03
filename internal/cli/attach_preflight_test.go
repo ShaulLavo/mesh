@@ -17,6 +17,7 @@ import (
 	meshdaemon "github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 )
@@ -105,20 +106,13 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 				Containment: func(context.Context) []protocol.SessionIdentity { return nil },
 			})
 			command.SetArgs([]string{"pc", "-r", "--raw"})
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
 			baselineInput := goroutinesWithStack("internal/cli.relayInput")
 			baselineResize := goroutinesWithStack("internal/cli.relayTerminalResizes")
 			baselineLocalResize := goroutinesWithStack("internal/cli.relayResizes")
-			done := make(chan error, 1)
 			ready := make(chan *cancelCommandAttachConn, 1)
 			host.attachStart = func() { ready <- attachment }
-			go func() { done <- command.ExecuteContext(ctx) }()
-			select {
-			case attachment = <-ready:
-			case <-time.After(time.Second):
-				t.Fatal("production attach did not start")
-			}
+			cancel, done := startCancelableAttachCommand(t, command)
+			attachment = awaitAttachCommandStart(t, ready, done)
 			<-attachment.entered
 			if stage == "after acknowledgement" {
 				deadline := time.Now().Add(time.Second)
@@ -164,6 +158,36 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func startCancelableAttachCommand(t *testing.T, command *Command) (context.CancelFunc, <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		<-finished
+	})
+	go func() {
+		defer close(finished)
+		done <- command.ExecuteContext(ctx)
+	}()
+	return cancel, done
+}
+
+func awaitAttachCommandStart[T any](t *testing.T, ready <-chan T, done <-chan error) T {
+	t.Helper()
+	select {
+	case attachment := <-ready:
+		return attachment
+	case err := <-done:
+		t.Fatalf("command returned before reaching attach: %v", err)
+	case <-time.After(testenv.HangTimeout):
+		t.Fatal("command did not reach attach")
+	}
+	var zero T
+	return zero
 }
 
 type cancelCommandAttachConn struct {

@@ -48,7 +48,7 @@ func TestCachedServiceScopeMigrationDiscardsOnlyAdvisoryRows(t *testing.T) {
 		t.Fatalf("lossy advisory cache survived migration: %v %v", rows, err)
 	}
 	row := CachedService{HostID: "scope-host", Service: meshserve.Service{Name: "3000", Kind: meshserve.Proxy, Target: "3000", LocalOnly: true, Listens: []meshserve.Listen{{Public: 3000, Upstream: 3001}}}, ObservedAt: time.UnixMilli(1).UTC()}
-	if err := store.ReplaceCachedServices(t.Context(), Host{ID: row.HostID, MeshIdentity: "scope-identity", LastSeenAt: row.ObservedAt}, []CachedService{row}); err != nil {
+	if err := store.ReplaceCachedServices(t.Context(), Host{ID: row.HostID, MeshIdentity: "scope-identity", LastSeenAt: row.ObservedAt}, []CachedService{row}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
