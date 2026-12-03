@@ -34,10 +34,13 @@ func TestCatalogServiceWriterContentionSkipsAtomicSnapshot(t *testing.T) {
 	readLog := captureCatalogCacheLog(t)
 	release := holdCatalogWriter(t, state)
 	next := protocol.ServiceInfo{Name: "new", Kind: "proxy", Target: "4000"}
+	replacement := host
+	replacement.MeshIdentity = "replacement"
 	token := initializeTestServicePolicy(t)
+	assertPolicyUnchanged := preserveCatalogPolicyFile(t, state)
 	rows, diagnostics, err := CollectServiceCatalog(t.Context(), []HostRecord{host}, 15*time.Second,
 		func(context.Context, HostRecord) (remoteServiceSnapshot, error) {
-			return remoteServiceSnapshot{Policy: token, Host: host, PrivateName: "", Services: []protocol.ServiceInfo{next}}, nil
+			return remoteServiceSnapshot{Policy: token, Host: replacement, Services: []protocol.ServiceInfo{next}}, nil
 		}, cache)
 	if err != nil || len(diagnostics) != 0 || len(rows) != 1 || !rows[0].Live || rows[0].Service.Name != "new" {
 		t.Fatalf("busy cache affected live service catalog: %#v, %v, %v", rows, diagnostics, err)
@@ -45,19 +48,45 @@ func TestCatalogServiceWriterContentionSkipsAtomicSnapshot(t *testing.T) {
 	if output := readLog(); !strings.Contains(output, "catalog cache: skipped busy services write") {
 		t.Fatalf("missing skip log: %q", output)
 	}
+	assertPolicyUnchanged()
 	after, err := cache.LoadServices(t.Context(), host)
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatalf("skipped service snapshot changed: %#v, %v", after, err)
 	}
 	release()
-	if _, err := cache.SaveServices(t.Context(), host, "", []protocol.ServiceInfo{next}); err != nil {
+	if _, err := cache.SaveServices(t.Context(), replacement, "", []protocol.ServiceInfo{next}); err != nil {
 		t.Fatal(err)
 	}
-	after, err = cache.LoadServices(t.Context(), host)
+	after, err = cache.LoadServices(t.Context(), replacement)
 	if err != nil || len(after) != 1 || after[0].Service.Name != "new" {
 		t.Fatalf("service snapshot did not converge: %#v, %v", after, err)
 	}
 	assertCatalogIntegrity(t, state)
+}
+
+func preserveCatalogPolicyFile(t *testing.T, state string) func() {
+	t.Helper()
+	path := filepath.Join(state, "catalog-policy.json")
+	original, err := os.Open(path) //nolint:gosec // path is under this test's temporary state directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the inode live so a skipped write cannot replace it and then reuse it.
+	t.Cleanup(func() { _ = original.Close() })
+	info, err := original.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		current, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !os.SameFile(info, current) {
+			t.Fatal("skipped service snapshot rewrote catalog policy")
+		}
+	}
 }
 
 func TestCatalogWriteErrorsRemainVisible(t *testing.T) {

@@ -16,7 +16,9 @@ import (
 	"github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/machinename"
+	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 )
@@ -119,9 +121,7 @@ func nativeCatalogHostWithSessions(t *testing.T, setupDelay, replyDelay time.Dur
 		code := 0
 		now := time.Now()
 		command := []string{"sh", "-c", strings.Repeat("x", 32<<10)}
-		if err := worker.WriteMeta(dir, worker.Meta{ID: fmt.Sprintf("%04d", i), Command: command, Cwd: state, PID: os.Getpid(), State: worker.StateExited, CreatedAt: now, ExitedAt: &now, ExitCode: &code}); err != nil {
-			t.Fatal(err)
-		}
+		testenv.SeedJSON(t, paths.Meta(dir), worker.Meta{ID: fmt.Sprintf("%04d", i), Command: command, Cwd: state, PID: os.Getpid(), State: worker.StateExited, CreatedAt: now, ExitedAt: &now, ExitCode: &code})
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})

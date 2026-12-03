@@ -135,6 +135,7 @@ func TestRunConfiguresTailscaleServeAfterLocalListenersAreReady(t *testing.T) {
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
 	controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
 	tlsMgr := installRunTestPrivateName(t, stateDir)
+	dial := runtimeDialOptions(t.Context(), t, stateDir)
 	configured := make(chan error, 1)
 	options := defaultRunOptions()
 	options.tlsManager = tlsMgr
@@ -167,7 +168,7 @@ func TestRunConfiguresTailscaleServeAfterLocalListenersAreReady(t *testing.T) {
 		}
 		if err == nil {
 			probeCtx, cancel := context.WithTimeout(ctx, time.Second)
-			privateName, probeErr := probeWebSocketPrivateName(probeCtx, controlPort, runtimeDialOptions(probeCtx, t, stateDir))
+			privateName, probeErr := probeWebSocketPrivateName(probeCtx, controlPort, dial)
 			cancel()
 			if probeErr != nil {
 				err = probeErr
@@ -197,7 +198,7 @@ func TestRunConfiguresTailscaleServeAfterLocalListenersAreReady(t *testing.T) {
 	deadline := time.Now().Add(runtimeTestTimeout)
 	for {
 		probeCtx, probeCancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-		privateName, probeErr := probeWebSocketPrivateName(probeCtx, controlPort, runtimeDialOptions(probeCtx, t, stateDir))
+		privateName, probeErr := probeWebSocketPrivateName(probeCtx, controlPort, dial)
 		probeCancel()
 		if probeErr == nil && privateName == "pc.mesh.mesh.test" {
 			break
@@ -212,6 +213,7 @@ func TestRunConfiguresTailscaleServeAfterLocalListenersAreReady(t *testing.T) {
 
 func TestRunFailsWhenTailscaleServeVerificationFails(t *testing.T) {
 	stateDir := compactSocketTempDir(t)
+	dial := runtimeDialOptions(t.Context(), t, stateDir)
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
 	controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
 	verifyErr := errors.New("TCP/443 is not configured")
@@ -226,7 +228,7 @@ func TestRunFailsWhenTailscaleServeVerificationFails(t *testing.T) {
 	options.runCommand = func(context.Context, string, ...string) ([]byte, error) { return nil, nil }
 	options.verifyServeForward = func(ctx context.Context, _ uint16) error {
 		probeCtx, cancel := context.WithTimeout(ctx, time.Second)
-		privateName, err := probeWebSocketPrivateName(probeCtx, controlPort, runtimeDialOptions(probeCtx, t, stateDir))
+		privateName, err := probeWebSocketPrivateName(probeCtx, controlPort, dial)
 		cancel()
 		if err != nil {
 			return err
@@ -250,6 +252,7 @@ func TestRunFailsWhenTailscaleServeVerificationFails(t *testing.T) {
 
 func TestRunFailsWhenTailscaleServeConfigurationFails(t *testing.T) {
 	stateDir := compactSocketTempDir(t)
+	dial := runtimeDialOptions(t.Context(), t, stateDir)
 	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
 	controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
 	options := defaultRunOptions()
@@ -262,7 +265,7 @@ func TestRunFailsWhenTailscaleServeConfigurationFails(t *testing.T) {
 	options.validateServeAddresses = func([]string) error { return nil }
 	options.runCommand = func(ctx context.Context, _ string, _ ...string) ([]byte, error) {
 		probeCtx, cancel := context.WithTimeout(ctx, time.Second)
-		privateName, err := probeWebSocketPrivateName(probeCtx, controlPort, runtimeDialOptions(probeCtx, t, stateDir))
+		privateName, err := probeWebSocketPrivateName(probeCtx, controlPort, dial)
 		cancel()
 		if err != nil {
 			return nil, err

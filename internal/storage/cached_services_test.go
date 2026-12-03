@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/shaul/mesh/internal/domainpolicy"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/shaul/mesh/internal/domainpolicy"
 	meshserve "github.com/shaul/mesh/internal/serve"
 )
 
@@ -26,7 +27,7 @@ func TestReplaceCachedServicesIsCompleteAndDurable(t *testing.T) {
 		{HostID: host.ID, Service: meshserve.Service{DisplayName: "API service", Name: "api", Kind: meshserve.Proxy, Target: "3000", PrivateHost: "api.mesh.test"}, Healthy: true, ObservedAt: now},
 		{HostID: host.ID, Service: meshserve.Service{Name: "blog", Kind: meshserve.Static, Target: "/srv/blog"}, Problem: "root unavailable", ObservedAt: now},
 	}
-	if err := store.ReplaceCachedServices(ctx, host, rows); err != nil {
+	if err := store.ReplaceCachedServices(ctx, host, rows, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Close(); err != nil {
@@ -44,7 +45,7 @@ func TestReplaceCachedServicesIsCompleteAndDurable(t *testing.T) {
 	if len(got) != 2 || got[0].Service.Name != "api" || got[0].Service.DisplayName != "API service" || got[0].Service.PrivateHost != "api.mesh.test" || got[1].Service.Name != "blog" || got[1].Problem != "root unavailable" {
 		t.Fatalf("cached services = %#v", got)
 	}
-	if err := store.ReplaceCachedServices(ctx, host, nil); err != nil {
+	if err := store.ReplaceCachedServices(ctx, host, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err = store.ListCachedServices(ctx, host.ID)
@@ -63,17 +64,53 @@ func TestReplaceCachedServicesRejectsInvalidRowsBeforeChangingCache(t *testing.T
 	now := time.Now().UTC()
 	host := Host{ID: "host-1", MeshIdentity: "identity-1", LastSeenAt: now}
 	valid := CachedService{HostID: host.ID, Service: meshserve.Service{DisplayName: "API service", Name: "api", Kind: meshserve.Proxy, Target: "3000"}, Healthy: true, ObservedAt: now}
-	if err := store.ReplaceCachedServices(ctx, host, []CachedService{valid}); err != nil {
+	if err := store.ReplaceCachedServices(ctx, host, []CachedService{valid}, nil); err != nil {
 		t.Fatal(err)
 	}
 	invalid := valid
 	invalid.HostID = "another-host"
-	if err := store.ReplaceCachedServices(ctx, host, []CachedService{invalid}); err == nil {
+	if err := store.ReplaceCachedServices(ctx, host, []CachedService{invalid}, nil); err == nil {
 		t.Fatal("mismatched cached service host was accepted")
+	}
+	writeErr := errors.New("commit preparation failed")
+	if err := store.ReplaceCachedServices(ctx, host, nil, func() error { return writeErr }); !errors.Is(err, writeErr) {
+		t.Fatalf("replacement with failed commit preparation: %v", err)
 	}
 	got, err := store.ListCachedServices(ctx, host.ID)
 	if err != nil || len(got) != 1 || got[0].Service.Name != "api" {
 		t.Fatalf("cache after rejected replacement = %#v, error %v", got, err)
+	}
+}
+
+func TestCanceledCachedServiceReplacementSkipsCommitPreparation(t *testing.T) {
+	store, err := Open(t.Context(), filepath.Join(t.TempDir(), "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	tx, release, err := store.beginCatalogWrite(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback() //nolint:errcheck // cancellation rolls back the staged replacement
+	host := Host{ID: "host-1", MeshIdentity: "identity", LastSeenAt: time.Now()}
+	values, err := hostParams(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageCachedServiceReplacement(ctx, store.queries.WithTx(tx), values, nil); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	prepare := func() error {
+		t.Error("canceled replacement ran commit preparation")
+		return nil
+	}
+	if err := commitCachedServiceReplacement(ctx, tx, prepare); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled replacement commit = %v", err)
 	}
 }
 
@@ -100,7 +137,7 @@ func TestReplaceCachedServicesRollsBackAtGlobalBound(t *testing.T) {
 	now := time.Now().UTC()
 	host := Host{ID: "host-1", MeshIdentity: "identity-1", LastSeenAt: now}
 	row := CachedService{HostID: host.ID, Service: meshserve.Service{DisplayName: "API service", Name: "api", Kind: meshserve.Proxy, Target: "3000"}, Healthy: true, ObservedAt: now}
-	if err := store.ReplaceCachedServices(ctx, host, []CachedService{row}); err == nil {
+	if err := store.ReplaceCachedServices(ctx, host, []CachedService{row}, nil); err == nil {
 		t.Fatal("cache grew past its global bound")
 	}
 	var total int
@@ -127,7 +164,7 @@ func TestInvalidateCachedServicesPreservesAuthoritativeAndOtherHosts(t *testing.
 	}
 	now := time.Now().UTC()
 	for _, id := range []HostID{"affected", "other"} {
-		if err := store.ReplaceCachedServices(t.Context(), Host{ID: id, MeshIdentity: string(id), LastSeenAt: now}, []CachedService{{HostID: id, Service: service, ObservedAt: now}}); err != nil {
+		if err := store.ReplaceCachedServices(t.Context(), Host{ID: id, MeshIdentity: string(id), LastSeenAt: now}, []CachedService{{HostID: id, Service: service, ObservedAt: now}}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

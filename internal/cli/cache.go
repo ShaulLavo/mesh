@@ -262,28 +262,36 @@ func (c *SQLiteCatalogCache) SaveServices(ctx context.Context, host HostRecord, 
 func (c *SQLiteCatalogCache) replaceServiceSnapshot(ctx context.Context, gate *domainpolicy.CatalogGate, host storage.Host, services []storage.CachedService) error {
 	key := string(host.ID)
 	previous, existed := gate.Policy.Snapshots[key]
+	complete := domainpolicy.CatalogSnapshot{Identity: host.MeshIdentity, Complete: true}
 	if len(gate.Policy.Snapshots) >= maximumConfiguredHosts && !existed {
 		return errors.New("catalog policy: snapshot limit reached")
 	}
-	gate.Policy.Snapshots[key] = domainpolicy.CatalogSnapshot{Identity: host.MeshIdentity}
-	if err := gate.Save(); err != nil {
-		return fmt.Errorf("prepare service snapshot: %w", err)
-	}
-	err := c.store.ReplaceCachedServices(ctx, host, services)
-	if errors.Is(err, storage.ErrAdvisoryWriteBusy) {
-		if existed {
-			gate.Policy.Snapshots[key] = previous
-		} else {
-			delete(gate.Policy.Snapshots, key)
+	markStarted := false
+	markIncomplete := func() error {
+		markStarted = true
+		gate.Policy.Snapshots[key] = domainpolicy.CatalogSnapshot{Identity: host.MeshIdentity}
+		if err := gate.Save(); err != nil {
+			return fmt.Errorf("mark service snapshot incomplete: %w", err)
 		}
-		if restoreErr := gate.Save(); restoreErr != nil {
-			return fmt.Errorf("restore skipped service snapshot: %w", restoreErr)
-		}
+		return nil
 	}
-	if err != nil {
+	var prepareCommit func() error
+	// A complete marker for this identity covers either atomic SQLite snapshot.
+	if previous != complete {
+		prepareCommit = markIncomplete
+	}
+	if err := c.store.ReplaceCachedServices(ctx, host, services, prepareCommit); err != nil {
+		// A rejected snapshot stays fenced even when the failure came before
+		// commit preparation. A skipped advisory write preserves the last one.
+		if !markStarted && ctx.Err() == nil && !errors.Is(err, storage.ErrAdvisoryWriteBusy) {
+			err = errors.Join(err, markIncomplete())
+		}
 		return fmt.Errorf("replace service snapshot: %w", err)
 	}
-	gate.Policy.Snapshots[key] = domainpolicy.CatalogSnapshot{Identity: host.MeshIdentity, Complete: true}
+	if prepareCommit == nil {
+		return nil
+	}
+	gate.Policy.Snapshots[key] = complete
 	if err := gate.Save(); err != nil {
 		return fmt.Errorf("complete service snapshot: %w", err)
 	}

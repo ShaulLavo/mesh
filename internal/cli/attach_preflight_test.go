@@ -17,6 +17,7 @@ import (
 	meshdaemon "github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 )
@@ -78,6 +79,7 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 	for _, stage := range []string{"before handshake", "initial write", "after acknowledgement"} {
 		t.Run(stage, func(t *testing.T) {
 			host := setupCommandTestHost(t)
+			abort := make(chan struct{})
 			var attachment *cancelCommandAttachConn
 			dial := func(ctx context.Context, record HostRecord) (transport.Conn, error) {
 				conn, err := host.dial(ctx, record)
@@ -86,7 +88,7 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 				}
 				attachment = &cancelCommandAttachConn{
 					commandTestConn: conn.(*commandTestConn), stage: stage,
-					entered: make(chan struct{}), closed: make(chan struct{}),
+					abort: abort, closed: make(chan struct{}),
 				}
 				return attachment, nil
 			}
@@ -105,27 +107,17 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 				Containment: func(context.Context) []protocol.SessionIdentity { return nil },
 			})
 			command.SetArgs([]string{"pc", "-r", "--raw"})
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
 			baselineInput := goroutinesWithStack("internal/cli.relayInput")
 			baselineResize := goroutinesWithStack("internal/cli.relayTerminalResizes")
 			baselineLocalResize := goroutinesWithStack("internal/cli.relayResizes")
-			done := make(chan error, 1)
 			ready := make(chan *cancelCommandAttachConn, 1)
 			host.attachStart = func() { ready <- attachment }
-			go func() { done <- command.ExecuteContext(ctx) }()
-			select {
-			case attachment = <-ready:
-			case <-time.After(time.Second):
-				t.Fatal("production attach did not start")
-			}
-			<-attachment.entered
+			cancel, done := startCancelableAttachCommand(t, command, abort, writer)
+			attachment = awaitAttachCommandStart(t, ready, done)
 			if stage == "after acknowledgement" {
 				deadline := time.Now().Add(time.Second)
 				for goroutinesWithStack("internal/cli.relayInput") <= baselineInput {
 					if time.Now().After(deadline) {
-						_ = attachment.Close()
-						<-done
 						t.Fatal("production input relay did not start")
 					}
 					time.Sleep(time.Millisecond)
@@ -138,9 +130,7 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 					t.Fatalf("cancelled production attachment = %v, want context.Canceled", err)
 				}
 			case <-time.After(time.Second):
-				_ = attachment.Close()
-				<-done
-				t.Fatal("production attachment ignored command cancellation; forced connection closure")
+				t.Fatal("production attachment ignored command cancellation")
 			}
 			select {
 			case <-attachment.closed:
@@ -166,21 +156,59 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 	}
 }
 
+func startCancelableAttachCommand(t *testing.T, command *Command, abort chan struct{}, inputWriter *os.File) (context.CancelFunc, <-chan error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		// Release fixture I/O even if the command broke its cancellation contract.
+		close(abort)
+		_ = inputWriter.Close()
+		select {
+		case <-finished:
+		case <-time.After(testenv.HangTimeout):
+			t.Error("attachment command did not finish after fixture I/O was released")
+		}
+	})
+	go func() {
+		defer close(finished)
+		done <- command.ExecuteContext(ctx)
+	}()
+	return cancel, done
+}
+
+func awaitAttachCommandStart[T any](t *testing.T, ready <-chan T, done <-chan error) T {
+	t.Helper()
+	select {
+	case attachment := <-ready:
+		return attachment
+	case err := <-done:
+		t.Fatalf("command returned before reaching attach: %v", err)
+	case <-time.After(testenv.HangTimeout):
+		t.Fatal("command did not reach attach")
+	}
+	var zero T
+	return zero
+}
+
 type cancelCommandAttachConn struct {
 	*commandTestConn
-	stage   string
-	entered chan struct{}
-	closed  chan struct{}
-	once    sync.Once
+	stage  string
+	abort  <-chan struct{}
+	closed chan struct{}
+	once   sync.Once
 }
 
 func (c *cancelCommandAttachConn) ReadFrame() (protocol.Frame, error) {
 	select {
 	case <-c.closed:
-		return protocol.Frame{}, net.ErrClosed
+	case <-c.abort:
 	case frame := <-c.responses:
 		return frame, nil
 	}
+	return protocol.Frame{}, net.ErrClosed
 }
 
 func (c *cancelCommandAttachConn) WriteFrame(frame protocol.Frame) error {
@@ -196,9 +224,11 @@ func (c *cancelCommandAttachConn) WriteFrame(frame protocol.Frame) error {
 	}
 	c.host.record(request.Type)
 	c.host.attachStart()
-	close(c.entered)
 	if c.stage == "initial write" {
-		<-c.closed
+		select {
+		case <-c.closed:
+		case <-c.abort:
+		}
 		return net.ErrClosed
 	}
 	if c.stage == "after acknowledgement" {

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -372,25 +373,18 @@ func TestRunUnregistersCrashedClientAndClosesLiveRegistration(t *testing.T) {
 		_, runErr := Run(Config{ID: "A111", HostID: "host-a", Dir: dir, Command: []string{"/bin/sh", "-c", "exec sleep 30"}})
 		done <- runErr
 	}()
-	var stopOnce sync.Once
-	stop := func() {
-		stopOnce.Do(func() {
-			conn, dialErr := net.DialTimeout("unix", paths.Socket(dir), time.Second)
-			if dialErr == nil {
-				_ = protocol.NewWriter(conn).WriteControlMsg(protocol.Control{Type: protocol.TypeSignal, Signal: "kill"})
-				_ = conn.Close()
+	stop := sync.OnceValue(func() error { return signalNestingTestWorker(paths.Socket(dir)) })
+	t.Cleanup(func() {
+		_ = stop()
+		select {
+		case runErr := <-done:
+			if runErr != nil {
+				t.Errorf("Run = %v", runErr)
 			}
-			select {
-			case runErr := <-done:
-				if runErr != nil {
-					t.Errorf("Run = %v", runErr)
-				}
-			case <-time.After(2 * time.Second):
-				t.Error("worker did not stop")
-			}
-		})
-	}
-	t.Cleanup(stop)
+		case <-time.After(testenv.HangTimeout):
+			t.Error("worker did not finish shutdown")
+		}
+	})
 	waitFor(t, func() bool {
 		conn, dialErr := net.DialTimeout("unix", paths.Socket(dir), 20*time.Millisecond)
 		if dialErr != nil {
@@ -452,8 +446,28 @@ func TestRunUnregistersCrashedClientAndClosesLiveRegistration(t *testing.T) {
 	if response := readNestingTestControl(t, registration); response.Type != protocol.TypeNesting {
 		t.Fatalf("registration = %#v", response)
 	}
-	stop()
-	if _, err := protocol.NewReader(registration).ReadFrame(); err == nil {
-		t.Fatal("registration survived session process exit")
+	if err := registration.SetReadDeadline(time.Now().Add(testenv.HangTimeout)); err != nil {
+		t.Fatal(err)
 	}
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.NewReader(registration).ReadFrame(); !errors.Is(err, io.EOF) {
+		t.Fatalf("registration after session process exit: %v, want EOF", err)
+	}
+}
+
+func signalNestingTestWorker(socket string) error {
+	conn, err := net.DialTimeout("unix", socket, testenv.HangTimeout)
+	if err != nil {
+		return fmt.Errorf("connect to nesting fixture: %w", err)
+	}
+	defer conn.Close() //nolint:errcheck // only the signal write matters
+	if err := conn.SetWriteDeadline(time.Now().Add(testenv.HangTimeout)); err != nil {
+		return fmt.Errorf("bound nesting fixture signal: %w", err)
+	}
+	if err := protocol.NewWriter(conn).WriteControlMsg(protocol.Control{Type: protocol.TypeSignal, Signal: "kill"}); err != nil {
+		return fmt.Errorf("signal nesting fixture: %w", err)
+	}
+	return nil
 }

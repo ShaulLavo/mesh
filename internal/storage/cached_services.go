@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -15,8 +16,9 @@ import (
 const MaximumCachedServices = 8192
 
 // ReplaceCachedServices atomically records host and replaces its complete
-// cached service list after one successful live query.
-func (s *Store) ReplaceCachedServices(ctx context.Context, host Host, services []CachedService) error {
+// cached service list after one successful live query. If prepareCommit is
+// supplied, it must succeed after the replacement is staged and before commit.
+func (s *Store) ReplaceCachedServices(ctx context.Context, host Host, services []CachedService, prepareCommit func() error) error {
 	if ctx == nil {
 		return errors.New("storage: nil cached-service context")
 	}
@@ -27,21 +29,9 @@ func (s *Store) ReplaceCachedServices(ctx context.Context, host Host, services [
 	if err != nil {
 		return err
 	}
-	rows := make([]dbsqlc.UpsertCachedServiceParams, len(services))
-	seen := make(map[string]struct{}, len(services))
-	for index, service := range services {
-		row, err := cachedServiceParams(service)
-		if err != nil {
-			return err
-		}
-		if service.HostID != host.ID {
-			return fmt.Errorf("storage: cached service %s belongs to host %s, want %s", service.Service.Name, service.HostID, host.ID)
-		}
-		if _, exists := seen[service.Service.Name]; exists {
-			return fmt.Errorf("storage: duplicate cached service %s", service.Service.Name)
-		}
-		seen[service.Service.Name] = struct{}{}
-		rows[index] = row
+	rows, err := cachedServiceReplacementRows(host.ID, services)
+	if err != nil {
+		return err
 	}
 
 	tx, release, err := s.beginCatalogWrite(ctx)
@@ -50,11 +40,33 @@ func (s *Store) ReplaceCachedServices(ctx context.Context, host Host, services [
 	}
 	defer release()
 	defer tx.Rollback() //nolint:errcheck // commit is authoritative
-	queries := s.queries.WithTx(tx)
-	if _, err := queries.UpsertHost(ctx, hostValues); err != nil {
+	if err := stageCachedServiceReplacement(ctx, s.queries.WithTx(tx), hostValues, rows); err != nil {
+		return err
+	}
+	if err := commitCachedServiceReplacement(ctx, tx, prepareCommit); err != nil {
+		return fmt.Errorf("storage: commit cached services for host %s: %w", host.ID, err)
+	}
+	return nil
+}
+
+func commitCachedServiceReplacement(ctx context.Context, tx *sql.Tx, prepareCommit func() error) error {
+	// database/sql can roll back the staged replacement as soon as the caller cancels.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("cached-service transaction context ended: %w", err)
+	}
+	if prepareCommit != nil {
+		if err := prepareCommit(); err != nil {
+			return fmt.Errorf("storage: prepare cached-service commit: %w", err)
+		}
+	}
+	return commitTx(ctx, tx)
+}
+
+func stageCachedServiceReplacement(ctx context.Context, queries *dbsqlc.Queries, host dbsqlc.UpsertHostParams, rows []dbsqlc.UpsertCachedServiceParams) error {
+	if _, err := queries.UpsertHost(ctx, host); err != nil {
 		return fmt.Errorf("storage: cache service host %s: %w", host.ID, err)
 	}
-	if err := queries.DeleteCachedServicesForHost(ctx, string(host.ID)); err != nil {
+	if err := queries.DeleteCachedServicesForHost(ctx, host.ID); err != nil {
 		return fmt.Errorf("storage: clear cached services for host %s: %w", host.ID, err)
 	}
 	for _, row := range rows {
@@ -69,10 +81,27 @@ func (s *Store) ReplaceCachedServices(ctx context.Context, host Host, services [
 	if total > MaximumCachedServices {
 		return fmt.Errorf("storage: cached service count %d exceeds %d", total, MaximumCachedServices)
 	}
-	if err := commitTx(ctx, tx); err != nil {
-		return fmt.Errorf("storage: commit cached services for host %s: %w", host.ID, err)
-	}
 	return nil
+}
+
+func cachedServiceReplacementRows(hostID HostID, services []CachedService) ([]dbsqlc.UpsertCachedServiceParams, error) {
+	rows := make([]dbsqlc.UpsertCachedServiceParams, len(services))
+	seen := make(map[string]struct{}, len(services))
+	for index, service := range services {
+		row, err := cachedServiceParams(service)
+		if err != nil {
+			return nil, err
+		}
+		if service.HostID != hostID {
+			return nil, fmt.Errorf("storage: cached service %s belongs to host %s, want %s", service.Service.Name, service.HostID, hostID)
+		}
+		if _, exists := seen[service.Service.Name]; exists {
+			return nil, fmt.Errorf("storage: duplicate cached service %s", service.Service.Name)
+		}
+		seen[service.Service.Name] = struct{}{}
+		rows[index] = row
+	}
+	return rows, nil
 }
 
 // ListCachedServices returns the last complete service list observed for host.

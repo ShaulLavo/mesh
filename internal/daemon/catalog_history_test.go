@@ -18,6 +18,7 @@ import (
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/storage"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -67,8 +68,7 @@ func (h historyCatalog) exited(t *testing.T, id, label string, created time.Time
 		ID:          id, PID: 4242, Command: []string{"sh", "-lc", "serve"}, Cwd: "/tmp", Label: label,
 		State: worker.StateExited, CreatedAt: created, ExitedAt: &exitedAt, ExitCode: &code, BootID: "boot-a",
 	}
-	writeCatalogMeta(t, h.root, id, meta)
-	return filepath.Join(h.root, id)
+	return h.seedMeta(t, meta)
 }
 
 func (h historyCatalog) running(t *testing.T, id, label, boot string, created time.Time) {
@@ -78,7 +78,18 @@ func (h historyCatalog) running(t *testing.T, id, label, boot string, created ti
 		ID:          id, PID: 4242, Command: []string{"sh", "-lc", "serve"}, Cwd: "/tmp", Label: label,
 		State: worker.StateRunning, CreatedAt: created, BootID: boot,
 	}
-	writeCatalogMeta(t, h.root, id, meta)
+	h.seedMeta(t, meta)
+}
+
+func (h historyCatalog) seedMeta(t *testing.T, meta worker.Meta) string {
+	t.Helper()
+	dir := filepath.Join(h.root, meta.ID)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeCatalogReservation(t, dir, *meta.Reservation)
+	testenv.SeedJSON(t, paths.Meta(dir), meta)
+	return dir
 }
 
 func (h historyCatalog) reconcile(t *testing.T) {

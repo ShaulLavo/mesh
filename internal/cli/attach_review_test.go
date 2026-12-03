@@ -129,6 +129,7 @@ func TestCancelledAttachmentBindingDependsOnAcknowledgement(t *testing.T) {
 					}
 				}
 				ready := make(chan *bindingCancelConn, 1)
+				abort := make(chan struct{})
 				dial := func(ctx context.Context, record HostRecord) (transport.Conn, error) {
 					conn, err := host.dial(ctx, record)
 					if err != nil {
@@ -140,7 +141,7 @@ func TestCancelledAttachmentBindingDependsOnAcknowledgement(t *testing.T) {
 					}
 					attachment := &bindingCancelConn{cancelCommandAttachConn: &cancelCommandAttachConn{
 						commandTestConn: conn.(*commandTestConn), stage: stage,
-						entered: make(chan struct{}), closed: make(chan struct{}),
+						abort: abort, closed: make(chan struct{}),
 					}, processed: make(chan struct{})}
 					host.attachStart = func() { ready <- attachment }
 					return attachment, nil
@@ -158,27 +159,14 @@ func TestCancelledAttachmentBindingDependsOnAcknowledgement(t *testing.T) {
 				command := NewCommand(Dependencies{DialHost: dial, DialControl: dial, Stdin: input, Stdout: output, Stderr: output,
 					Terminal: fakeTerminal(key), Containment: func(context.Context) []protocol.SessionIdentity { return nil }})
 				command.SetArgs([]string{"pc", "-r", "--raw"})
-				ctx, cancel := context.WithCancel(t.Context())
-				done := make(chan error, 1)
-				finished := make(chan struct{})
-				t.Cleanup(func() {
-					cancel()
-					<-finished
-				})
-				go func() {
-					defer close(finished)
-					done <- command.ExecuteContext(ctx)
-				}()
-				var attachment *bindingCancelConn
-				select {
-				case attachment = <-ready:
-				case <-time.After(time.Second):
-					t.Fatal("attachment did not start")
-				}
+				cancel, done := startCancelableAttachCommand(t, command, abort, writer)
+				attachment := awaitAttachCommandStart(t, ready, done)
 				if acknowledged {
 					select {
 					case <-attachment.processed:
-					case <-time.After(time.Second):
+					case err := <-done:
+						t.Fatalf("command returned before processing the acknowledgement: %v", err)
+					case <-time.After(testenv.HangTimeout):
 						t.Fatal("acknowledgement was not processed")
 					}
 				}
@@ -188,7 +176,7 @@ func TestCancelledAttachmentBindingDependsOnAcknowledgement(t *testing.T) {
 					if !errors.Is(err, context.Canceled) {
 						t.Fatalf("cancelled command = %v", err)
 					}
-				case <-time.After(time.Second):
+				case <-time.After(testenv.HangTimeout):
 					t.Fatal("cancelled command did not return")
 				}
 				want := previous
