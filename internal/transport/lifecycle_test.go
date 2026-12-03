@@ -30,15 +30,14 @@ func TestServerLifecycleObservesApprovedOriginalAttachment(t *testing.T) {
 	ctx := transporttrace.WithRecorder(t.Context(), recorder)
 	done := make(chan error, 1)
 	auth := &Authentication{Key: serverKey, Authorize: func(id string) bool { return id == clientID }}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newUnstartedHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		r, finish := transporttrace.Request(r)
 		err := ServeWithOptions(w, r, ServeOptions{Auth: auth}, lifecycleAttachHandler)
 		finish()
 		done <- err
-	}))
+	})
 	server.Config.BaseContext = func(_ net.Listener) context.Context { return ctx }
 	server.Start()
-	t.Cleanup(server.Close)
 	conn, err := DialOnce(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), DialOptions{Auth: &Authentication{Key: clientKey, ExpectedIdentity: serverID}})
 	if err != nil {
 		t.Fatal(err)
@@ -86,15 +85,14 @@ func testLifecycleAuthenticationEnd(t *testing.T, interrupt bool) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	auth := &Authentication{Key: serverKey, Authorize: func(string) bool { close(entered); <-release; return interrupt }}
 	done := make(chan error, 1)
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newUnstartedHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		r, finish := transporttrace.Request(r)
 		err := ServeWithOptions(w, r, ServeOptions{Auth: auth}, lifecycleAttachHandler)
 		finish()
 		done <- err
-	}))
+	})
 	server.Config.BaseContext = func(net.Listener) context.Context { return ctx }
 	server.Start()
-	t.Cleanup(server.Close)
 	t.Cleanup(unblock)
 	dialed := make(chan error, 1)
 	go func() {

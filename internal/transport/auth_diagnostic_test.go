@@ -16,13 +16,12 @@ import (
 func TestControlAuthenticationRequirementHasSpecificDiagnostic(t *testing.T) {
 	_, serverKey := authIdentity(t)
 	var handled atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = ServeWithOptions(w, r, ServeOptions{Auth: &Authentication{Key: serverKey, Authorize: func(string) bool { return true }}}, func(context.Context, Conn) error {
 			handled.Store(true)
 			return nil
 		})
-	}))
-	defer server.Close()
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	connection, err := DialOnce(ctx, server.URL, DialOptions{})

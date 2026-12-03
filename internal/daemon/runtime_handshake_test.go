@@ -1,13 +1,11 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -23,10 +21,7 @@ import (
 )
 
 func TestDaemonLogsDroppedHandshake(t *testing.T) {
-	var diagnostics bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&diagnostics)
-	t.Cleanup(func() { log.SetOutput(previous) })
+	diagnostics := captureLogs(t)
 	_, key := shutdownHandshakeIdentity(t)
 	fixture := newShutdownHandshakeFixture(t, &transport.Authentication{Key: key, Authorize: func(string) bool { return true }},
 		func(context.Context, transport.Conn) error { return errors.New("closed handshake dispatched handler") })

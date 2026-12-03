@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -46,11 +45,9 @@ func checkScopedActualWriteLock(t *testing.T, name string) {
 		completed <- err
 		return nil
 	})
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = ServeWithOptions(w, r, ServeOptions{Auth: auth}, handle)
-	}))
-	t.Cleanup(server.Close)
-	server.Start()
+	})
 	conn, err := DialOnce(ctx, server.URL, DialOptions{Auth: &Authentication{Key: clientKey, ExpectedIdentity: serverID, Admission: ScopedAdmission}})
 	if err != nil {
 		t.Fatal(err)

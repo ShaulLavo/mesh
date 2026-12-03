@@ -25,7 +25,7 @@ func TestWebSocketFrameRoundTrip(t *testing.T) {
 
 	serverErr := make(chan error, 1)
 	var extension string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		extension = r.Header.Get("Sec-WebSocket-Extensions")
 		serverErr <- Serve(w, r, func(_ context.Context, conn Conn) error {
 			for range 4 {
@@ -39,8 +39,7 @@ func TestWebSocketFrameRoundTrip(t *testing.T) {
 			}
 			return nil
 		})
-	}))
-	defer server.Close()
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -135,10 +134,9 @@ func TestServeDoesNotNegotiateCompression(t *testing.T) {
 	t.Parallel()
 
 	serverErr := make(chan error, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		serverErr <- Serve(w, r, func(context.Context, Conn) error { return nil })
-	}))
-	defer server.Close()
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -1054,10 +1052,9 @@ func TestRedialAgainstClosedListenerRetriesInsteadOfPanicking(t *testing.T) {
 func TestServeRefusesBrowserOriginsOnTheControlSocket(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = ServeWithOptions(w, r, ServeOptions{}, func(context.Context, Conn) error { return nil })
-	}))
-	defer server.Close()
+	})
 
 	url := "ws" + strings.TrimPrefix(server.URL, "http")
 

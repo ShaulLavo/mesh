@@ -37,7 +37,7 @@ func TestAuthenticatedWebSocketStream(t *testing.T) {
 	allowed.Store(true)
 	var dispatched atomic.Int32
 	auth := &Authentication{Key: serverKey, Authorize: func(id string) bool { return id == clientID && allowed.Load() }}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = ServeWithOptions(w, r, ServeOptions{Auth: auth, KeepAlive: KeepAlive{Interval: 10 * time.Millisecond, Timeout: time.Second}}, func(ctx context.Context, conn Conn) error {
 			peer, ok := Peer(ctx)
 			if !ok || peer.Identity != clientID {
@@ -54,8 +54,7 @@ func TestAuthenticatedWebSocketStream(t *testing.T) {
 				}
 			}
 		})
-	}))
-	defer server.Close()
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	clientAuth := &Authentication{Key: clientKey, ExpectedIdentity: serverID}
@@ -116,7 +115,7 @@ func TestAuthenticatedRecordsRejectReplayAndTampering(t *testing.T) {
 			serverID, serverKey := authIdentity(t)
 			clientID, clientKey := authIdentity(t)
 			var dispatched atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 				_ = ServeWithOptions(w, r, ServeOptions{Auth: &Authentication{Key: serverKey, Authorize: func(id string) bool { return id == clientID }}}, func(_ context.Context, conn Conn) error {
 					for {
 						frame, err := conn.ReadFrame()
@@ -129,8 +128,7 @@ func TestAuthenticatedRecordsRejectReplayAndTampering(t *testing.T) {
 						}
 					}
 				})
-			}))
-			defer server.Close()
+			})
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
 			ws, _, err := websocket.Dial(ctx, server.URL, &websocket.DialOptions{Subprotocols: []string{AuthProtocol}}) //nolint:bodyclose // websocket.Dial closes its HTTP response body
