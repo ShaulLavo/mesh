@@ -201,76 +201,78 @@ func TestFleetDeliveryBackoffRestartAndMembership(t *testing.T) {
 // The bubble's clock moves only once every goroutine in it waits, so the
 // contention below does not depend on how the scheduler orders the settles.
 func TestFleetDeliveryAdoptedCurrentSchedulesRelay(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := newDeliveryFixture(t, 2)
-		host, key, err := identity.LoadPrivate(f.state)
-		if err != nil {
-			t.Fatal(err)
+	synctest.Test(t, adoptedCurrentSchedulesRelay)
+}
+
+func adoptedCurrentSchedulesRelay(t *testing.T) {
+	f := newDeliveryFixture(t, 2)
+	host, key, err := identity.LoadPrivate(f.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := time.Now().UTC()
+	f.controller.now = func() time.Time { return clock }
+	next, err := hostprofile.SignFleet(hostprofile.Editable{SchemaVersion: 1, Instructions: "owner resolves divergence"}, "fixture", 2, clock, host.ID, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The relay member's settle holds the store's lock past its wait budget,
+	// as a sibling's durable writes on a slow disk do, while the other member
+	// returns the newer Current.
+	held := &heldFleetStore{fleetStore: f.controller.store, t: t, lock: filepath.Join(f.state, "fleet", ".lock"), holder: f.hosts[1].ID, holding: make(chan struct{})}
+	f.controller.store = held
+	var relayed atomic.Uint64
+	f.controller.call = func(_ context.Context, member hostprofile.FleetMember, input hostprofile.PutRequest, output *hostprofile.PutResult) error {
+		doc := input.Document
+		result := hostprofile.PutResult{Outcome: hostprofile.Applied, Revision: doc.Revision, Digest: doc.Digest()}
+		if member.ID == f.hosts[0].ID {
+			held.awaitHolding()
+			result = hostprofile.PutResult{Outcome: hostprofile.Older, Revision: next.Revision, Digest: next.Digest(), Current: &next}
 		}
-		clock := time.Now().UTC()
-		f.controller.now = func() time.Time { return clock }
-		next, err := hostprofile.SignFleet(hostprofile.Editable{SchemaVersion: 1, Instructions: "owner resolves divergence"}, "fixture", 2, clock, host.ID, key)
-		if err != nil {
-			t.Fatal(err)
+		if member.ID == f.hosts[1].ID {
+			relayed.Store(doc.Revision)
 		}
-		// The relay member's settle holds the store's lock past its wait budget,
-		// as a sibling's durable writes on a slow disk do, while the other member
-		// returns the newer Current.
-		held := &heldFleetStore{fleetStore: f.controller.store, t: t, lock: filepath.Join(f.state, "fleet", ".lock"), holder: f.hosts[1].ID, holding: make(chan struct{})}
-		f.controller.store = held
-		var relayed atomic.Uint64
-		f.controller.call = func(_ context.Context, member hostprofile.FleetMember, input hostprofile.PutRequest, output *hostprofile.PutResult) error {
-			doc := input.Document
-			result := hostprofile.PutResult{Outcome: hostprofile.Applied, Revision: doc.Revision, Digest: doc.Digest()}
-			if member.ID == f.hosts[0].ID {
-				held.awaitHolding()
-				result = hostprofile.PutResult{Outcome: hostprofile.Older, Revision: next.Revision, Digest: next.Digest(), Current: &next}
-			}
-			if member.ID == f.hosts[1].ID {
-				relayed.Store(doc.Revision)
-			}
-			*output = result
-			return nil
+		*output = result
+		return nil
+	}
+	if err := f.controller.cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.controller.store = held.fleetStore
+	out := deliveryResult(t, f)
+	if out.Digest != next.Digest() || relayed.Load() != f.doc.Revision {
+		t.Fatal("newer Current was not adopted during the old delivery batch", out, relayed.Load())
+	}
+	for _, member := range out.Members {
+		if member.HostID == f.hosts[1].ID && (member.State != hostprofile.Pending || member.LastError != nil) {
+			t.Fatal("new document relay was not freshly queued", member)
 		}
-		if err := f.controller.cycle(t.Context()); err != nil {
-			t.Fatal(err)
+	}
+	// The owner's later push is unchanged after Current adoption and cannot wake the loop.
+	data, err := json.Marshal(hostprofile.PutRequest{Document: next})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := f.controller.Put(t.Context(), data)
+	if err != nil || accepted.(hostprofile.PutResult).Outcome != hostprofile.Unchanged {
+		t.Fatal(accepted, err)
+	}
+	select {
+	case <-f.controller.poke:
+	default:
+		t.Fatal("adopted newer Current left the relay pending until the 30-second poll")
+	}
+	if err := f.controller.cycle(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if relayed.Load() != next.Revision {
+		t.Fatal("prior-digest retry blocked the new document", relayed.Load())
+	}
+	for _, member := range deliveryResult(t, f).Members {
+		if member.State != hostprofile.Delivered {
+			t.Fatal("new document did not settle", member)
 		}
-		f.controller.store = held.fleetStore
-		out := deliveryResult(t, f)
-		if out.Digest != next.Digest() || relayed.Load() != f.doc.Revision {
-			t.Fatal("newer Current was not adopted during the old delivery batch", out, relayed.Load())
-		}
-		for _, member := range out.Members {
-			if member.HostID == f.hosts[1].ID && (member.State != hostprofile.Pending || member.LastError != nil) {
-				t.Fatal("new document relay was not freshly queued", member)
-			}
-		}
-		// The owner's later push is unchanged after Current adoption and cannot wake the loop.
-		data, err := json.Marshal(hostprofile.PutRequest{Document: next})
-		if err != nil {
-			t.Fatal(err)
-		}
-		accepted, err := f.controller.Put(t.Context(), data)
-		if err != nil || accepted.(hostprofile.PutResult).Outcome != hostprofile.Unchanged {
-			t.Fatal(accepted, err)
-		}
-		select {
-		case <-f.controller.poke:
-		default:
-			t.Fatal("adopted newer Current left the relay pending until the 30-second poll")
-		}
-		if err := f.controller.cycle(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		if relayed.Load() != next.Revision {
-			t.Fatal("prior-digest retry blocked the new document", relayed.Load())
-		}
-		for _, member := range deliveryResult(t, f).Members {
-			if member.State != hostprofile.Delivered {
-				t.Fatal("new document did not settle", member)
-			}
-		}
-	})
+	}
 }
 
 // fleetLockBudget is how long a fleet store write waits for its lock; the
