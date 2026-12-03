@@ -270,6 +270,21 @@ func awaitClosed(t *testing.T, file *os.File, what string) {
 	}
 }
 
+// awaitWriteRefused writes until the pipe's read end is gone.
+func awaitWriteRefused(t *testing.T, writes *os.File, what string) {
+	t.Helper()
+	deadline := time.Now().Add(hangCap)
+	for {
+		if _, err := writes.Write([]byte("late")); err != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s reader kept its descriptor open after its cutoff", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // Each descriptor has its own silence window, whichever stream is silent and
 // whichever the other stream keeps busy.
 func TestPipeDrainCutsOffASilentStreamWhileTheOtherStaysBusy(t *testing.T) {
@@ -287,19 +302,9 @@ func TestPipeDrainCutsOffASilentStreamWhileTheOtherStaysBusy(t *testing.T) {
 			f.spawn(func() { reasons <- f.drain(pipeDrainLimits{silence: 200 * time.Millisecond, total: time.Minute}) })
 			awaitClosed(t, quiet.reader.file, silent)
 			// Close marks the file closed at once, but the descriptor itself
-			// closes only after the blocked read returns. The reader reports its
-			// end after that, so a write past this point must fail.
-			select {
-			case reason := <-quiet.reader.done:
-				if reason != pipeDrainCutoff {
-					t.Fatalf("%s reader ended with %q, want %q", silent, reason, pipeDrainCutoff)
-				}
-			case <-time.After(hangCap):
-				t.Fatalf("%s reader kept running after its cutoff", silent)
-			}
-			if _, err := quiet.writes.Write([]byte("late")); err == nil {
-				t.Fatal("a silent stream accepted bytes after its cutoff")
-			}
+			// closes only after the blocked read returns. Once it has, the
+			// pipe refuses writes.
+			awaitWriteRefused(t, quiet.writes, silent)
 			close(stopWriting)
 			select {
 			case got := <-reasons:

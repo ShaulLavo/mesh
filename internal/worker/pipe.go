@@ -47,7 +47,16 @@ const pipeReadChunk = 32 << 10
 // leader exits. The chunk allowance covers a read that left the pipe but is
 // not yet counted, so it can only overcount.
 func (r *pipeReader) owedAt() int64 {
-	return r.taken.Load() + int64(pipePending(r.file)) + pipeReadChunk
+	// Sample the pipe first: a byte it held is then either still there or
+	// already counted as taken by the time taken is read.
+	pending := int64(pipePending(r.file))
+	return r.taken.Load() + pending + pipeReadChunk
+}
+
+// consumed reports a reader parked on an empty pipe with every byte it took
+// already in the capture.
+func (r *pipeReader) consumed() bool {
+	return r.waitingSince.Load() != 0 && pipePending(r.file) == 0 && r.taken.Load() == r.offered.Load()
 }
 
 // pipeEpoch anchors the drain clock. Offsets from it come from the monotonic
@@ -392,7 +401,7 @@ func drainPipe(readers []*pipeReader, stopReaders context.CancelFunc, limits pip
 	defer cancelOwed()
 	var waiting sync.WaitGroup
 	reasons := make([]string, len(readers))
-	var cutByBound atomic.Bool
+	var abandoned atomic.Bool
 	for index, reader := range readers {
 		drain := pipeDrain{reader: reader, start: start, silence: limits.silence, owed: reader.owedAt(), hard: hard, owedLimit: owedLimit}
 		waiting.Go(func() {
@@ -400,16 +409,20 @@ func drainPipe(readers []*pipeReader, stopReaders context.CancelFunc, limits pip
 			if reasons[index] != pipeDrainCutoff {
 				return
 			}
+			// Closing stops new reads. A read that already returned bytes is
+			// still offered, so let the reader report before deciding.
 			_ = reader.file.Close()
-			if hard.Err() != nil {
-				cutByBound.Store(true)
+			reason, reported := drain.awaitReader()
+			reasons[index] = reason
+			if !reported {
+				abandoned.Store(true)
 			}
 		})
 	}
 	waiting.Wait()
-	// Cancel the bytes a cut reader may still be holding only once no reader
-	// is still handing the leader's output to its capture.
-	if cutByBound.Load() {
+	// Cancel the offer of a reader whose capture never took its bytes, only
+	// once no other reader is still handing output to its capture.
+	if abandoned.Load() {
 		stopReaders()
 	}
 	return reasons
@@ -449,7 +462,7 @@ func (d pipeDrain) result() string {
 func (d pipeDrain) afterBound() string {
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
-	for d.reader.offered.Load() < d.owed && d.reader.waitingSince.Load() == 0 {
+	for d.reader.offered.Load() < d.owed && !d.reader.consumed() {
 		select {
 		case reason := <-d.reader.done:
 			return reason
@@ -459,6 +472,18 @@ func (d pipeDrain) afterBound() string {
 		}
 	}
 	return finishedOrCut(d.reader.done)
+}
+
+// awaitReader waits for a cut reader to report its end, which it does once
+// any bytes it already read are offered. It reports false when the owed
+// budget ran out first.
+func (d pipeDrain) awaitReader() (string, bool) {
+	select {
+	case reason := <-d.reader.done:
+		return reason, true
+	case <-d.owedLimit.Done():
+		return pipeDrainCutoff, false
+	}
 }
 
 // finishedOrCut prefers a reason the reader already reported over a cutoff.
