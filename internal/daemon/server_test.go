@@ -486,7 +486,7 @@ func (c *serverTestConn) nextWrite(t *testing.T) protocol.Frame {
 	select {
 	case frame := <-c.writes:
 		return frame
-	case <-time.After(time.Second):
+	case <-time.After(fakeConnHangCap):
 		t.Fatal("timed out waiting for server write")
 		return protocol.Frame{}
 	}
@@ -558,11 +558,16 @@ func serverCloneFrame(frame protocol.Frame) protocol.Frame {
 	return frame
 }
 
+// fakeConnHangCap bounds waits for a write, signal or result that the test
+// requires. It only ends a hung test: under -race on a loaded machine one
+// dispatch reply can take longer than a second.
+const fakeConnHangCap = 30 * time.Second
+
 func waitServerSignal(t *testing.T, signal <-chan struct{}, name string) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(time.Second):
+	case <-time.After(fakeConnHangCap):
 		t.Fatalf("timed out waiting for %s", name)
 	}
 }
@@ -572,7 +577,7 @@ func waitServerResult(t *testing.T, result <-chan error, name string) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(time.Second):
+	case <-time.After(fakeConnHangCap):
 		t.Fatalf("timed out waiting for %s", name)
 		return nil
 	}
