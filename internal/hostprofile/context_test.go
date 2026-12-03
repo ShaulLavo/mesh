@@ -2,15 +2,19 @@ package hostprofile
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func fleetFixture(t *testing.T, revision uint64) FleetDocument {
@@ -285,18 +289,27 @@ func TestContextCacheConcurrentReadersAndSummaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	entry.Context = ReadContext(config, state, "host", nil, false)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
+	defer cancel()
 	var group sync.WaitGroup
 	for range 4 {
-		group.Go(func() { checkConcurrentContext(t, cache, entry) })
+		group.Go(func() { checkConcurrentContext(ctx, t, cache, entry) })
 	}
 	group.Wait()
 }
 
-func checkConcurrentContext(t *testing.T, cache *ContextCache, entry CachedContext) {
+func checkConcurrentContext(ctx context.Context, t *testing.T, cache *ContextCache, entry CachedContext) {
 	t.Helper()
-	if _, err := cache.Save(t.Context(), entry); err != nil {
-		t.Error(err)
-		return
+	for {
+		_, err := cache.Save(ctx, entry)
+		if err == nil {
+			break
+		}
+		// A concurrent save can spend the writer's entire lock budget in fsync.
+		if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+			t.Error(err)
+			return
+		}
 	}
 	got, err := cache.Read(entry.HostID, entry.MeshIdentity)
 	if err != nil || got == nil || got.Context.Host.Completeness != Full {
