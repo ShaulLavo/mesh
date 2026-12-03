@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,7 +79,10 @@ func TestReconnectReturnsPeerRefusalWithoutRetry(t *testing.T) {
 	if generations := server.generations.Load(); generations != 2 {
 		t.Fatalf("connections = %d, want no retry after refusal", generations)
 	}
-	assertCloseLog(t, logs.String(), "stage=reconnect-dial", "reconnect=false", "refused this device")
+	server.waitHandlers(t)
+	output := logs.String()
+	assertCloseLog(t, output, "stage=reconnect-dial", "reconnect=false", "refused this device")
+	assertCloseLog(t, output, "server=true stage=peer-acceptance classification=terminal", "device grant removed during authentication")
 }
 
 type cutAuthServer struct {
@@ -89,6 +93,7 @@ type cutAuthServer struct {
 	cut              http.HandlerFunc
 	refuseAfterFirst atomic.Bool
 	generations      atomic.Int32
+	handlers         sync.WaitGroup
 	resumes          chan protocol.Control
 }
 
@@ -104,8 +109,28 @@ func newCutAuthServer(t *testing.T) *cutAuthServer {
 			return Authorization{Class: access.FullDevice, Current: func() bool { return current }}
 		}}
 	server.Server = httptest.NewServer(http.HandlerFunc(server.serveHTTP))
-	t.Cleanup(server.Close)
+	t.Cleanup(func() {
+		server.Close()
+		server.waitHandlers(t)
+	})
 	return server
+}
+
+// waitHandlers waits until every request handler has returned. httptest's
+// Close stops tracking a WebSocket request once it is hijacked, so it cannot
+// tell when a handler, and the log lines its deferred work writes, is done.
+func (s *cutAuthServer) waitHandlers(t *testing.T) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		s.handlers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("server handlers did not return")
+	}
 }
 
 func (s *cutAuthServer) dial(t *testing.T) Conn {
@@ -121,6 +146,8 @@ func (s *cutAuthServer) dial(t *testing.T) Conn {
 }
 
 func (s *cutAuthServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	s.handlers.Add(1)
+	defer s.handlers.Done()
 	generation := s.generations.Add(1)
 	if generation == 2 && s.cut != nil {
 		s.cut(w, r)
