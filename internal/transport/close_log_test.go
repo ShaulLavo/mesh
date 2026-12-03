@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -18,13 +19,34 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 )
 
-func captureCloseLogs(t *testing.T) *bytes.Buffer {
+// closeLogCapture is the process logger's sink during a test. Servers log from
+// their own goroutines, so every write and read takes the same lock.
+type closeLogCapture struct {
+	mu     sync.Mutex
+	output bytes.Buffer
+}
+
+func (c *closeLogCapture) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.output.Write(p) //nolint:wrapcheck // the logger receives the sink's own result
+}
+
+func (c *closeLogCapture) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.output.String()
+}
+
+// captureCloseLogs must run before a test starts its servers, so the servers'
+// cleanups, which wait for their handlers, run before the logger is restored.
+func captureCloseLogs(t *testing.T) *closeLogCapture {
 	t.Helper()
-	var output bytes.Buffer
+	output := &closeLogCapture{}
 	previous := log.Writer()
-	log.SetOutput(&output)
+	log.SetOutput(output)
 	t.Cleanup(func() { log.SetOutput(previous) })
-	return &output
+	return output
 }
 
 func TestTransportCloseLogsClientHandshakeEOF(t *testing.T) {
