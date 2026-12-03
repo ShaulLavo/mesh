@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import select
-import socket
 import subprocess
 import sys
 import tempfile
@@ -15,27 +14,19 @@ class MCPFixture(Fixture):
         super().__init__(binary, root)
         self.environment["SHELL"] = "/bin/bash" if Path("/bin/bash").exists() else "/bin/sh"
 
-    def request_worker_kill(self, connections, socket_path, deadline):
+    def worker_kill_request(self, socket_path):
         res_path = socket_path.parent / ".reservation"
         if not res_path.exists():
-            return super().request_worker_kill(connections, socket_path, deadline)
+            return super().worker_kill_request(socket_path)
         ref = json.loads(res_path.read_text())
         if ref.get("purpose") != "pipe-execution":
-            return super().request_worker_kill(connections, socket_path, deadline)
-        conn = connections.enter_context(socket.socket(socket.AF_UNIX))
-        conn.settimeout(deadline.remaining(1, "connect the pipe teardown"))
-        try:
-            conn.connect(str(socket_path))
-        except (ConnectionRefusedError, FileNotFoundError):
-            return None
-        raw = json.dumps({
+            return super().worker_kill_request(socket_path)
+        return {
             "type": "execution.kill",
             "requestId": "teardown",
             "sessionId": ref["id"],
             "instance": ref["instance"],
-        }).encode()
-        conn.sendall(b"\x01" + len(raw).to_bytes(4, "big") + raw)
-        return conn
+        }
 
 
 PROTO = "2025-11-25"

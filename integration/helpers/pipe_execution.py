@@ -37,18 +37,11 @@ class PipeFixture(LifecycleFixture):
         self.daemon_log.close()
         self.daemon_log = None
 
-    def request_worker_kill(self, connections, socket_path, deadline):
+    def worker_kill_request(self, socket_path):
         ref = json.loads((socket_path.parent / ".reservation").read_text())
         if ref.get("purpose") not in ("pipe-execution", "line-execution"):
-            return super().request_worker_kill(connections, socket_path, deadline)
-        conn = connections.enter_context(socket.socket(socket.AF_UNIX))
-        conn.settimeout(deadline.remaining(1, "connect the pipe teardown"))
-        try:
-            conn.connect(str(socket_path))
-        except (ConnectionRefusedError, FileNotFoundError):
-            return None
-        send(conn, bound("kill", {"sessionId": ref["id"], "instance": ref["instance"]}))
-        return conn
+            return super().worker_kill_request(socket_path)
+        return bound("kill", {"sessionId": ref["id"], "instance": ref["instance"]})
 
 
 def exchange(fixture, request, timeout=25):
