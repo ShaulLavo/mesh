@@ -11,6 +11,7 @@ import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
+from itertools import product
 from unittest.mock import patch
 
 from mcp_native import MCPFixture
@@ -269,10 +270,10 @@ def exercise_failed_setup():
 
 def main():
     exercise_failed_setup()
+    for operation, (fixture_type, purpose, kill_type) in product(("send", "recv"), KILL_FIXTURES):
+        with tempfile.TemporaryDirectory(prefix="mesh-peer-cleanup-") as root:
+            exercise_peer_shutdown(sys.argv[1], root, operation, fixture_type, purpose, kill_type)
     for operation in ("send", "recv"):
-        for fixture_type, purpose, kill_type in KILL_FIXTURES:
-            with tempfile.TemporaryDirectory(prefix="mesh-peer-cleanup-") as root:
-                exercise_peer_shutdown(sys.argv[1], root, operation, fixture_type, purpose, kill_type)
         with tempfile.TemporaryDirectory(prefix="mesh-error-cleanup-") as root:
             exercise_unexpected_exchange(sys.argv[1], root, operation)
     with tempfile.TemporaryDirectory(prefix="mesh-fixture-cleanup-") as root:
