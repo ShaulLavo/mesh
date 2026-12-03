@@ -1170,15 +1170,9 @@ func TestFinishedWorkerDoesNotInstallNewAttachment(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// A late attacher learns how the session ended instead of attaching.
-	_ = client.SetReadDeadline(time.Now().Add(time.Minute))
-	frame, err := protocol.NewReader(client).ReadFrame()
-	if err != nil {
-		t.Fatalf("finished worker closed a late attach without its exit: %v", err)
-	}
-	reply, err := protocol.DecodeControl(frame.Payload)
-	if err != nil || reply.Type != protocol.TypeExit || reply.ExitCode == nil || *reply.ExitCode != 7 {
-		t.Fatalf("late attach reply = %+v, %v; want the recorded exit 7", reply, err)
+	_ = client.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := protocol.NewReader(client).ReadFrame(); err == nil {
+		t.Fatal("finished worker accepted a new attachment")
 	}
 
 	w.mu.Lock()

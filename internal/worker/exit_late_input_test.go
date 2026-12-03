@@ -36,7 +36,9 @@ func TestWorkerDeliversExitFrameDespiteInputAfterExit(t *testing.T) {
 		outputBytes = 100 << 10
 	}
 	done := make(chan error, 1)
+	joined := make(chan struct{})
 	go func() {
+		defer close(joined)
 		_, err := Run(Config{
 			ID: "7K3D", Dir: dir, Cwd: root, Cols: 80, Rows: 24,
 			Env: []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=C"},
@@ -45,7 +47,16 @@ func TestWorkerDeliversExitFrameDespiteInputAfterExit(t *testing.T) {
 		})
 		done <- err
 	}()
-	t.Cleanup(func() { _ = os.WriteFile(stop, nil, 0o600) })
+	// On failure, release the child and join the worker before the directory
+	// is removed.
+	t.Cleanup(func() {
+		_ = os.WriteFile(stop, nil, 0o600)
+		select {
+		case <-joined:
+		case <-time.After(time.Minute):
+			t.Error("worker did not stop after its test")
+		}
+	})
 	socketPath := paths.Socket(dir)
 	conn := dialWorkerWhenReady(t, socketPath)
 	defer conn.Close() //nolint:errcheck // test connection cleanup
@@ -130,7 +141,9 @@ func TestWorkerRecordsExitBeforeAnnouncingIt(t *testing.T) {
 	}
 	stop := filepath.Join(root, "stop")
 	done := make(chan error, 1)
+	joined := make(chan struct{})
 	go func() {
+		defer close(joined)
 		_, err := Run(Config{
 			ID: "7K3E", HostID: "test-host", Dir: dir, Cwd: root, Cols: 80, Rows: 24,
 			Env:     []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=C"},
@@ -138,7 +151,16 @@ func TestWorkerRecordsExitBeforeAnnouncingIt(t *testing.T) {
 		})
 		done <- err
 	}()
-	t.Cleanup(func() { _ = os.WriteFile(stop, nil, 0o600) })
+	// On failure, release the child and join the worker before the directory
+	// is removed.
+	t.Cleanup(func() {
+		_ = os.WriteFile(stop, nil, 0o600)
+		select {
+		case <-joined:
+		case <-time.After(time.Minute):
+			t.Error("worker did not stop after its test")
+		}
+	})
 	conn := dialWorkerWhenReady(t, paths.Socket(dir))
 	defer conn.Close() //nolint:errcheck // test connection cleanup
 	_ = conn.SetDeadline(time.Now().Add(time.Minute))
