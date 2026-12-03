@@ -139,13 +139,18 @@ func (l *lifecycle) sessionExit(id string) (*int, bool) {
 	// moment draining output between reaping the command and recording why
 	// it exited, and that exit status is what a failed start reports.
 	if meta.PID > 0 && errors.Is(syscall.Kill(-meta.PID, 0), syscall.ESRCH) && errors.Is(syscall.Kill(meta.PID, 0), syscall.ESRCH) {
-		connection, err := net.DialTimeout("unix", paths.Socket(filepath.Join(l.sessionsDir, id)), demandProbeTimeout)
-		if err != nil {
-			return nil, true
-		}
-		_ = connection.Close()
+		return nil, !l.workerAnswers(id)
 	}
 	return nil, false
+}
+
+func (l *lifecycle) workerAnswers(id string) bool {
+	connection, err := net.DialTimeout("unix", paths.Socket(filepath.Join(l.sessionsDir, id)), demandProbeTimeout)
+	if err != nil {
+		return false
+	}
+	_ = connection.Close()
+	return true
 }
 
 func (l *lifecycle) outputTail(ctx context.Context, id string) string {
