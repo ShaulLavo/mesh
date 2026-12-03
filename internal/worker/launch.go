@@ -23,11 +23,12 @@ import (
 )
 
 const (
-	// workerReadyTimeout is how long a launching worker may go without durable
-	// progress before its launch outcome is reported unknown.
+	// workerReadyTimeout is how long a launching worker may go without
+	// renewing its session directory before its launch outcome is reported
+	// unknown.
 	workerReadyTimeout = 5 * time.Second
-	// workerReadyLimit caps a launch that keeps making progress. An execution
-	// worker makes about a dozen sequential durable writes before it
+	// workerReadyLimit caps a launch that keeps renewing its directory. An
+	// execution worker makes about a dozen sequential durable writes before it
 	// publishes, so a slow disk can need more than workerReadyTimeout in all.
 	// The CLI gives a whole create 40 seconds.
 	workerReadyLimit  = 30 * time.Second
@@ -181,7 +182,7 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 	// worker removes it only after metadata and the socket are both ready.
 	cleanupReserved = false
 
-	ready := readinessWait{idle: cmp.Or(cfg.ReadyTimeout, workerReadyTimeout), limit: workerReadyLimit, progress: launchProgressDirs(cfg, dir)}
+	ready := readinessWait{idle: cmp.Or(cfg.ReadyTimeout, workerReadyTimeout), limit: workerReadyLimit}
 	if err := waitForWorker(dir, ready, process, notice); err != nil {
 		return Launched{}, &StartedError{ID: id, Err: fmt.Errorf("launch worker %s: readiness (see %s): %w", id, logPath, err)}
 	}
@@ -272,83 +273,103 @@ func launchSessionDir(cfg LaunchConfig) (string, string, error) {
 	return ref.ID, dir, nil
 }
 
-// readinessWait bounds a launch. The worker may go idle without durable
-// progress in any progress directory, and the whole wait may last limit when
-// that is longer. A zero limit allows idle in all.
+// readinessWait bounds a launch. The worker may go idle without renewing its
+// session directory, and the whole wait may last limit when that is longer. A
+// zero limit allows idle in all.
 type readinessWait struct {
-	idle     time.Duration
-	limit    time.Duration
-	progress []string
+	idle  time.Duration
+	limit time.Duration
 }
 
-// launchProgressDirs names the directories a launching worker publishes its
-// durable records into: its session directory and, for an execution, the
-// attempt directory that holds its claim, captures and start record.
-func launchProgressDirs(cfg LaunchConfig, dir string) []string {
-	if cfg.Execution == nil {
-		return []string{dir}
-	}
-	return []string{dir, execution.AttemptDir(filepath.Dir(cfg.SessionsDir), *cfg.Execution)}
-}
-
-// progressMark lists the entries of every progress directory. Each durable
-// record a launching worker publishes adds a name, so a changed mark is
-// progress. An unreadable directory contributes nothing.
-func progressMark(dirs []string) string {
-	var mark strings.Builder
-	for _, dir := range dirs {
-		entries, _ := os.ReadDir(dir)
-		for _, entry := range entries {
-			mark.WriteString(entry.Name())
-			mark.WriteByte(0)
-		}
-		mark.WriteByte('/')
-	}
-	return mark.String()
+// renewLaunch tells a waiting launcher that the worker finished another
+// durable launch step, by moving its session directory's modification time.
+// Durable steps on a busy disk can each take seconds, and a renewal restarts
+// the launcher's idle allowance. The directory is not a durable record, so its
+// times carry no meaning for the records inside it.
+func renewLaunch(dir string) {
+	now := time.Now()
+	_ = os.Chtimes(dir, now, now)
 }
 
 // waitForWorker polls until the worker has published itself, and checks at
 // once when notice closes, as a standby's publication notice does.
 func waitForWorker(dir string, wait readinessWait, process *os.Process, notice <-chan struct{}) error {
 	started := time.Now()
-	limit := started.Add(max(wait.limit, wait.idle))
-	mark := progressMark(wait.progress)
-	deadline := earlier(started.Add(wait.idle), limit)
+	window := newReadinessWindow(started, wait)
 	// A worker that publishes quickly is ready within milliseconds, so poll
 	// fast at first and settle at the steady interval.
 	pause := time.Millisecond
 	for {
-		phase := "launch-marker-unreadable"
-		_, markerErr := os.Lstat(paths.Launching(dir))
-		if errors.Is(markerErr, os.ErrNotExist) {
-			phase = "socket-dial-failing"
-			conn, err := net.DialTimeout("unix", paths.Socket(dir), 200*time.Millisecond)
-			if err == nil {
-				_ = conn.Close()
-				return nil
-			}
-			// A worker that no first attach holds open can publish, run a
-			// command that exits at once, record the exit and close its socket
-			// before this dial. That session launched; it has also ended.
-			if meta, metaErr := ReadMeta(dir); metaErr == nil && meta.State == StateExited {
-				return nil
-			}
-			markerErr = err
-		} else if markerErr == nil {
-			phase = "launch-marker-present"
-			markerErr = fmt.Errorf("worker is still publishing state")
+		ready, phase, markerErr := probeWorker(dir)
+		if ready {
+			return nil
 		}
 		now := time.Now()
-		if next := progressMark(wait.progress); next != mark {
-			mark = next
-			deadline = earlier(now.Add(wait.idle), limit)
-		}
-		if now.After(deadline) {
-			return readinessTimeout(dir, process, started, deadline, phase, markerErr)
+		window.observe(dir, now)
+		if now.After(window.deadline) {
+			return readinessTimeout(dir, process, started, window.deadline, phase+" bound="+window.bound(), markerErr)
 		}
 		notice = sleepOrNotice(pause, notice)
 		pause = min(pause*2, 20*time.Millisecond)
 	}
+}
+
+// probeWorker reports whether the worker has published, or the phase it is
+// stuck in and why.
+func probeWorker(dir string) (bool, string, error) {
+	_, markerErr := os.Lstat(paths.Launching(dir))
+	if markerErr == nil {
+		return false, "launch-marker-present", fmt.Errorf("worker is still publishing state")
+	}
+	if !errors.Is(markerErr, os.ErrNotExist) {
+		return false, "launch-marker-unreadable", fmt.Errorf("stat launch marker: %w", markerErr)
+	}
+	conn, err := net.DialTimeout("unix", paths.Socket(dir), 200*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return true, "", nil
+	}
+	// A worker that no first attach holds open can publish, run a command
+	// that exits at once, record the exit and close its socket before this
+	// dial. That session launched; it has also ended.
+	if meta, metaErr := ReadMeta(dir); metaErr == nil && meta.State == StateExited {
+		return true, "", nil
+	}
+	return false, "socket-dial-failing", fmt.Errorf("dial worker socket: %w", err)
+}
+
+// readinessWindow is the idle deadline a launching worker extends by renewing
+// its session directory, capped at an absolute limit.
+type readinessWindow struct {
+	idle     time.Duration
+	limit    time.Time
+	deadline time.Time
+	renewed  time.Time
+}
+
+func newReadinessWindow(started time.Time, wait readinessWait) *readinessWindow {
+	limit := started.Add(max(wait.limit, wait.idle))
+	return &readinessWindow{idle: wait.idle, limit: limit, deadline: earlier(started.Add(wait.idle), limit)}
+}
+
+// observe extends the deadline when the directory was renewed since the last
+// look. The first look only records the starting mark.
+func (w *readinessWindow) observe(dir string, now time.Time) {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.ModTime().After(w.renewed) {
+		return
+	}
+	if !w.renewed.IsZero() {
+		w.deadline = earlier(now.Add(w.idle), w.limit)
+	}
+	w.renewed = info.ModTime()
+}
+
+func (w *readinessWindow) bound() string {
+	if w.deadline.Equal(w.limit) {
+		return "limit"
+	}
+	return "idle"
 }
 
 func earlier(a, b time.Time) time.Time {

@@ -149,6 +149,12 @@ type Worker struct {
 	// hibernating keeps the agent recipe active through the stop, and turns
 	// away attachments that would otherwise land on a session mid-shutdown.
 	hibernating bool
+	// hibernationWrite is held from a hibernation claim until its marker is
+	// durable, so the exit record never lands ahead of a claimed marker.
+	hibernationWrite sync.Mutex
+	// childEnded closes once the command has exited and its output drained,
+	// before the exit is recorded and announced. Refused input waits on it.
+	childEnded chan struct{}
 	// stopForHibernation replaces kill in tests, whose fake PIDs must never
 	// receive a real signal.
 	stopForHibernation func()
@@ -530,6 +536,7 @@ func Run(cfg Config) (int, error) {
 	if cfg.Cwd == "" {
 		cfg.Cwd, _ = os.Getwd()
 	}
+	renewLaunch(cfg.Dir)
 	if cfg.Execution != nil && cfg.Execution.Mode() != execution.KindPTY {
 		return runPipe(cfg, sid, sockPath)
 	}
@@ -541,6 +548,7 @@ func Run(cfg Config) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	renewLaunch(cfg.Dir)
 	if attempt != nil {
 		defer func() { executionBoundary(cfg.Dir, "before_lifetime_release"); _ = attempt.Close() }()
 	}
@@ -564,6 +572,7 @@ func Run(cfg Config) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("worker: initialize capture: %w", err)
 		}
+		renewLaunch(cfg.Dir)
 	}
 	if capture != nil {
 		defer func() { _, _ = capture.Finish(context.Background(), "interrupted") }()
@@ -607,6 +616,7 @@ func Run(cfg Config) (int, error) {
 		now:            time.Now,
 		observeProcess: defaultProcessObserver,
 		exited:         make(chan struct{}),
+		childEnded:     make(chan struct{}),
 		pumpDone:       make(chan struct{}),
 		attached:       make(chan struct{}),
 		attempt:        attempt,
@@ -629,6 +639,7 @@ func Run(cfg Config) (int, error) {
 	if err := WriteMeta(cfg.Dir, meta); err != nil {
 		return 0, err
 	}
+	renewLaunch(cfg.Dir)
 
 	_ = os.Remove(sockPath) // a stale socket from a dead worker is not a conflict
 	ln, err := net.Listen("unix", sockPath)
@@ -667,6 +678,11 @@ func Run(cfg Config) (int, error) {
 		code = -1
 	}
 	w.drainPTY()
+	close(w.childEnded)
+	// The child is reaped, so no new hibernation can be claimed. Wait for a
+	// claim already writing its marker before the outcome is recorded.
+	w.hibernationWrite.Lock()
+	w.hibernationWrite.Unlock() //nolint:staticcheck // an empty critical section is the barrier
 	w.mu.Lock()
 	hibernating := w.hibernating
 	w.mu.Unlock()
@@ -675,6 +691,11 @@ func Run(cfg Config) (int, error) {
 	if cfg.AwaitInitialAttach && !hibernating {
 		w.waitForFirstAttachment()
 	}
+	// Record the outcome before announcing it. A client that returns on the
+	// exit frame or a kill acknowledgment must find the final recovery
+	// checkpoint, the scrollback and the exited metadata already written, and
+	// no later write in the session directory.
+	w.stopRecovery()
 	now := time.Now()
 	meta.State = StateExited
 	meta.ExitCode = &code
@@ -685,14 +706,10 @@ func Run(cfg Config) (int, error) {
 	if err := w.flushScrollback(cfg.Dir); err != nil {
 		log.Printf("worker: retain scrollback: %v", err)
 	}
-	// Record the outcome before announcing it. A client that returns on the
-	// exit frame or a kill acknowledgment must find the session exited, with
-	// its scrollback, and no later write in the session directory.
 	if err := w.recordExit(meta); err != nil {
 		log.Printf("worker: record exit: %v", err)
 	}
 	w.finish(code)
-	w.stopRecovery()
 	_ = w.pty.Close()
 	w.closeInput()
 	if attempt != nil {
@@ -794,9 +811,10 @@ func (w *Worker) hasExited() bool {
 // be recorded before its client is dropped as stuck.
 var inputExitWait = finalFlushTimeout
 
-// exitFollows reports whether the command's exit is recorded shortly after
-// input for owner was refused. Only the current owner waits: a replaced client
-// is already being detached by its writer.
+// exitFollows reports whether the command's exit follows shortly after input
+// for owner was refused. Only the current owner waits: a replaced client is
+// already being detached by its writer. Once the child has ended, finish is
+// certain to queue the exit frame, however long recording the exit takes.
 func (w *Worker) exitFollows(owner *attachment) bool {
 	w.mu.Lock()
 	owned := w.client == owner || w.finished
@@ -804,10 +822,14 @@ func (w *Worker) exitFollows(owner *attachment) bool {
 	if !owned {
 		return false
 	}
+	ended := w.childEnded
+	if ended == nil {
+		ended = w.exited
+	}
 	timer := time.NewTimer(inputExitWait)
 	defer timer.Stop()
 	select {
-	case <-w.exited:
+	case <-ended:
 		return true
 	case <-timer.C:
 		return false

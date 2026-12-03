@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -119,7 +120,8 @@ func dialWorkerWhenReady(t *testing.T, socketPath string) net.Conn {
 
 // A client that returns as soon as it reads the exit frame, like `mesh` does
 // before a script runs `mesh logs` or removes the state directory, must find
-// the outcome and scrollback already on disk.
+// the outcome, scrollback and final recovery checkpoint already on disk, with
+// no write still in progress.
 func TestWorkerRecordsExitBeforeAnnouncingIt(t *testing.T) {
 	root := testenv.SocketTempDir(t)
 	dir := filepath.Join(root, "s")
@@ -130,7 +132,7 @@ func TestWorkerRecordsExitBeforeAnnouncingIt(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		_, err := Run(Config{
-			ID: "7K3E", Dir: dir, Cwd: root, Cols: 80, Rows: 24,
+			ID: "7K3E", HostID: "test-host", Dir: dir, Cwd: root, Cols: 80, Rows: 24,
 			Env:     []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=C"},
 			Command: []string{"/bin/sh", "-c", `while [ ! -e "$1" ]; do sleep 0.01; done; printf 'recorded-before-exit\n'; exit 5`, "record-exit", stop},
 		})
@@ -158,6 +160,17 @@ func TestWorkerRecordsExitBeforeAnnouncingIt(t *testing.T) {
 	logged, err := os.ReadFile(paths.Log(dir))
 	if err != nil || !strings.Contains(string(logged), "recorded-before-exit") {
 		t.Fatalf("scrollback after exit frame = %q, %v", logged, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Contains(names, "recovery.json") || slices.ContainsFunc(names, func(name string) bool { return strings.Contains(name, ".tmp") }) {
+		t.Fatalf("session directory after exit frame = %v, want the final recovery checkpoint and no temporary file", names)
 	}
 	select {
 	case err := <-done:

@@ -70,12 +70,15 @@ def wait(fixture, job, millis=20000):
     is a correct reply, and a client is meant to wait again. The only limit
     here is a hang cap.
     """
-    request = bound("wait", job, timeoutMillis=millis)
     deadline = time.monotonic() + 180
     while True:
-        reply = exchange(fixture, request, timeout=millis / 1000 + 10)
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f"job {job['sessionId']} still live after the hang cap"
+        wait_millis = max(1, min(millis, int(remaining * 1000)))
+        request = bound("wait", job, timeoutMillis=wait_millis)
+        reply = exchange(fixture, request, timeout=wait_millis / 1000 + 10)
         live = reply.get("executionWait") == "timed_out" and receipt(reply)["phase"] == "live"
-        if not live or time.monotonic() > deadline:
+        if not live:
             break
     assert reply.get("executionWait") == "completed", reply
     done = receipt(reply)

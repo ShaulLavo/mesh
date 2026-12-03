@@ -40,11 +40,15 @@ func (w *Worker) hibernate(request protocol.Control) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("worker: hibernate session %s: %w", w.cfg.ID, err)
 	}
+	w.hibernationWrite.Lock()
 	marker, err := w.claimHibernation(idle)
 	if err != nil {
+		w.hibernationWrite.Unlock()
 		return false, fmt.Errorf("worker: session %s: %w", w.cfg.ID, err)
 	}
-	if err := recovery.WriteHibernation(w.cfg.Dir, marker); err != nil {
+	err = recovery.WriteHibernation(w.cfg.Dir, marker)
+	w.hibernationWrite.Unlock()
+	if err != nil {
 		w.mu.Lock()
 		w.hibernating = false
 		w.mu.Unlock()

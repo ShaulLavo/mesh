@@ -119,6 +119,7 @@ func runPipe(cfg Config, sid protocol.SessionID, sockPath string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	renewLaunch(cfg.Dir)
 	defer func() { executionBoundary(cfg.Dir, "before_lifetime_release"); _ = attempt.Close() }()
 
 	mode := cfg.Execution.Mode()
@@ -154,6 +155,7 @@ func (w *Worker) runPipe(attempt *execution.Attempt, mode, sockPath string) (int
 	if err != nil {
 		return 0, err
 	}
+	renewLaunch(w.cfg.Dir)
 	defer abortPipeCaptures(readers)
 	build := buildPointer()
 	executionBoundary(w.cfg.Dir, "before_spawn")
@@ -199,6 +201,7 @@ func (w *Worker) publishPipe(attempt *execution.Attempt, sockPath string, meta M
 	if err := <-startRecorded; err != nil {
 		return nil, fmt.Errorf("record child start: %w", err)
 	}
+	renewLaunch(w.cfg.Dir)
 	executionBoundary(w.cfg.Dir, "after_spawn")
 	if metaErr != nil {
 		return nil, metaErr

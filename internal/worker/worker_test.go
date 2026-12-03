@@ -1410,3 +1410,24 @@ func (c *writeNotifyConn) Write(p []byte) (int, error) {
 	c.once.Do(func() { close(c.entered) })
 	return c.Conn.Write(p)
 }
+
+// Refused input waits for the child's end, which certainly precedes the exit
+// frame, so a slow exit record cannot get its client dropped first.
+func TestRefusedInputWaitsForChildEndNotExitRecord(t *testing.T) {
+	owner := &attachment{}
+	w := &Worker{exited: make(chan struct{}), childEnded: make(chan struct{}), client: owner}
+	saved := inputExitWait
+	inputExitWait = time.Minute
+	t.Cleanup(func() { inputExitWait = saved })
+	close(w.childEnded)
+	follows := make(chan bool, 1)
+	go func() { follows <- w.exitFollows(owner) }()
+	select {
+	case got := <-follows:
+		if !got {
+			t.Fatal("ended child did not promise an exit frame")
+		}
+	case <-time.After(hangCap):
+		t.Fatal("refused input waited for the exit record")
+	}
+}

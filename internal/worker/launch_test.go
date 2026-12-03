@@ -2,7 +2,6 @@ package worker
 
 import (
 	"errors"
-	"fmt"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
 	"net"
@@ -221,26 +220,19 @@ func testReservationReference(t *testing.T, root, id string) *session.Reservatio
 	return &ref
 }
 
-// A launch on a slow disk publishes its durable records one by one. Each
-// record restarts the idle allowance, so the launch is ready even though the
-// whole publication takes longer than one allowance.
-func TestWaitForWorkerAllowsProgressBeyondIdleAllowance(t *testing.T) {
+// A launch on a slow disk makes its durable writes one by one, renewing its
+// session directory after each. Each renewal restarts the idle allowance, so
+// the launch is ready even though it takes longer than one allowance in all.
+func TestWaitForWorkerAllowsRenewalsBeyondIdleAllowance(t *testing.T) {
 	dir := testenv.SocketTempDir(t)
-	progress := filepath.Join(dir, "attempt")
-	if err := os.Mkdir(progress, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	published := make(chan error, 1)
 	go func() {
-		for step := range 8 {
-			time.Sleep(25 * time.Millisecond)
-			if err := os.WriteFile(filepath.Join(progress, fmt.Sprintf("record-%d", step)), nil, 0o600); err != nil {
-				published <- err
-				return
-			}
+		for range 8 {
+			time.Sleep(40 * time.Millisecond)
+			renewLaunch(dir)
 		}
 		listener, err := net.Listen("unix", paths.Socket(dir))
 		if err != nil {
@@ -250,17 +242,28 @@ func TestWaitForWorkerAllowsProgressBeyondIdleAllowance(t *testing.T) {
 		t.Cleanup(func() { _ = listener.Close() })
 		published <- os.Remove(paths.Launching(dir))
 	}()
-	wait := readinessWait{idle: 100 * time.Millisecond, limit: time.Minute, progress: []string{dir, progress}}
-	if err := waitForWorker(dir, wait, nil, nil); err != nil {
-		t.Fatalf("progressing launch reported as stuck: %v", err)
+	if err := waitForWorker(dir, readinessWait{idle: 150 * time.Millisecond, limit: time.Minute}, nil, nil); err != nil {
+		t.Fatalf("renewing launch reported as stuck: %v", err)
 	}
 	if err := <-published; err != nil {
 		t.Fatal(err)
 	}
 }
 
-// Progress never extends a launch past its limit.
-func TestWaitForWorkerStopsProgressAtLimit(t *testing.T) {
+// A worker that never renews is reported once the idle allowance passes.
+func TestWaitForWorkerReportsIdleLaunch(t *testing.T) {
+	dir := testenv.SocketTempDir(t)
+	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := waitForWorker(dir, readinessWait{idle: 50 * time.Millisecond, limit: time.Minute}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "phase=launch-marker-present bound=idle") {
+		t.Fatalf("idle launch = %v, want a readiness timeout on the idle bound", err)
+	}
+}
+
+// Renewals never extend a launch past its limit.
+func TestWaitForWorkerStopsRenewalsAtLimit(t *testing.T) {
 	dir := testenv.SocketTempDir(t)
 	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -269,18 +272,18 @@ func TestWaitForWorkerStopsProgressAtLimit(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		for step := 0; ; step++ {
+		for {
 			select {
 			case <-stop:
 				return
-			case <-time.After(5 * time.Millisecond):
+			case <-time.After(10 * time.Millisecond):
 			}
-			_ = os.WriteFile(filepath.Join(dir, fmt.Sprintf("record-%d", step)), nil, 0o600)
+			renewLaunch(dir)
 		}
 	}()
 	defer func() { close(stop); <-done }()
-	err := waitForWorker(dir, readinessWait{idle: 200 * time.Millisecond, limit: 400 * time.Millisecond, progress: []string{dir}}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "phase=launch-marker-present") {
-		t.Fatalf("endless progress = %v, want a readiness timeout at the limit", err)
+	err := waitForWorker(dir, readinessWait{idle: 200 * time.Millisecond, limit: 600 * time.Millisecond}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "phase=launch-marker-present bound=limit") {
+		t.Fatalf("endless renewals = %v, want a readiness timeout on the limit", err)
 	}
 }
