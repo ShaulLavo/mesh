@@ -153,7 +153,7 @@ func (a *application) hibernateByID(cmd *cobra.Command, hosts []HostRecord, id s
 	if !liveState(resolved.remote.State) {
 		return fmt.Errorf("session %s on %s is %s", resolved.remote.ID, HostLabel(*resolved.host), resolved.remote.State)
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(cmd.Context(), remoteStopTimeout)
 	defer cancel()
 	return hibernateRemote(ctx, *resolved.host, a.dependencies.DialHost, resolved.remote.ID, 0)
 }
@@ -229,6 +229,19 @@ func hibernationRefused(label, message string) error {
 	return fmt.Errorf("session %s: %s", label, safeRemoteText(reason))
 }
 
+// workerControlTimeout bounds a local worker's answer. Kill and hibernation
+// answer only once the exit is durably recorded.
+func workerControlTimeout(kind string) time.Duration {
+	if kind == protocol.TypeKill || kind == protocol.TypeHibernate {
+		return worker.StopReplyBudget
+	}
+	return 10 * time.Second
+}
+
+// remoteStopTimeout bounds a remote kill or hibernation: the worker's own
+// budget plus the round trip to its host.
+const remoteStopTimeout = worker.StopReplyBudget + 5*time.Second
+
 // exchangeWorkerControl sends one request to a local worker and returns its
 // reply without judging it, so each caller can phrase the refusal itself.
 func exchangeWorkerControl(s Session, msg protocol.Control) (protocol.Control, error) {
@@ -237,7 +250,7 @@ func exchangeWorkerControl(s Session, msg protocol.Control) (protocol.Control, e
 		return protocol.Control{}, fmt.Errorf("%s %s: %w", msg.Type, s.ID, err)
 	}
 	defer conn.Close() //nolint:errcheck // one-shot connection
-	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(workerControlTimeout(msg.Type))); err != nil {
 		return protocol.Control{}, fmt.Errorf("%s %s: set completion deadline: %w", msg.Type, s.ID, err)
 	}
 	if err := protocol.NewWriter(conn).WriteControlMsg(msg); err != nil {

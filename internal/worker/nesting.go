@@ -62,8 +62,13 @@ func (w *Worker) serveNesting(conn net.Conn, request protocol.Control) {
 
 var errNestingUnsupported = errors.New("containing attachment does not support nested detach keys")
 
+// endingLocked reports a session whose exit is being recorded or announced.
+// Its final recovery checkpoint is already taken, so a nesting change could
+// no longer be recorded. w.mu must be held.
+func (w *Worker) endingLocked() bool { return w.finished || w.attachClosed }
+
 func (w *Worker) validateNestingLocked(request protocol.Control) error {
-	if w.finished {
+	if w.endingLocked() {
 		return fmt.Errorf("session has exited")
 	}
 	if request.SessionID != w.cfg.ID {

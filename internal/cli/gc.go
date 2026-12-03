@@ -387,7 +387,7 @@ func (a *application) applyGCPlan(cmd *cobra.Command, policy gcPolicy, entries [
 }
 
 func (a *application) applyGCEntry(parent context.Context, policy gcPolicy, entry gcEntry) error {
-	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
+	ctx, cancel := context.WithTimeout(parent, remoteStopTimeout)
 	defer cancel()
 	if entry.action == gcHibernate {
 		// The worker re-checks idle and detach against its own clocks, so a

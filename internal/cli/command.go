@@ -1695,7 +1695,7 @@ func (a *application) runSessionControl(cmd *cobra.Command, id, controlType, sig
 		if resolved.remote.State != string(storage.StateRunning) && resolved.remote.State != string(storage.StateDetached) {
 			return fmt.Errorf("session %s on %s is already %s", resolved.remote.ID, HostLabel(*resolved.host), resolved.remote.State)
 		}
-		ctx, cancel := context.WithTimeout(cmd.Context(), 12*time.Second)
+		ctx, cancel := context.WithTimeout(cmd.Context(), remoteStopTimeout)
 		err = controlRemoteSession(ctx, *resolved.host, a.dependencies.DialHost, resolved.remote.ID, controlType, signal)
 		cancel()
 	}
