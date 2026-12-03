@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -49,6 +50,9 @@ type LaunchConfig struct {
 	// The launch uses it if it can run the session exactly as a fresh worker
 	// would, and discards it otherwise.
 	Standby *Standby
+	// ReadyTimeout bounds the wait for the worker to publish itself. Zero
+	// means the default, 5 seconds.
+	ReadyTimeout time.Duration
 }
 
 // Launched is a worker that has published its metadata and is accepting local
@@ -170,7 +174,7 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 	// worker removes it only after metadata and the socket are both ready.
 	cleanupReserved = false
 
-	if err := waitForWorker(dir, workerReadyTimeout, process, notice); err != nil {
+	if err := waitForWorker(dir, cmp.Or(cfg.ReadyTimeout, workerReadyTimeout), process, notice); err != nil {
 		return Launched{}, &StartedError{ID: id, Err: fmt.Errorf("launch worker %s: readiness (see %s): %w", id, logPath, err)}
 	}
 	meta, err := ReadMeta(dir)

@@ -634,7 +634,7 @@ func waitRelaySignal(t *testing.T, signal <-chan struct{}, name string) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(fakeConnHangCap):
+	case <-time.After(testHangCap):
 		t.Fatalf("timed out waiting for %s", name)
 	}
 }
@@ -644,7 +644,7 @@ func waitRelayError(t *testing.T, result <-chan error, name string) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(fakeConnHangCap):
+	case <-time.After(testHangCap):
 		t.Fatalf("timed out waiting for %s", name)
 		return nil
 	}
@@ -770,7 +770,7 @@ func (c *relayTestConn) nextWrite(t *testing.T) protocol.Frame {
 	select {
 	case frame := <-c.writes:
 		return frame
-	case <-time.After(fakeConnHangCap):
+	case <-time.After(testHangCap):
 		t.Fatal("timed out waiting for frame write")
 		return protocol.Frame{}
 	}

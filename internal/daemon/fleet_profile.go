@@ -204,13 +204,16 @@ func (c *fleetProfileController) attempt(ctx context.Context, host hostprofile.F
 		return
 	}
 	outcome := fleetDeliveryOutcome(doc, result, err, c.trusted)
+	// Deliveries settle one at a time. The store's lock waits only briefly,
+	// for another process; a settle queued behind a sibling's durable write
+	// on a slow disk would spend that wait and lose its outcome.
+	mu.Lock()
+	defer mu.Unlock()
 	settled, settleErr := c.store.Settle(ctx, doc.Digest(), host.ID, outcome, scope)
 	// Adopting a newer Current queues a new document without passing through Put.
 	if settled.Changed {
 		c.signal()
 	}
-	mu.Lock()
-	defer mu.Unlock()
 	if settleErr != nil && c.report != nil {
 		c.report(fmt.Errorf("settle fleet profile member %s: %w", host.ID, settleErr))
 	}

@@ -22,9 +22,6 @@ import (
 	"github.com/shaul/mesh/internal/worker"
 )
 
-// runHangCap only catches a run or reply that never comes.
-const runHangCap = 30 * time.Second
-
 type runFixture struct {
 	t         *testing.T
 	l         *lifecycle
@@ -98,7 +95,7 @@ func awaitRunWrite(t *testing.T, client *serverTestConn) protocol.Control {
 	select {
 	case frame := <-client.writes:
 		return decodeServerControl(t, frame)
-	case <-time.After(runHangCap):
+	case <-time.After(testHangCap):
 		t.Fatal("no execution.run reply")
 		return protocol.Control{}
 	}
@@ -264,7 +261,7 @@ func TestRunReplyToASlowReaderIsBounded(t *testing.T) {
 	client.pushRead(serverControlFrame(t, f.request("echo hi")))
 	select {
 	case <-entered:
-	case <-time.After(runHangCap):
+	case <-time.After(testHangCap):
 		t.Fatal("the reply was never written")
 	}
 	client.waitClosed(t)
@@ -312,7 +309,7 @@ func TestRunSupervisorLimits(t *testing.T) {
 
 func TestRunShutdownCancelsRunsAndStopsAdmission(t *testing.T) {
 	s := newRunSupervisor()
-	run, err := oneshot.Start(oneshot.Spec{Path: "/bin/sh", Args: []string{"/bin/sh", "-c", "exec sleep 30"}, Dir: t.TempDir(), OutputBytes: 16, Timeout: runHangCap})
+	run, err := oneshot.Start(oneshot.Spec{Path: "/bin/sh", Args: []string{"/bin/sh", "-c", "exec sleep 30"}, Dir: t.TempDir(), OutputBytes: 16, Timeout: testHangCap})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +318,7 @@ func TestRunShutdownCancelsRunsAndStopsAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.finishLaunch(launch, startedRun{run: run, release: func() {}}, nil)
-	s.shutdown(runHangCap)
+	s.shutdown(testHangCap)
 	select {
 	case <-run.Done():
 	default:
@@ -345,18 +342,18 @@ func TestRunShutdownWaitsForAPendingLaunch(t *testing.T) {
 	}
 	stopped := make(chan struct{})
 	go func() {
-		s.shutdown(runHangCap)
+		s.shutdown(testHangCap)
 		close(stopped)
 	}()
 	eventuallyClosed(t, s)
-	run, err := oneshot.Start(oneshot.Spec{Path: "/bin/sh", Args: []string{"/bin/sh", "-c", "exec sleep 30"}, Dir: t.TempDir(), OutputBytes: 16, Timeout: runHangCap})
+	run, err := oneshot.Start(oneshot.Spec{Path: "/bin/sh", Args: []string{"/bin/sh", "-c", "exec sleep 30"}, Dir: t.TempDir(), OutputBytes: 16, Timeout: testHangCap})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s.finishLaunch(launch, startedRun{run: run, release: func() {}}, nil)
 	select {
 	case <-stopped:
-	case <-time.After(runHangCap):
+	case <-time.After(testHangCap):
 		t.Fatal("shutdown never returned")
 	}
 	select {
@@ -368,7 +365,7 @@ func TestRunShutdownWaitsForAPendingLaunch(t *testing.T) {
 
 func eventuallyClosed(t *testing.T, s *runSupervisor) {
 	t.Helper()
-	deadline := time.Now().Add(runHangCap)
+	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
 		closed := s.closed
@@ -391,7 +388,7 @@ func TestRunDaemonStopCleansUpTheGroup(t *testing.T) {
 	client.pushRead(serverControlFrame(t, f.request("echo $$ > pid; exec sleep 30")))
 	pid := readRunPID(t, filepath.Join(f.root, "pid"))
 	cancel()
-	f.l.runs.shutdown(runHangCap)
+	f.l.runs.shutdown(testHangCap)
 	if err := waitServerResult(t, done, "run server"); err != nil {
 		t.Logf("server after daemon stop: %v", err)
 	}
@@ -427,7 +424,7 @@ func TestRunFrameBeforeCommitEndsTheConnection(t *testing.T) {
 		select {
 		case queued := <-claimed:
 			pendingAtClaim <- queued
-		case <-time.After(runHangCap):
+		case <-time.After(testHangCap):
 			pendingAtClaim <- -1
 		}
 	}
@@ -465,7 +462,7 @@ func TestRunInvalidFrameEndsTheConnectionWithAnError(t *testing.T) {
 		if !errors.Is(err, transport.ErrInvalidFrame) {
 			t.Fatalf("client loop after an invalid frame = %v", err)
 		}
-	case <-time.After(runHangCap):
+	case <-time.After(testHangCap):
 		t.Fatal("the client loop never ended")
 	}
 	assertRunGone(t, pid)
@@ -513,7 +510,7 @@ func TestRunInvalidFrameRacingTheCommitKeepsItsError(t *testing.T) {
 		if !errors.Is(err, transport.ErrInvalidFrame) {
 			t.Fatalf("client loop after an invalid frame racing the commit = %v", err)
 		}
-	case <-time.After(runHangCap):
+	case <-time.After(testHangCap):
 		t.Fatal("the client loop never ended")
 	}
 	assertNoRunReply(t, client)
@@ -560,7 +557,7 @@ func TestRunValidationRejectsOtherFields(t *testing.T) {
 
 func readRunPID(t *testing.T, path string) int {
 	t.Helper()
-	deadline := time.Now().Add(runHangCap)
+	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(path) //nolint:gosec // the pid file belongs to this test's temporary directory
 		if pid, convErr := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && convErr == nil {
@@ -574,7 +571,7 @@ func readRunPID(t *testing.T, path string) int {
 
 func assertRunGone(t *testing.T, pid int) {
 	t.Helper()
-	deadline := time.Now().Add(runHangCap)
+	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
 		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return
@@ -597,7 +594,7 @@ func assertNoRunReply(t *testing.T, client *serverTestConn) {
 // assertRunsReleased waits for an abandoned run to return its charge.
 func assertRunsReleased(t *testing.T, s *runSupervisor) {
 	t.Helper()
-	deadline := time.Now().Add(runHangCap)
+	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
 		s.mu.Lock()
 		active, tracked := s.active, len(s.runs)

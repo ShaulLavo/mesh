@@ -132,11 +132,19 @@ func (f *nativePipeDaemon) markRetiring(t *testing.T, job *protocol.ExecutionRec
 // TestInlineCreateTimesOutWithTheLiveReceipt covers a receipt that is still
 // live, which reads no pages.
 func TestInlinePagesOfAJobFinishedAfterItsWaitMatchSeparateReads(t *testing.T) {
-	f := newNativePipeDaemon(t, inlineAfterWaitFixture+"=1s")
-	req := protocol.Control{Type: protocol.TypeExecutionCreate, RequestID: "late-result", RequestKey: "late-result", ExecutionKind: execution.KindPipe, Cwd: f.root, Command: []string{"/bin/sh", "-c", "sleep 0.2; printf out"}, WaitMillis: 50, OutputBytes: 64}
+	// The job finishes only once its inline wait has returned, usually during
+	// the pause that follows it.
+	waited := filepath.Join(t.TempDir(), "waited")
+	f := newNativePipeDaemon(t, inlineAfterWaitFixture+"=1s", inlineWaitedFixture+"="+waited)
+	job := "while [ ! -e '" + waited + "' ]; do sleep 0.01; done; printf out"
+	req := protocol.Control{Type: protocol.TypeExecutionCreate, RequestID: "late-result", RequestKey: "late-result", ExecutionKind: execution.KindPipe, Cwd: f.root, Command: []string{"/bin/sh", "-c", job}, WaitMillis: 50, OutputBytes: 64}
 	reply := f.request(t, req)
 	if reply.ExecutionWait != "timed_out" {
 		t.Fatalf("inline create of a job that outlived its wait = %+v", reply)
+	}
+	// A wait that ended without an answer skips the hook, so release the job.
+	if err := os.WriteFile(waited, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	wait := boundPipeRequest(protocol.TypeExecutionWait, reply.ExecutionReceipt)
 	wait.TimeoutMillis = 10000
@@ -188,7 +196,7 @@ func TestInlineCreateDisconnectAfterAcceptanceKeepsTheJob(t *testing.T) {
 	f := newNativePipeDaemon(t)
 	marker := filepath.Join(f.root, "launches")
 	req := protocol.Control{Type: protocol.TypeExecutionCreate, RequestID: "gone", RequestKey: "gone", ExecutionKind: execution.KindPipe, Cwd: f.root, Command: []string{"/bin/sh", "-c", "echo x >> " + marker + "; sleep 1; printf done"}, WaitMillis: 10000, OutputBytes: 64}
-	conn, err := net.DialTimeout("unix", SocketPath(f.state), time.Second)
+	conn, err := net.DialTimeout("unix", SocketPath(f.state), testHangCap)
 	if err != nil {
 		t.Fatal(err)
 	}

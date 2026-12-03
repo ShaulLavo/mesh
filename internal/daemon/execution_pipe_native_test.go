@@ -26,13 +26,18 @@ const pipeNativeFixture = "MESH_PIPE_NATIVE_FIXTURE"
 // inlineAfterWaitFixture makes the fixture daemon pause after each inline wait.
 const inlineAfterWaitFixture = "MESH_PIPE_NATIVE_INLINE_PAUSE"
 
+// inlineWaitedFixture names a file the fixture daemon creates once each
+// inline wait has returned, before any pause, so a job can finish only after
+// its inline wait.
+const inlineWaitedFixture = "MESH_PIPE_NATIVE_INLINE_WAITED"
+
 // inlinePageGateFixture names a directory: between two inline pages the
 // fixture daemon creates "paused" in it and waits for "resume".
 const inlinePageGateFixture = "MESH_PIPE_NATIVE_INLINE_PAGE_GATE"
 
 func holdInlinePageGate(dir string) {
 	_ = os.WriteFile(filepath.Join(dir, "paused"), nil, 0o600) //nolint:gosec // dir is the test's own temporary directory, passed to its fixture daemon
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(testHangCap)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(filepath.Join(dir, "resume")); err == nil { //nolint:gosec // dir is the test's own temporary directory, passed to its fixture daemon
 			return
@@ -48,14 +53,27 @@ func runNativePipeDaemon(role string, args []string) error {
 	if len(args) != 0 && args[0] == "session-worker" {
 		return runNativePipeWorker(args[1:])
 	}
-	if pause, err := time.ParseDuration(os.Getenv(inlineAfterWaitFixture)); err == nil {
-		inlineAfterWait = func() { time.Sleep(pause) }
+	pause, _ := time.ParseDuration(os.Getenv(inlineAfterWaitFixture))
+	waited := os.Getenv(inlineWaitedFixture)
+	inlineAfterWait = func() {
+		if waited != "" {
+			_ = os.WriteFile(waited, nil, 0o600) //nolint:gosec // the test's own temporary path, passed to its fixture daemon
+		}
+		time.Sleep(pause)
 	}
 	if gate := os.Getenv(inlinePageGateFixture); gate != "" {
 		inlineBetweenPages = func() { holdInlinePageGate(gate) }
 	}
+	// The fixture's workers are this race-instrumented test binary, which can
+	// take longer than a production worker's readiness budget to publish on a
+	// loaded machine, so a launch here waits up to the hang cap.
+	opts := defaultRunOptions()
+	opts.launch = func(cfg worker.LaunchConfig) (worker.Launched, error) {
+		cfg.ReadyTimeout = testHangCap
+		return worker.LaunchDetached(cfg)
+	}
 	// The fixture's own workers handle the standby handoff, so it keeps one.
-	return Run(context.Background(), Config{StateDir: filepath.Join(role, "state"), ConfigDir: filepath.Join(role, "config"), StandbyWorkers: true})
+	return run(context.Background(), Config{StateDir: filepath.Join(role, "state"), ConfigDir: filepath.Join(role, "config"), StandbyWorkers: true}, opts)
 }
 
 // runNativeStandbyWorker is the fixture's standby: the same handoff as the
@@ -212,7 +230,7 @@ func (f *nativePipeDaemon) stopWorker(t *testing.T, id string) {
 	if err != nil || meta.Reservation == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHangCap)
 	defer cancel()
 	req := protocol.Control{Type: protocol.TypeExecutionKill, RequestID: "cleanup", SessionID: id, Instance: meta.Reservation.Instance}
 	_, _ = worker.ExchangeExecution(ctx, f.sessions, req)
@@ -223,12 +241,14 @@ func (f *nativePipeDaemon) stopWorker(t *testing.T, id string) {
 }
 
 func (f *nativePipeDaemon) exchange(req protocol.Control) (protocol.Control, error) {
-	conn, err := net.DialTimeout("unix", SocketPath(f.state), 100*time.Millisecond)
+	conn, err := net.DialTimeout("unix", SocketPath(f.state), testHangCap)
 	if err != nil {
 		return protocol.Control{}, fmt.Errorf("dial native pipe daemon: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(12 * time.Second))
+	// A reply may legitimately take a worker launch plus the request's own
+	// wait and page budgets, so only a hung daemon reaches this deadline.
+	_ = conn.SetDeadline(time.Now().Add(2 * testHangCap))
 	if err := protocol.NewWriter(conn).WriteControlMsg(req); err != nil {
 		return protocol.Control{}, fmt.Errorf("write native pipe control: %w", err)
 	}
@@ -247,9 +267,17 @@ func readPipeControl(reader *protocol.Reader) (protocol.Control, error) {
 	return reply, executionBoundaryError("decode native pipe control", err)
 }
 
+// request asks again while the daemon answers state.unavailable, the
+// retryable reply to a lock that stayed busy past its wait, as a client does.
+// A loaded host gives it whenever a durable write holds that lock long enough.
 func (f *nativePipeDaemon) request(t *testing.T, req protocol.Control) protocol.Control {
 	t.Helper()
-	reply, err := f.exchange(req)
+	var reply protocol.Control
+	var err error
+	pipeEventually(t, func() bool {
+		reply, err = f.exchange(req)
+		return err != nil || reply.ErrorCode != stateUnavailableCode
+	})
 	if err != nil || reply.Type == protocol.TypeError {
 		t.Fatalf("%s: %+v, %v", req.Type, reply, err)
 	}
@@ -258,7 +286,7 @@ func (f *nativePipeDaemon) request(t *testing.T, req protocol.Control) protocol.
 
 func pipeEventually(t *testing.T, check func() bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHangCap)
 	defer cancel()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()

@@ -251,7 +251,7 @@ func TestReapprovedDeviceRetiresActiveAndPassiveSockets(t *testing.T) {
 		})
 	}))
 	defer server.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testHangCap)
 	defer cancel()
 	opts := transport.DialOptions{Auth: &transport.Authentication{Key: key, ExpectedIdentity: host.ID}}
 	var attached []transport.Conn
