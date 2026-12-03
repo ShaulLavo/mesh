@@ -239,6 +239,68 @@ else:
 `, root], options);
 }
 
+function checkProofProgress(root: string, legacy: string) {
+  run("python3", ["-c", `
+import runpy
+import subprocess
+import sys
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+
+sys.path.insert(0, "scripts")
+runner = runpy.run_path("scripts/run-update-proofs.py")
+wait = runner["wait_for_transition"]
+
+class Fixture:
+    def __init__(self, log, events, finish):
+        self.log, self.events, self.finish = log, deque(events), finish
+        self.now = 0
+        log.write_bytes(b"")
+        self.publish()
+
+    def publish(self):
+        while self.events and self.events[0][0] <= self.now:
+            _, message = self.events.popleft()
+            with self.log.open("ab") as stream:
+                stream.write(message)
+
+    def poll(self):
+        return 0 if self.now >= self.finish else None
+
+    def wait(self, timeout):
+        self.now += timeout
+        self.publish()
+        if self.poll() is None:
+            raise subprocess.TimeoutExpired("fixture", timeout)
+        return 0
+
+def check(name, events, finish, failure=None):
+    log = Path(sys.argv[1]) / (name + ".log")
+    fixture = Fixture(log, events, finish)
+    clock = SimpleNamespace(monotonic=lambda: fixture.now)
+    with patch.dict(wait.__globals__, time=clock):
+        if failure:
+            TestCase().assertRaisesRegex(RuntimeError, failure, wait, fixture, log)
+            return
+        assert wait(fixture, log) == 0
+
+progress = b"native proof progress: group 1/1 started\\n"
+check("progressing", [(0, b"native proof groups: 3\\nnative proof progress: group 1/3 started\\n"),
+    (210, b"rollback boundary startup-17-before-interrupt passed, worker 10, shell 11\\n"),
+    (240, b"native proof progress: group 1/3 verified and cleaned\\nnative proof progress: group 2/3 started\\n"),
+    (450, b"native proof progress: group 2/3 verified and cleaned\\nnative proof progress: group 3/3 started\\n"),
+    (650, b"native proof progress: group 3/3 verified and cleaned\\n")], 700)
+check("stalled", [(0, b"native proof groups: 1\\n" + progress),
+    (120, b"still printing unrelated output\\n"), (300, b"native proof progress: incomplete")],
+    600, "made no progress after .*group 1/1 started")
+check("aggregate", [(0, b"native proof groups: 1\\n")] + [(at, progress) for at in range(0, 2400, 120)],
+    2400, "exceeded bounded group budget")
+`, root], { cwd: legacy, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+}
+
 function check(verifier: string) {
   const root = mkdtempSync(join(tmpdir(), "mesh-bridge-"));
   try {
@@ -250,6 +312,7 @@ function check(verifier: string) {
     run("git", ["apply", join(import.meta.dirname, "legacy-tools.patch")], { cwd: legacy });
     checkIntake(root, legacy, verifier);
     checkEvidence(root, legacy);
+    checkProofProgress(root, legacy);
     process.stdout.write("Bridge draft intake and native evidence mocks passed\n");
   } finally {
     rmSync(root, { recursive: true });
