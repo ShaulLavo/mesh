@@ -12,8 +12,11 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +26,10 @@ import (
 	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/testenv"
 )
+
+const agentTestExitSocket = "native-exit"
+
+var errAgentTestWorkerExited = errors.New("agent test worker exited before its socket was ready")
 
 func TestMain(m *testing.M) {
 	role := os.Getenv("MESH_TEST_AGENT_ROLE")
@@ -38,12 +45,14 @@ func TestMain(m *testing.M) {
 
 func runAgentTestProcess(role, dir string) error {
 	switch role {
-	case "worker":
-		env := agentProcessTestEnv("native", dir)
-		_, err := Run(Config{ID: "7K3D", HostID: "test-host", Dir: dir, Cwd: dir,
-			Command: []string{os.Args[0]}, Env: env, Cols: 80, Rows: 24})
-		return err
+	case "worker", "worker-observed":
+		return runAgentTestWorker(role, dir)
 	case "native":
+		return runNativeAgentTestProcess(dir)
+	case "native-observed":
+		if err := observeNativeAgentTestExit(dir); err != nil {
+			return err
+		}
 		return runNativeAgentTestProcess(dir)
 	case "reader":
 		saved, err := recovery.Read(dir)
@@ -54,6 +63,33 @@ func runAgentTestProcess(role, dir string) error {
 	default:
 		return fmt.Errorf("unknown agent test process role")
 	}
+}
+
+func runAgentTestWorker(role, dir string) error {
+	nativeRole := "native"
+	if role == "worker-observed" {
+		signal.Ignore(syscall.SIGHUP)
+		nativeRole = "native-observed"
+	}
+	env := append(agentProcessTestEnv(nativeRole, dir), "MESH_TEST_AGENT_WORKER_PID="+strconv.Itoa(os.Getpid()))
+	_, err := Run(Config{ID: "7K3D", HostID: "test-host", Dir: dir, Cwd: dir,
+		Command: []string{os.Args[0]}, Env: env, Cols: 80, Rows: 24})
+	return err
+}
+
+func observeNativeAgentTestExit(dir string) error {
+	conn, err := net.DialTimeout("unix", filepath.Join(dir, agentTestExitSocket), testenv.HangTimeout) //nolint:gosec // private test observer socket
+	if err != nil {
+		return fmt.Errorf("connect to native agent exit observer: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	output, err := conn.(*net.UnixConn).File()
+	if err != nil {
+		return fmt.Errorf("open native agent diagnostic stream: %w", err)
+	}
+	// TestMain reports the exit reason here. Process exit closes this descriptor.
+	os.Stderr = output
+	return nil
 }
 
 func writeRecoveredAgentTest(recipe *agentresume.Recipe) error {
@@ -75,7 +111,11 @@ func agentProcessTestEnv(role, dir string) []string {
 }
 
 func runNativeAgentTestProcess(dir string) error {
-	lease, err := connectAgentTestWorker(paths.Socket(dir))
+	workerPID, err := strconv.Atoi(os.Getenv("MESH_TEST_AGENT_WORKER_PID"))
+	if err != nil {
+		return fmt.Errorf("parse agent test worker PID: %w", err)
+	}
+	lease, err := connectAgentTestWorker(paths.Socket(dir), workerPID)
 	if err != nil {
 		return err
 	}
@@ -112,9 +152,15 @@ func registerAgentTestIdentity(dir, token string) error {
 	return nil
 }
 
-func connectAgentTestWorker(socket string) (net.Conn, error) {
-	dialer := net.Dialer{Deadline: time.Now().Add(testenv.HangTimeout)}
+func connectAgentTestWorker(socket string, workerPID int) (net.Conn, error) {
+	const retryInterval = 10 * time.Millisecond
+	dialer := net.Dialer{Deadline: time.Now().Add(testenv.HangTimeout), Timeout: retryInterval}
 	for {
+		// The worker starts the child before publishing the socket. An inherited
+		// ignored SIGHUP leaves the child alive if startup fails before publication.
+		if os.Getppid() != workerPID {
+			return nil, errAgentTestWorkerExited
+		}
 		conn, err := dialer.Dial("unix", socket) //nolint:gosec // local worker socket supplied by the test's parent process
 		if err == nil {
 			return conn, nil
@@ -122,7 +168,7 @@ func connectAgentTestWorker(socket string) (net.Conn, error) {
 		if !time.Now().Before(dialer.Deadline) {
 			return nil, fmt.Errorf("connect to agent test worker: %w", err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(retryInterval)
 	}
 }
 
@@ -139,11 +185,56 @@ func exchangeAgentTestControl(conn net.Conn, request protocol.Control) (protocol
 	return protocol.DecodeControl(frame.Payload)
 }
 
-func TestAgentAcknowledgementSurvivesKilledWorkerAndFreshReader(t *testing.T) {
+func newAgentTestDir(t *testing.T) string {
+	t.Helper()
 	dir := filepath.Join(testenv.SocketTempDir(t), "7K3D")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	return dir
+}
+
+func TestNativeAgentFixtureExitsAfterWorkerStartupFailure(t *testing.T) {
+	dir := newAgentTestDir(t)
+	// Run starts the native child before its first metadata write.
+	if err := os.Mkdir(filepath.Join(dir, "meta.json.tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, agentTestExitSocket), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0]) //nolint:gosec // re-execute this test binary with a private TestMain role
+	command.Env = agentProcessTestEnv("worker-observed", dir)
+	command.WaitDelay = testenv.HangTimeout
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !bytes.Contains(output, []byte("worker: write meta:")) {
+		t.Fatalf("worker startup = %v, output %q, want a metadata write failure", err, output)
+	}
+	deadline, _ := ctx.Deadline()
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	native, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = native.Close() }()
+	if err := native.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	message, err := io.ReadAll(native)
+	if err != nil || string(message) != errAgentTestWorkerExited.Error()+"\n" {
+		t.Fatalf("native child exit = %q, error %v, want worker exit and EOF", message, err)
+	}
+}
+
+func TestAgentAcknowledgementSurvivesKilledWorkerAndFreshReader(t *testing.T) {
+	dir := newAgentTestDir(t)
 	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, os.Args[0], "session-worker", "--id", "7K3D", "--dir", dir, "--") //nolint:gosec // re-execute this test binary with a private TestMain role
