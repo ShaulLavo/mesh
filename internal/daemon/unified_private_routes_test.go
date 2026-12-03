@@ -627,7 +627,7 @@ func (f *attributedFakeSessions) sessionProcesses(context.Context, string) ([]in
 	return f.procs, f.err
 }
 
-func (f *attributedFakeSessions) workerAnswers(string) bool { return true }
+func (f *attributedFakeSessions) exitRecordable(string) bool { return true }
 
 func TestDemandReadinessRequiresPositiveSocketAttribution(t *testing.T) {
 	fake := &attributedFakeSessions{procs: []int{4242}}

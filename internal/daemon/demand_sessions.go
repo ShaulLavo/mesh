@@ -144,6 +144,17 @@ func (l *lifecycle) sessionExit(id string) (*int, bool) {
 	return nil, false
 }
 
+// exitRecordable checks the socket before the record: the worker closes its
+// socket only after recording the exit, so a worker that stopped answering
+// between the two looks has left its record behind.
+func (l *lifecycle) exitRecordable(id string) bool {
+	if l.workerAnswers(id) {
+		return true
+	}
+	meta, err := worker.ReadMeta(filepath.Join(l.sessionsDir, id))
+	return err == nil && meta.State == worker.StateExited
+}
+
 func (l *lifecycle) workerAnswers(id string) bool {
 	connection, err := net.DialTimeout("unix", paths.Socket(filepath.Join(l.sessionsDir, id)), demandProbeTimeout)
 	if err != nil {
