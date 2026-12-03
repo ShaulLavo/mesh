@@ -57,12 +57,13 @@ func (s *handlerServer) waitHandlers(t testing.TB) {
 	}
 }
 
-// sendServeResult hands a handler's result to its test, or drops it once the
-// test has ended, so an unexpected extra connection cannot block a handler on
-// a full channel while cleanup waits for it.
-func sendServeResult(t testing.TB, results chan<- error, err error) {
+// sendUntil hands a tracked handler's value to its test, or drops it once
+// done closes, so an unexpected extra connection cannot block a handler on a
+// full channel while cleanup waits for it. Tests pass t.Context().Done(),
+// which closes just before cleanups run.
+func sendUntil[T any](done <-chan struct{}, ch chan<- T, value T) {
 	select {
-	case results <- err:
-	case <-t.Context().Done():
+	case ch <- value:
+	case <-done:
 	}
 }

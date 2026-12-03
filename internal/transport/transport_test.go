@@ -27,7 +27,7 @@ func TestWebSocketFrameRoundTrip(t *testing.T) {
 	var extension string
 	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		extension = r.Header.Get("Sec-WebSocket-Extensions")
-		sendServeResult(t, serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendUntil(t.Context().Done(), serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			for range 4 {
 				frame, err := conn.ReadFrame()
 				if err != nil {
@@ -135,7 +135,7 @@ func TestServeDoesNotNegotiateCompression(t *testing.T) {
 
 	serverErr := make(chan error, 1)
 	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
-		sendServeResult(t, serverErr, Serve(w, r, func(context.Context, Conn) error { return nil }))
+		sendUntil(t.Context().Done(), serverErr, Serve(w, r, func(context.Context, Conn) error { return nil }))
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
@@ -205,7 +205,7 @@ func TestReconnectResumesEverySessionAtItsNextByte(t *testing.T) {
 		generation := connections
 		mu.Unlock()
 
-		sendServeResult(t, serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendUntil(t.Context().Done(), serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			for range 2 {
 				frame, err := conn.ReadFrame()
 				if err != nil {
@@ -332,7 +332,7 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 		generation := connections
 		mu.Unlock()
 
-		sendServeResult(t, serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendUntil(t.Context().Done(), serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			frame, err := conn.ReadFrame()
 			if err != nil {
 				return err
@@ -361,7 +361,7 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 				return errTestDisconnect
 			}
 
-			resumedAt <- *attach.LastSeq
+			sendUntil(t.Context().Done(), resumedAt, *attach.LastSeq)
 			payload, err := (protocol.Control{
 				Type:      protocol.TypeAttached,
 				SessionID: attach.SessionID,

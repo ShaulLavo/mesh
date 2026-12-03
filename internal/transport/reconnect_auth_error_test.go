@@ -92,13 +92,15 @@ type cutAuthServer struct {
 	refuseAfterFirst atomic.Bool
 	generations      atomic.Int32
 	resumes          chan protocol.Control
+	// done closes with the test, releasing a handler blocked on resumes.
+	done <-chan struct{}
 }
 
 func newCutAuthServer(t *testing.T) *cutAuthServer {
 	t.Helper()
 	serverID, serverKey := authIdentity(t)
 	clientID, clientKey := authIdentity(t)
-	server := &cutAuthServer{serverID: serverID, resumes: make(chan protocol.Control, 1),
+	server := &cutAuthServer{serverID: serverID, resumes: make(chan protocol.Control, 1), done: t.Context().Done(),
 		clientAuth: &Authentication{Key: clientKey, ExpectedIdentity: serverID}}
 	server.auth = &Authentication{Key: serverKey, Authorize: func(id string) bool { return id == clientID },
 		Bind: func(string) Authorization {
@@ -158,7 +160,7 @@ func (s *cutAuthServer) serveResumedAttachment(conn Conn) error {
 	if err != nil {
 		return fmt.Errorf("resumed attachment decode: %w", err)
 	}
-	s.resumes <- resume
+	sendUntil(s.done, s.resumes, resume)
 	next := uint64(len("before"))
 	if err := writeResumeTestControl(conn, protocol.Control{Type: protocol.TypeAttached, SessionID: resumeTestSession, Seq: next}); err != nil {
 		return err
