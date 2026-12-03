@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"runtime"
 	"sync/atomic"
 	"syscall"
@@ -42,9 +41,9 @@ func benchmarkAuthentication(b *testing.B, mode string, checks *atomic.Int64) (*
 	return serverAuth, &Authentication{Key: clientKey, ExpectedIdentity: serverID}
 }
 
-func benchmarkControlServer(b *testing.B, auth *Authentication) *httptest.Server {
+func benchmarkControlServer(b *testing.B, auth *Authentication) *handlerServer {
 	b.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(b, func(w http.ResponseWriter, r *http.Request) {
 		_ = ServeWithOptions(w, r, ServeOptions{Auth: auth}, func(_ context.Context, conn Conn) error {
 			for {
 				frame, err := conn.ReadFrame()
@@ -56,8 +55,7 @@ func benchmarkControlServer(b *testing.B, auth *Authentication) *httptest.Server
 				}
 			}
 		})
-	}))
-	b.Cleanup(server.Close)
+	})
 	return server
 }
 

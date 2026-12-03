@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"strings"
 	"sync"
 	"testing"
@@ -278,10 +277,7 @@ func TestClientRelayRejectedReplacementPreservesIncumbent(t *testing.T) {
 }
 
 func TestClientRelayHandshakeEOFPreservesIncumbent(t *testing.T) {
-	var diagnostics bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&diagnostics)
-	t.Cleanup(func() { log.SetOutput(previous) })
+	diagnostics := captureLogs(t)
 	client := newRelayTestConn()
 	incumbent := newRelayTestConn()
 	candidate := newRelayTestConn()

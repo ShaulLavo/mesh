@@ -25,9 +25,9 @@ func TestWebSocketFrameRoundTrip(t *testing.T) {
 
 	serverErr := make(chan error, 1)
 	var extension string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		extension = r.Header.Get("Sec-WebSocket-Extensions")
-		serverErr <- Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendUntil(t.Context().Done(), serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			for range 4 {
 				frame, err := conn.ReadFrame()
 				if err != nil {
@@ -38,9 +38,8 @@ func TestWebSocketFrameRoundTrip(t *testing.T) {
 				}
 			}
 			return nil
-		})
-	}))
-	defer server.Close()
+		}))
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -135,10 +134,9 @@ func TestServeDoesNotNegotiateCompression(t *testing.T) {
 	t.Parallel()
 
 	serverErr := make(chan error, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serverErr <- Serve(w, r, func(context.Context, Conn) error { return nil })
-	}))
-	defer server.Close()
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
+		sendUntil(t.Context().Done(), serverErr, Serve(w, r, func(context.Context, Conn) error { return nil }))
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -201,13 +199,13 @@ func TestReconnectResumesEverySessionAtItsNextByte(t *testing.T) {
 		attaches    []attachRecord
 	)
 	serverErr := make(chan error, 4)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		connections++
 		generation := connections
 		mu.Unlock()
 
-		serverErr <- Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendUntil(t.Context().Done(), serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			for range 2 {
 				frame, err := conn.ReadFrame()
 				if err != nil {
@@ -255,9 +253,8 @@ func TestReconnectResumesEverySessionAtItsNextByte(t *testing.T) {
 				return errTestDisconnect
 			}
 			return nil
-		})
-	}))
-	defer server.Close()
+		}))
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -329,13 +326,13 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 	)
 	resumedAt := make(chan uint64, 1)
 	serverErr := make(chan error, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		connections++
 		generation := connections
 		mu.Unlock()
 
-		serverErr <- Serve(w, r, func(_ context.Context, conn Conn) error {
+		sendUntil(t.Context().Done(), serverErr, Serve(w, r, func(_ context.Context, conn Conn) error {
 			frame, err := conn.ReadFrame()
 			if err != nil {
 				return err
@@ -364,7 +361,7 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 				return errTestDisconnect
 			}
 
-			resumedAt <- *attach.LastSeq
+			sendUntil(t.Context().Done(), resumedAt, *attach.LastSeq)
 			payload, err := (protocol.Control{
 				Type:      protocol.TypeAttached,
 				SessionID: attach.SessionID,
@@ -374,9 +371,8 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 				return err
 			}
 			return conn.WriteFrame(protocol.Frame{Kind: protocol.KindControl, Payload: payload})
-		})
-	}))
-	defer server.Close()
+		}))
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -1054,10 +1050,9 @@ func TestRedialAgainstClosedListenerRetriesInsteadOfPanicking(t *testing.T) {
 func TestServeRefusesBrowserOriginsOnTheControlSocket(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_ = ServeWithOptions(w, r, ServeOptions{}, func(context.Context, Conn) error { return nil })
-	}))
-	defer server.Close()
+	})
 
 	url := "ws" + strings.TrimPrefix(server.URL, "http")
 

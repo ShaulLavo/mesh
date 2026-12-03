@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -86,51 +84,31 @@ func TestReconnectReturnsPeerRefusalWithoutRetry(t *testing.T) {
 }
 
 type cutAuthServer struct {
-	*httptest.Server
+	*handlerServer
 	auth             *Authentication
 	serverID         string
 	clientAuth       *Authentication
 	cut              http.HandlerFunc
 	refuseAfterFirst atomic.Bool
 	generations      atomic.Int32
-	handlers         sync.WaitGroup
 	resumes          chan protocol.Control
+	// done closes with the test, releasing a handler blocked on resumes.
+	done <-chan struct{}
 }
 
 func newCutAuthServer(t *testing.T) *cutAuthServer {
 	t.Helper()
 	serverID, serverKey := authIdentity(t)
 	clientID, clientKey := authIdentity(t)
-	server := &cutAuthServer{serverID: serverID, resumes: make(chan protocol.Control, 1),
+	server := &cutAuthServer{serverID: serverID, resumes: make(chan protocol.Control, 1), done: t.Context().Done(),
 		clientAuth: &Authentication{Key: clientKey, ExpectedIdentity: serverID}}
 	server.auth = &Authentication{Key: serverKey, Authorize: func(id string) bool { return id == clientID },
 		Bind: func(string) Authorization {
 			current := !server.refuseAfterFirst.Load() || server.generations.Load() == 1
 			return Authorization{Class: access.FullDevice, Current: func() bool { return current }}
 		}}
-	server.Server = httptest.NewServer(http.HandlerFunc(server.serveHTTP))
-	t.Cleanup(func() {
-		server.Close()
-		server.waitHandlers(t)
-	})
+	server.handlerServer = newHandlerServer(t, server.serveHTTP)
 	return server
-}
-
-// waitHandlers waits until every request handler has returned. httptest's
-// Close stops tracking a WebSocket request once it is hijacked, so it cannot
-// tell when a handler, and the log lines its deferred work writes, is done.
-func (s *cutAuthServer) waitHandlers(t *testing.T) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() {
-		s.handlers.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(time.Minute):
-		t.Fatal("server handlers did not return")
-	}
 }
 
 func (s *cutAuthServer) dial(t *testing.T) Conn {
@@ -146,8 +124,6 @@ func (s *cutAuthServer) dial(t *testing.T) Conn {
 }
 
 func (s *cutAuthServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	s.handlers.Add(1)
-	defer s.handlers.Done()
 	generation := s.generations.Add(1)
 	if generation == 2 && s.cut != nil {
 		s.cut(w, r)
@@ -184,7 +160,7 @@ func (s *cutAuthServer) serveResumedAttachment(conn Conn) error {
 	if err != nil {
 		return fmt.Errorf("resumed attachment decode: %w", err)
 	}
-	s.resumes <- resume
+	sendUntil(s.done, s.resumes, resume)
 	next := uint64(len("before"))
 	if err := writeResumeTestControl(conn, protocol.Control{Type: protocol.TypeAttached, SessionID: resumeTestSession, Seq: next}); err != nil {
 		return err

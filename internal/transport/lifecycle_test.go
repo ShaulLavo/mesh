@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,19 +29,21 @@ func TestServerLifecycleObservesApprovedOriginalAttachment(t *testing.T) {
 	ctx := transporttrace.WithRecorder(t.Context(), recorder)
 	done := make(chan error, 1)
 	auth := &Authentication{Key: serverKey, Authorize: func(id string) bool { return id == clientID }}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newUnstartedHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		r, finish := transporttrace.Request(r)
 		err := ServeWithOptions(w, r, ServeOptions{Auth: auth}, lifecycleAttachHandler)
 		finish()
-		done <- err
-	}))
+		sendUntil(t.Context().Done(), done, err)
+	})
 	server.Config.BaseContext = func(_ net.Listener) context.Context { return ctx }
 	server.Start()
-	t.Cleanup(server.Close)
 	conn, err := DialOnce(t.Context(), "ws"+strings.TrimPrefix(server.URL, "http"), DialOptions{Auth: &Authentication{Key: clientKey, ExpectedIdentity: serverID}})
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A failed assertion must still close the client before the server's
+	// cleanup waits for the handler that reads until close.
+	t.Cleanup(func() { _ = conn.Close() })
 	payload, _ := (protocol.Control{Type: protocol.TypeAttach, SessionID: "AB12"}).Encode()
 	if err := conn.WriteFrame(protocol.Frame{Kind: protocol.KindControl, Payload: payload}); err != nil {
 		t.Fatal(err)
@@ -86,15 +87,14 @@ func testLifecycleAuthenticationEnd(t *testing.T, interrupt bool) {
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
 	auth := &Authentication{Key: serverKey, Authorize: func(string) bool { close(entered); <-release; return interrupt }}
 	done := make(chan error, 1)
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newUnstartedHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		r, finish := transporttrace.Request(r)
 		err := ServeWithOptions(w, r, ServeOptions{Auth: auth}, lifecycleAttachHandler)
 		finish()
-		done <- err
-	}))
+		sendUntil(t.Context().Done(), done, err)
+	})
 	server.Config.BaseContext = func(net.Listener) context.Context { return ctx }
 	server.Start()
-	t.Cleanup(server.Close)
 	t.Cleanup(unblock)
 	dialed := make(chan error, 1)
 	go func() {
