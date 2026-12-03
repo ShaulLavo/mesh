@@ -44,8 +44,8 @@ class PipeFixture(LifecycleFixture):
         return bound("kill", {"sessionId": ref["id"], "instance": ref["instance"]})
 
 
-def exchange(fixture, request, timeout=25):
-    return round_trip(str(fixture.local / "daemon.sock"), request, timeout=timeout)
+def exchange(fixture, request, timeout=25, deadline_ns=None):
+    return round_trip(str(fixture.local / "daemon.sock"), request, timeout=timeout, deadline_ns=deadline_ns)
 
 
 def send(conn, request):
@@ -70,13 +70,13 @@ def wait(fixture, job, millis=20000):
     is a correct reply, and a client is meant to wait again. The only limit
     here is a hang cap.
     """
-    deadline = time.monotonic() + 180
+    deadline_ns = time.monotonic_ns() + 180 * 1_000_000_000
     while True:
-        remaining = deadline - time.monotonic()
-        assert remaining > 0, f"job {job['sessionId']} still live after the hang cap"
-        wait_millis = max(1, min(millis, int(remaining * 1000)))
+        remaining_ms = (deadline_ns - time.monotonic_ns()) // 1_000_000
+        assert remaining_ms > 0, f"job {job['sessionId']} still live after the hang cap"
+        wait_millis = min(millis, remaining_ms)
         request = bound("wait", job, timeoutMillis=wait_millis)
-        reply = exchange(fixture, request, timeout=wait_millis / 1000 + 10)
+        reply = exchange(fixture, request, timeout=wait_millis / 1000 + 10, deadline_ns=deadline_ns)
         live = reply.get("executionWait") == "timed_out" and receipt(reply)["phase"] == "live"
         if not live:
             break

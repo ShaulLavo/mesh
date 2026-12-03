@@ -93,7 +93,9 @@ func (t *terminalInput) lookup(key string) (*session.InputReceipt, error) {
 // admitTerminalWriteLocked decides whether a new write may enter the PTY.
 // w.mu must be held, which orders it against attachment changes.
 func (w *Worker) admitTerminalWriteLocked(state *terminalInput, intent session.InputReceipt) error {
-	if w.finished {
+	// A reaped child cannot read new bytes, even while its exit is still
+	// being recorded.
+	if w.finished || w.reaped {
 		return execution.ErrTerminalClosed
 	}
 	if w.client != nil {

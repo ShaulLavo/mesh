@@ -4,8 +4,8 @@ import (
 	"errors"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
-	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -188,14 +188,14 @@ func TestWaitForWorkerAcceptsAWorkerThatAlreadyFinished(t *testing.T) {
 	if err := WriteMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForWorker(dir, readinessWait{idle: 50 * time.Millisecond}, nil, nil); err == nil {
+	if err := waitForWorker(dir, 50*time.Millisecond, nil, nil); err == nil {
 		t.Fatal("a published worker with no socket and no exit counted as ready")
 	}
 	meta.State, meta.ExitCode, meta.ExitedAt = StateExited, &code, &now
 	if err := WriteMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if err := waitForWorker(dir, readinessWait{idle: time.Second}, nil, nil); err != nil {
+	if err := waitForWorker(dir, time.Second, nil, nil); err != nil {
 		t.Fatalf("a worker that recorded its exit before the dial: %v", err)
 	}
 }
@@ -220,70 +220,37 @@ func testReservationReference(t *testing.T, root, id string) *session.Reservatio
 	return &ref
 }
 
-// A launch on a slow disk makes its durable writes one by one, renewing its
-// session directory after each. Each renewal restarts the idle allowance, so
-// the launch is ready even though it takes longer than one allowance in all.
-func TestWaitForWorkerAllowsRenewalsBeyondIdleAllowance(t *testing.T) {
+// A worker that exits before publishing is reported at once, not at the
+// readiness deadline.
+func TestWaitForWorkerReportsAnExitedWorkerAtOnce(t *testing.T) {
 	dir := testenv.SocketTempDir(t)
 	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	published := make(chan error, 1)
-	go func() {
-		for range 8 {
-			time.Sleep(40 * time.Millisecond)
-			renewLaunch(dir)
-		}
-		listener, err := net.Listen("unix", paths.Socket(dir))
-		if err != nil {
-			published <- err
-			return
-		}
-		t.Cleanup(func() { _ = listener.Close() })
-		published <- os.Remove(paths.Launching(dir))
-	}()
-	if err := waitForWorker(dir, readinessWait{idle: 150 * time.Millisecond, limit: time.Minute}, nil, nil); err != nil {
-		t.Fatalf("renewing launch reported as stuck: %v", err)
-	}
-	if err := <-published; err != nil {
+	command := exec.Command("/bin/true")
+	if err := command.Run(); err != nil {
 		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- waitForWorker(dir, time.Hour, command.Process, nil) }()
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "phase=worker-exited") {
+			t.Fatalf("exited worker = %v, want a worker-exited readiness failure", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("exited worker waited for the readiness deadline")
 	}
 }
 
-// A worker that never renews is reported once the idle allowance passes.
-func TestWaitForWorkerReportsIdleLaunch(t *testing.T) {
+// A live worker that never publishes is reported at the deadline.
+func TestWaitForWorkerReportsAStuckLaunchAtTheDeadline(t *testing.T) {
 	dir := testenv.SocketTempDir(t)
 	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := waitForWorker(dir, readinessWait{idle: 50 * time.Millisecond, limit: time.Minute}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "phase=launch-marker-present bound=idle") {
-		t.Fatalf("idle launch = %v, want a readiness timeout on the idle bound", err)
-	}
-}
-
-// Renewals never extend a launch past its limit.
-func TestWaitForWorkerStopsRenewalsAtLimit(t *testing.T) {
-	dir := testenv.SocketTempDir(t)
-	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	stop := make(chan struct{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(10 * time.Millisecond):
-			}
-			renewLaunch(dir)
-		}
-	}()
-	defer func() { close(stop); <-done }()
-	err := waitForWorker(dir, readinessWait{idle: 200 * time.Millisecond, limit: 600 * time.Millisecond}, nil, nil)
-	if err == nil || !strings.Contains(err.Error(), "phase=launch-marker-present bound=limit") {
-		t.Fatalf("endless renewals = %v, want a readiness timeout on the limit", err)
+	err := waitForWorker(dir, 50*time.Millisecond, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "phase=launch-marker-present") {
+		t.Fatalf("stuck launch = %v, want a readiness timeout", err)
 	}
 }

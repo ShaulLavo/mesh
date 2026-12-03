@@ -536,7 +536,6 @@ func Run(cfg Config) (int, error) {
 	if cfg.Cwd == "" {
 		cfg.Cwd, _ = os.Getwd()
 	}
-	renewLaunch(cfg.Dir)
 	if cfg.Execution != nil && cfg.Execution.Mode() != execution.KindPTY {
 		return runPipe(cfg, sid, sockPath)
 	}
@@ -548,7 +547,6 @@ func Run(cfg Config) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	renewLaunch(cfg.Dir)
 	if attempt != nil {
 		defer func() { executionBoundary(cfg.Dir, "before_lifetime_release"); _ = attempt.Close() }()
 	}
@@ -572,7 +570,6 @@ func Run(cfg Config) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("worker: initialize capture: %w", err)
 		}
-		renewLaunch(cfg.Dir)
 	}
 	if capture != nil {
 		defer func() { _, _ = capture.Finish(context.Background(), "interrupted") }()
@@ -639,7 +636,6 @@ func Run(cfg Config) (int, error) {
 	if err := WriteMeta(cfg.Dir, meta); err != nil {
 		return 0, err
 	}
-	renewLaunch(cfg.Dir)
 
 	_ = os.Remove(sockPath) // a stale socket from a dead worker is not a conflict
 	ln, err := net.Listen("unix", sockPath)
@@ -694,7 +690,9 @@ func Run(cfg Config) (int, error) {
 	// Record the outcome before announcing it. A client that returns on the
 	// exit frame or a kill acknowledgment must find the final recovery
 	// checkpoint, the scrollback and the exited metadata already written, and
-	// no later write in the session directory.
+	// no later write in the session directory. Agent handlers are joined
+	// first, so a provider's closing update lands in the final checkpoint.
+	w.closeAgents()
 	w.stopRecovery()
 	now := time.Now()
 	meta.State = StateExited
