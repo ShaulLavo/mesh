@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/shaul/mesh/internal/hostprofile"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
@@ -26,6 +28,8 @@ type deliveryFixture struct {
 	doc        hostprofile.FleetDocument
 	hosts      []hostprofile.FleetMember
 	state      string
+	// store is the controller's own store, opened again on the same state.
+	store *hostprofile.FleetStore
 }
 
 func newDeliveryFixture(t *testing.T, count int) deliveryFixture {
@@ -53,11 +57,12 @@ func newDeliveryFixture(t *testing.T, count int) deliveryFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := controller.store.WriteLocal(t.Context(), 0, doc, scope); err != nil {
+	store := hostprofile.OpenFleetStore(state)
+	if _, err := store.WriteLocal(t.Context(), 0, doc, scope); err != nil {
 		t.Fatal(err)
 	}
 	controller.jitter = func(d time.Duration) time.Duration { return d }
-	return deliveryFixture{controller: controller, scope: scope, doc: doc, hosts: hosts, state: state}
+	return deliveryFixture{controller: controller, scope: scope, doc: doc, hosts: hosts, state: state, store: store}
 }
 func writeDeliveryJSON(t *testing.T, path string, value any) {
 	t.Helper()
@@ -71,7 +76,7 @@ func writeDeliveryJSON(t *testing.T, path string, value any) {
 }
 func deliveryResult(t *testing.T, f deliveryFixture) hostprofile.Outbox {
 	t.Helper()
-	_, out, err := f.controller.store.Read(f.controller.trusted)
+	_, out, err := f.store.Read(f.controller.trusted)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,11 +208,17 @@ func TestFleetDeliveryAdoptedCurrentSchedulesRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The relay member's settle holds the store's lock past its wait budget,
+	// as a sibling's durable writes on a slow disk do, while the other member
+	// returns the newer Current.
+	held := &heldFleetStore{fleetStore: f.controller.store, t: t, lock: filepath.Join(f.state, "fleet", ".lock"), holder: f.hosts[1].ID, holding: make(chan struct{}), waiting: make(chan struct{})}
+	f.controller.store = held
 	var relayed atomic.Uint64
 	f.controller.call = func(_ context.Context, member hostprofile.FleetMember, input hostprofile.PutRequest, output *hostprofile.PutResult) error {
 		doc := input.Document
 		result := hostprofile.PutResult{Outcome: hostprofile.Applied, Revision: doc.Revision, Digest: doc.Digest()}
 		if member.ID == f.hosts[0].ID {
+			held.awaitHolding()
 			result = hostprofile.PutResult{Outcome: hostprofile.Older, Revision: next.Revision, Digest: next.Digest(), Current: &next}
 		}
 		if member.ID == f.hosts[1].ID {
@@ -219,6 +230,7 @@ func TestFleetDeliveryAdoptedCurrentSchedulesRelay(t *testing.T) {
 	if err := f.controller.cycle(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	f.controller.store = held.fleetStore
 	out := deliveryResult(t, f)
 	if out.Digest != next.Digest() || relayed.Load() != f.doc.Revision {
 		t.Fatal("newer Current was not adopted during the old delivery batch", out, relayed.Load())
@@ -252,6 +264,64 @@ func TestFleetDeliveryAdoptedCurrentSchedulesRelay(t *testing.T) {
 		if member.State != hostprofile.Delivered {
 			t.Fatal("new document did not settle", member)
 		}
+	}
+}
+
+// fleetLockBudget is how long a fleet store write waits for its lock; the
+// store keeps it unexported.
+const fleetLockBudget = 1500 * time.Millisecond
+
+// heldFleetStore holds the store's own lock during one member's settle, the
+// way a sibling's slow durable write does, before that settle runs.
+type heldFleetStore struct {
+	fleetStore
+	t       *testing.T
+	lock    string
+	holder  string
+	holding chan struct{}
+	waiting chan struct{}
+}
+
+func (s *heldFleetStore) Settle(ctx context.Context, digest, member string, outcome hostprofile.Outcome, scope hostprofile.FleetScope) (hostprofile.FleetWrite, error) {
+	if member == s.holder {
+		s.hold()
+	} else {
+		close(s.waiting)
+	}
+	settled, err := s.fleetStore.Settle(ctx, digest, member, outcome, scope)
+	if err != nil {
+		return settled, fmt.Errorf("held fleet store: %w", err)
+	}
+	return settled, nil
+}
+
+// hold keeps the lock past the store's wait budget after another settle
+// starts. Settles that run one at a time never start during it, so then it
+// gives up after one budget.
+func (s *heldFleetStore) hold() {
+	file, err := os.OpenFile(s.lock, os.O_RDWR, 0) //nolint:gosec // the test's own state directory
+	if err != nil {
+		s.t.Error(err)
+		close(s.holding)
+		return
+	}
+	defer func() { _ = file.Close() }()
+	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
+		s.t.Error(err)
+	}
+	close(s.holding)
+	select {
+	case <-s.waiting:
+		time.Sleep(fleetLockBudget + 500*time.Millisecond)
+	case <-time.After(fleetLockBudget):
+	}
+}
+
+func (s *heldFleetStore) awaitHolding() {
+	select {
+	case <-s.holding:
+	case <-time.After(testHangCap):
+		s.t.Error("the relay member's settle never took the fleet lock")
 	}
 }
 
@@ -487,13 +557,13 @@ func TestFleetLateNetworkCurrentCannotReplaceNewOwnerWrite(t *testing.T) {
 		<-done
 		t.Fatal(err)
 	}
-	result, writeErr := f.controller.store.WriteLocal(t.Context(), 1, next, f.scope)
+	result, writeErr := f.store.WriteLocal(t.Context(), 1, next, f.scope)
 	close(release)
 	deliveryErr := <-done
 	if writeErr != nil || deliveryErr != nil || !result.Complete() {
 		t.Fatal(result, writeErr, deliveryErr)
 	}
-	snapshot, out, err := f.controller.store.Read(f.controller.trusted)
+	snapshot, out, err := f.store.Read(f.controller.trusted)
 	if err != nil || snapshot.Value.Digest() != next.Digest() || out.Members[0].State != hostprofile.Pending {
 		t.Fatal(snapshot, out, err)
 	}

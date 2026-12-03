@@ -26,8 +26,17 @@ type fleetRetry struct {
 	next   time.Time
 	delay  time.Duration
 }
+
+// fleetStore is the part of hostprofile.FleetStore the controller uses.
+type fleetStore interface {
+	ReadReplica(trusted func(string) bool) (hostprofile.Snapshot[hostprofile.FleetDocument], error)
+	Reconcile(ctx context.Context, scope hostprofile.FleetScope) (hostprofile.FleetWrite, error)
+	Settle(ctx context.Context, digest, member string, outcome hostprofile.Outcome, scope hostprofile.FleetScope) (hostprofile.FleetWrite, error)
+	Receive(ctx context.Context, doc hostprofile.FleetDocument, from string, scope hostprofile.FleetScope) (hostprofile.PutResult, error)
+}
+
 type fleetProfileController struct {
-	store          *hostprofile.FleetStore
+	store          fleetStore
 	membershipPath string
 	id             string
 	trusted        func(string) bool

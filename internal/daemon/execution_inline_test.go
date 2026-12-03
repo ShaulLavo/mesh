@@ -127,35 +127,67 @@ func (f *nativePipeDaemon) markRetiring(t *testing.T, job *protocol.ExecutionRec
 	}
 }
 
-// A result published after the inline wait timed out: whatever pages the
-// create carries match what separate reads of the finished job report.
-// TestInlineCreateTimesOutWithTheLiveReceipt covers a receipt that is still
-// live, which reads no pages.
+// A result published after the inline wait timed out: the create still
+// carries both pages of the finished job, and each matches what a separate
+// read reports. TestInlineCreateTimesOutWithTheLiveReceipt covers a receipt
+// that is still live, which reads no pages.
 func TestInlinePagesOfAJobFinishedAfterItsWaitMatchSeparateReads(t *testing.T) {
-	// The job finishes only once its inline wait has returned, usually during
-	// the pause that follows it.
-	waited := filepath.Join(t.TempDir(), "waited")
-	f := newNativePipeDaemon(t, inlineAfterWaitFixture+"=1s", inlineWaitedFixture+"="+waited)
-	job := "while [ ! -e '" + waited + "' ]; do sleep 0.01; done; printf out"
-	req := protocol.Control{Type: protocol.TypeExecutionCreate, RequestID: "late-result", RequestKey: "late-result", ExecutionKind: execution.KindPipe, Cwd: f.root, Command: []string{"/bin/sh", "-c", job}, WaitMillis: 50, OutputBytes: 64}
-	reply := f.request(t, req)
-	if reply.ExecutionWait != "timed_out" {
-		t.Fatalf("inline create of a job that outlived its wait = %+v", reply)
+	gate := t.TempDir()
+	paused := filepath.Join(gate, "paused")
+	f := newNativePipeDaemon(t, inlineWaitGateFixture+"="+gate)
+	// The job finishes only once its inline wait has answered and the
+	// fixture daemon holds the create at the gate, so the wait times out
+	// whatever its budget. The budget leaves the create's own reads room on
+	// a loaded host.
+	job := "while [ ! -e '" + paused + "' ]; do sleep 0.01; done; printf out"
+	req := protocol.Control{Type: protocol.TypeExecutionCreate, RequestID: "late-result", RequestKey: "late-result", ExecutionKind: execution.KindPipe, Cwd: f.root, Command: []string{"/bin/sh", "-c", job}, WaitMillis: 3000, OutputBytes: 64}
+	type result struct {
+		reply protocol.Control
+		err   error
 	}
-	// A wait that ended without an answer skips the hook, so release the job.
-	if err := os.WriteFile(waited, nil, 0o600); err != nil {
+	done := make(chan result, 1)
+	go func() {
+		reply, err := f.exchange(req)
+		done <- result{reply, err}
+	}()
+	pipeEventually(t, func() bool {
+		select {
+		case got := <-done:
+			t.Fatalf("inline create answered without reaching the gate: %+v, %v", got.reply, got.err)
+		default:
+		}
+		_, err := os.Stat(paused)
+		return err == nil
+	})
+	replay := req
+	replay.WaitMillis, replay.OutputBytes = 0, 0
+	receipt := f.request(t, replay).ExecutionReceipt
+	wait := boundPipeRequest(protocol.TypeExecutionWait, receipt)
+	wait.TimeoutMillis = 10000
+	if finished := f.request(t, wait); finished.ExecutionWait != "completed" || finished.ExecutionReceipt.Phase != "terminal" {
+		t.Fatalf("job did not finish while the create was held: %+v", finished)
+	}
+	if err := os.WriteFile(filepath.Join(gate, "resume"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wait := boundPipeRequest(protocol.TypeExecutionWait, reply.ExecutionReceipt)
-	wait.TimeoutMillis = 10000
-	if done := f.request(t, wait); done.ExecutionWait != "completed" {
-		t.Fatalf("job did not finish: %+v", done)
+	got := <-done
+	if got.err != nil || got.reply.ExecutionWait != "timed_out" {
+		t.Fatalf("inline create of a job that outlived its wait = %+v, %v", got.reply, got.err)
 	}
-	for _, inline := range reply.ExecutionOutput {
-		logs := boundPipeRequest(protocol.TypeExecutionLogs, reply.ExecutionReceipt)
+	want := map[string]string{execution.StreamStdout: "out", execution.StreamStderr: ""}
+	if len(got.reply.ExecutionOutput) != len(want) {
+		t.Fatalf("inline pages of the finished job = %+v", got.reply.ExecutionOutput)
+	}
+	for _, inline := range got.reply.ExecutionOutput {
+		expected, ok := want[inline.Stream]
+		if !ok || string(inline.Bytes) != expected {
+			t.Fatalf("inline page %s = %+v", inline.Stream, inline)
+		}
+		delete(want, inline.Stream)
+		logs := boundPipeRequest(protocol.TypeExecutionLogs, receipt)
 		logs.Stream, logs.MaxBytes = inline.Stream, 64
-		page := f.request(t, logs).ExecutionPage
-		if page == nil || !bytes.Equal(page.Bytes, inline.Bytes) || page.EOF != inline.EOF || page.StreamClosed != inline.StreamClosed || page.CloseReason != inline.CloseReason {
+		page := f.readLogs(t, logs)
+		if !bytes.Equal(page.Bytes, inline.Bytes) || page.EOF != inline.EOF || page.StreamClosed != inline.StreamClosed || page.CloseReason != inline.CloseReason {
 			t.Fatalf("inline %s page %+v differs from a separate read %+v", inline.Stream, inline, page)
 		}
 	}
@@ -177,9 +209,8 @@ func TestInlineCreateTimesOutWithTheLiveReceipt(t *testing.T) {
 	}
 	logs := boundPipeRequest(protocol.TypeExecutionLogs, reply.ExecutionReceipt)
 	logs.Stream, logs.MaxBytes = execution.StreamStdout, 64
-	pipeEventually(t, func() bool {
-		page := f.request(t, logs).ExecutionPage
-		return page != nil && string(page.Bytes) == "started" && !page.EOF
+	f.pollLogs(t, logs, func(page *protocol.ExecutionPage) bool {
+		return string(page.Bytes) == "started" && !page.EOF
 	})
 	// Without waitMillis a create answers as before, with no observation.
 	plain := req
