@@ -227,7 +227,7 @@ func TestWaitForWorkerReportsAnExitedWorkerAtOnce(t *testing.T) {
 	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command("/bin/true")
+	command := exec.Command("true")
 	if err := command.Run(); err != nil {
 		t.Fatal(err)
 	}
