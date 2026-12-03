@@ -173,6 +173,7 @@ digest=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], 
 printf '{"version":"${version}","commit":"${source}","digest":"%s","modified":false,"platform":{"os":"linux","arch":"amd64"}}\\n' "$digest"
 `, { mode: 0o700 });
   const options = { cwd: legacy, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", MESH_BRIDGE_SOURCE: source, MESH_LEGACY_TOOL_SHA: tools, GITHUB_RUN_ID: "42" } };
+  run("python3", ["scripts/test-update-reader-publication.py"], options);
   const command = ["scripts/probe-update-reader.py", probe, version, "linux/amd64", report];
   run("python3", command, options);
   const result: unknown = JSON.parse(readFileSync(report, "utf8"));

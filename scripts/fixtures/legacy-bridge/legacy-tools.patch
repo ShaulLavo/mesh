@@ -509,13 +509,13 @@ index 88e6dfb0..74069a32 100755
  python3 scripts/fixtures/release_transition.py startup-identity "$output/candidate" "$output/candidate" "$output/startup-fault-candidate"
  python3 scripts/record-update-preparation.py "$output" "$source_commit"
 diff --git i/scripts/probe-update-reader.py w/scripts/probe-update-reader.py
-index 7006e83a..d215a681 100644
+index 7006e83a..2fef9e6e 100644
 --- i/scripts/probe-update-reader.py
 +++ w/scripts/probe-update-reader.py
-@@ -1,25 +1,37 @@
+@@ -1,29 +1,56 @@
  #!/usr/bin/env python3
 -"""Record capabilities only from the actual native release executable."""
-+"""Bind terminal-hop evidence to the actual bridge executable and the pinned legacy epoch."""
++"""Record capabilities from original executables and terminal bridge build evidence."""
  import argparse
  import hashlib
  import json
@@ -536,30 +536,53 @@ index 7006e83a..d215a681 100644
 +
 +
  def probe(binary, version, platform, environment=None):
--    result = subprocess.run([str(binary), "update-reader", "-capabilities"],
--                            env=environment, capture_output=True, check=True, timeout=30)
+     result = subprocess.run([str(binary), "update-reader", "-capabilities"],
+                             env=environment, capture_output=True, check=True, timeout=30)
 -    if len(result.stdout) > 16 << 10:
--        raise ValueError("candidate reader capabilities exceed their byte bound")
--    value = json.loads(result.stdout)
--    if type(value.get("schema")) is not int or value["schema"] != 1 or type(value.get("epoch")) is not int or value["epoch"] <= 0:
--        raise ValueError("candidate did not report its implemented updater reader")
++    if len(result.stdout) > MAX_REPORT:
+         raise ValueError("candidate reader capabilities exceed their byte bound")
+     value = json.loads(result.stdout)
+     if type(value.get("schema")) is not int or value["schema"] != 1 or type(value.get("epoch")) is not int or value["epoch"] <= 0:
+         raise ValueError("candidate did not report its implemented updater reader")
 -    build = value["build"]
 -    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
++    verify_build(binary, version, platform, value["build"])
++    return value
++
++
++def probe_bridge(binary, version, platform, environment):
 +    with tempfile.TemporaryFile() as output:
 +        subprocess.run([str(binary), "version", "--json"], env=environment, stdout=output,
 +                       stderr=subprocess.DEVNULL, check=True, timeout=10, preexec_fn=limit_report)
 +        output.seek(0)
 +        build = json.loads(output.read(MAX_REPORT))
-+    with binary.open("rb") as stream:
-+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
 +    if build.get("commit") != os.environ["MESH_BRIDGE_SOURCE"]:
 +        raise ValueError("terminal candidate does not come from the reserved bridge source")
 +    epoch_source = Path(__file__).resolve().parents[1] / "internal/update/host_reader_types.go"
 +    epoch, = re.findall(r"HostReaderEpoch\s+uint32\s*=\s*([1-9][0-9]*)", epoch_source.read_text())
-+    value = {"schema": 1, "epoch": int(epoch), "build": build, "terminalLegacyHop": True}
++    verify_build(binary, version, platform, build)
++    return {"schema": 1, "epoch": int(epoch), "build": build, "terminalLegacyHop": True}
++
++
++def verify_build(binary, version, platform, build):
++    with binary.open("rb") as stream:
++        digest = hashlib.file_digest(stream, "sha256").hexdigest()
      expected_platform = dict(zip(("os", "arch"), platform.split("/"), strict=True))
      if build.get("version") != version or build.get("digest") != digest or build.get("platform") != expected_platform or build.get("modified") is not False:
          raise ValueError("candidate reader capabilities differ from the executing release artifact")
+-    return value
+
+
+ def main():
+@@ -38,7 +65,7 @@ def main():
+         root = Path(temporary)
+         environment = {key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG") if key in os.environ}
+         environment.update(HOME=str(root), MESH_STATE_DIR=str(root / "state"), MESH_CONFIG_DIR=str(root / "config"))
+-        value = probe(args.binary, args.version, args.platform, environment)
++        value = probe_bridge(args.binary, args.version, args.platform, environment)
+     args.output.write_text(json.dumps(value, sort_keys=True) + "\n")
+
+
 diff --git i/scripts/prove-release-transition.sh w/scripts/prove-release-transition.sh
 index 62dc68cc..55340343 100755
 --- i/scripts/prove-release-transition.sh
@@ -820,3 +843,49 @@ index 6870a0eb..925b0dc4 100644
  def load_tests(loader, tests, _pattern):
      return unittest.TestSuite((tests, loader.loadTestsFromModule(installed_review_controls),
                                 loader.loadTestsFromModule(installed_listener_controls), loader.loadTestsFromModule(installed_attachment_controls),
+diff --git i/scripts/test-update-reader-publication.py w/scripts/test-update-reader-publication.py
+index 4ee2b9bf..62239b2f 100644
+--- i/scripts/test-update-reader-publication.py
++++ w/scripts/test-update-reader-publication.py
+@@ -86,6 +86,41 @@ class ReaderPublicationTests(unittest.TestCase):
+                 ORIGINAL.verify_invocation(item, args, self.root, {})
+             acquire.assert_not_called()
+
++    def test_original_source_executes_its_reader_on_the_signed_edge(self):
++        packets = self.root / "packets"
++        packets.mkdir()
++        raw_packet = b"immutable original reader packet"
++        packet_digest = hashlib.sha256(raw_packet).hexdigest()
++        packet = packets / (packet_digest + ".reader.json")
++        packet.write_bytes(raw_packet)
++        build = self.value["build"]
++        args = mock.Mock(packets=packets, platform="linux/amd64", target="v0.1.359",
++                         output=self.root, trust_cache=self.root / "trust")
++        item = {"packet": packet.name, "sha256": packet_digest,
++                "artifact": {"archive": "mesh_linux_amd64.tar.gz", "sha256": "a" * 64,
++                             "binarySha256": self.digest},
++                "source": build["version"], "epoch": self.value["epoch"], "commit": build["commit"],
++                "position": 1, "metadata": "b" * 64, "binary": "c" * 64}
++        receipt = {"schema": 1, "source": build, "epoch": item["epoch"], "position": item["position"],
++                   "target": args.target, "metadata": item["metadata"], "binary": item["binary"]}
++        actual = self.root / item["source"]
++        results = [subprocess.CompletedProcess([], 0, json.dumps(value).encode(), b"")
++                   for value in (self.value, receipt)]
++        with (
++            mock.patch.object(ORIGINAL.BASELINES, "acquire"),
++            mock.patch.object(ORIGINAL.BASELINES, "unpack",
++                              side_effect=lambda _archive, _digest, path: path.write_bytes(self.binary.read_bytes())),
++            mock.patch.object(ORIGINAL.subprocess, "run", side_effect=results) as command,
++            mock.patch.dict("os.environ", {"MESH_BRIDGE_SOURCE": "d" * 40}),
++        ):
++            outcome = ORIGINAL.verify_invocation(item, args, self.root, {})
++        self.assertEqual(outcome, {"source": item["source"], "sourceDigest": self.digest,
++                                   "packet": packet_digest, "accepted": True})
++        self.assertEqual([step.args[0] for step in command.call_args_list], [
++            [str(actual), "update-reader", "-capabilities"],
++            [str(actual), "update-reader", "-input", str(packet), "-trust-cache", str(args.trust_cache)],
++        ])
++
+
+ if __name__ == "__main__":
+     unittest.main()
