@@ -239,6 +239,54 @@ else:
 `, root], options);
 }
 
+function checkRollbackRoute(root: string, legacy: string) {
+  // ARM64 artifact 15676474708, groups/published-chain-rb/0/published-chain-rb-managed-native-pair.json.
+  const fixture = join(import.meta.dirname, "arm64-rollback-route.json");
+  run("python3", ["-c", `
+import json
+import sys
+from pathlib import Path
+from unittest import TestCase
+from unittest.mock import patch
+
+sys.path.insert(0, "scripts")
+from fixtures import release_publication_platform as platform
+from fixtures import release_worker_completion as completion
+
+root, fixture = map(Path, sys.argv[1:])
+data = json.loads(fixture.read_bytes())
+result = data["result"]
+recorded = result["publication"]
+publication = {key: recorded[key] for key in ("release", "candidate", "harness")}
+selection = {"workers": [
+    {"version": build["version"], "protocol": build["workerProtocol"],
+     "artifact": {"platform": build["platform"], "binarySha256": build["digest"]}}
+    for build in (result["updates"][0]["sourceBuild"], result["updates"][0]["final"]["build"])
+]}
+group = {"index": 0, "members": [None] * (data["workerCount"] - 1)}
+scenario = dict(scenario=recorded["scenario"], via=result["via"], rollback=result["rollback"])
+task = dict(scenario, group=group)
+inventory = dict(platform="linux/arm64", routeContract=result["routeContract"])
+directory = root / "groups" / task["scenario"] / str(group["index"])
+directory.mkdir(parents=True)
+observations = directory / "cohort.json"
+observations.write_text("{}")
+receipt = directory / "published-chain-rb-managed-native-pair.json"
+
+def validate():
+    receipt.write_text(json.dumps(result))
+    route = {**scenario, "routeContract": inventory["routeContract"], "groups": [{
+        "group": group, "result": completion.asset(root, receipt), "observations": completion.asset(root, observations),
+    }]}
+    with patch.object(completion.groups, "validate_observations", return_value={"stateRun": "fixture"}):
+        return platform.validate_task(root, inventory, task, {"id": "fixture", "route": route}, publication, selection)
+
+assert validate() == (str(receipt.relative_to(root)), "fixture")
+result["updates"][-1]["final"]["build"] = result["updates"][0]["final"]["build"]
+TestCase().assertRaisesRegex(ValueError, "installed case executes another authenticated image", validate)
+`, root, fixture], { cwd: legacy, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+}
+
 function checkProofProgress(root: string, legacy: string) {
   run("python3", ["-c", `
 import runpy
@@ -312,6 +360,7 @@ function check(verifier: string) {
     run("git", ["apply", join(import.meta.dirname, "legacy-tools.patch")], { cwd: legacy });
     checkIntake(root, legacy, verifier);
     checkEvidence(root, legacy);
+    checkRollbackRoute(root, legacy);
     checkProofProgress(root, legacy);
     process.stdout.write("Bridge draft intake and native evidence mocks passed\n");
   } finally {

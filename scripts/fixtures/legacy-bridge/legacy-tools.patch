@@ -283,7 +283,7 @@ index 971d40a2..9ee65742 100644
 
  def register_running_build(case, record, build, rollback):
 diff --git i/scripts/fixtures/release_publication_platform.py w/scripts/fixtures/release_publication_platform.py
-index cc2e444f..81d0aace 100644
+index cc2e444f..fe409e43 100644
 --- i/scripts/fixtures/release_publication_platform.py
 +++ w/scripts/fixtures/release_publication_platform.py
 @@ -40,6 +40,8 @@ def draft_binding(snapshot, context):
@@ -304,6 +304,22 @@ index cc2e444f..81d0aace 100644
          return []
      partition = completion.publication_groups(directory, native, context, index)
      protocol = completion.baseline_source(index["selection"], native, contract["first"])["protocol"]
+@@ -198,11 +202,10 @@ def validate_task(output, inventory, task, entry, publication, selection):
+     directory = Path("groups") / task["scenario"] / str(task["group"]["index"])
+     if any(Path(group[key]["name"]).parent != directory for key in ("result", "observations")):
+         raise ValueError("installed route evidence belongs to another scenario or group")
+-    result = completion.resolve(output, group["result"])
+-    if task["via"] is None and result["updates"][0]["routeKind"] != "direct":
+-        raise ValueError("installed direct route traversed an intermediate")
+-    if task["via"] is not None and task["rollback"] and result["updates"][-1]["final"]["build"]["version"] != task["via"]:
+-        raise ValueError("installed final-hop rollback did not restore the selected intermediate")
++    if task["via"] is None:
++        result = completion.resolve(output, group["result"])
++        if result["updates"][0]["routeKind"] != "direct":
++            raise ValueError("installed direct route traversed an intermediate")
+     return group["result"]["name"], state
+
+
 diff --git i/scripts/fixtures/release_tool.py w/scripts/fixtures/release_tool.py
 index 1761ba1e..49142a15 100644
 --- i/scripts/fixtures/release_tool.py
