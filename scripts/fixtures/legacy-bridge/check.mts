@@ -317,6 +317,45 @@ function checkManagementReservationTransfer(root: string) {
   assert.deepEqual(registry(failed), beforePC);
 }
 
+function checkSettledReceiptAdvancement(root: string) {
+  const owner = Buffer.alloc(32, 4).toString("base64url");
+  const source = join(root, "receipt-pc-before.db");
+  const edge = join(root, "receipt-edge-before.db");
+  const current = join(root, "receipt-pc-after.db");
+  const currentEdge = join(root, "receipt-edge-after.db");
+  const schema = "CREATE TABLE private_app_state (key TEXT PRIMARY KEY, data BLOB NOT NULL)";
+  const beforePC = new DatabaseSync(source);
+  beforePC.exec(schema);
+  beforePC.prepare("INSERT INTO private_app_state VALUES ('apps.origin', ?)").run(JSON.stringify({ apps: {}, sequence: 14 }));
+  beforePC.close();
+  const beforeEdge = new DatabaseSync(edge);
+  beforeEdge.exec(schema + "; CREATE TABLE app_names (hostname TEXT PRIMARY KEY, owner_id TEXT, active INTEGER)");
+  beforeEdge.prepare("INSERT INTO app_names VALUES ('apps.sprockt.dev', ?, 1)").run(owner);
+  beforeEdge.prepare("INSERT INTO private_app_state VALUES ('apps.edge', ?), ('browser-auth-v1', x'0123')")
+    .run(JSON.stringify({ apps: { old: { status: "expired" } }, owners: { [owner]: { sequence: 14, id: "old", result: {} } } }));
+  beforeEdge.close();
+  copyFileSync(source, current);
+  copyFileSync(edge, currentEdge);
+  const pc = new DatabaseSync(current);
+  const latestEdge = new DatabaseSync(currentEdge);
+  pc.exec("UPDATE private_app_state SET data = json_set(data, '$.sequence', 20) WHERE key = 'apps.origin'");
+  latestEdge.prepare("UPDATE private_app_state SET data = json_set(data, ?, 20, ?, 'new') WHERE key = 'apps.edge'")
+    .run(`$.owners.${owner}.sequence`, `$.owners.${owner}.id`);
+
+  const script = join(import.meta.dirname, "../../check-n8-cutover-receipts.mts");
+  const args = [script, source, edge, current, currentEdge, owner];
+  assert.deepEqual(JSON.parse(run(process.execPath, args).toString()), { previousSequence: 14, sequence: 20 });
+  pc.exec("UPDATE private_app_state SET data = json_set(data, '$.sequence', 21) WHERE key = 'apps.origin'");
+  rejects(/same settled receipt sequence/, process.execPath, args);
+  pc.exec("UPDATE private_app_state SET data = json_set(data, '$.sequence', 20, '$.pending', json('{}')) WHERE key = 'apps.origin'");
+  rejects(/pending envelope/, process.execPath, args);
+  pc.exec("UPDATE private_app_state SET data = json_remove(data, '$.pending') WHERE key = 'apps.origin'");
+  latestEdge.exec("UPDATE private_app_state SET data = json_set(data, '$.apps.old.status', 'active') WHERE key = 'apps.edge'");
+  rejects(/changed since rehearsal/, process.execPath, args);
+  latestEdge.close();
+  pc.close();
+}
+
 function checkRollbackRoute(root: string, legacy: string) {
   // ARM64 artifact 15676474708, groups/published-chain-rb/0/published-chain-rb-managed-native-pair.json.
   const fixture = join(import.meta.dirname, "arm64-rollback-route.json");
@@ -439,6 +478,7 @@ function check(verifier: string) {
     checkIntake(root, legacy, verifier);
     checkEvidence(root, legacy);
     checkManagementReservationTransfer(root);
+    checkSettledReceiptAdvancement(root);
     checkRollbackRoute(root, legacy);
     checkProofProgress(root, legacy);
     process.stdout.write("Bridge draft intake and native evidence mocks passed\n");
