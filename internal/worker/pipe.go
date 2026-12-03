@@ -39,6 +39,10 @@ type pipeReader struct {
 	offered atomic.Int64
 }
 
+// afterPipeRead runs between a read returning and the reader leaving its
+// wait; tests use it to hold a reader there.
+var afterPipeRead = func() {}
+
 // pipeReadChunk is the most a reader holds between a read and its offer.
 const pipeReadChunk = 32 << 10
 
@@ -269,6 +273,7 @@ func (r *pipeReader) read(ctx context.Context) {
 	for {
 		r.waitingSince.Store(pipeNow())
 		n, err := r.file.Read(buf)
+		afterPipeRead()
 		r.waitingSince.Store(0)
 		r.taken.Add(int64(n))
 		if n != 0 && !r.capture.OfferExact(ctx, buf[:n]) {
@@ -441,9 +446,12 @@ type pipeDrain struct {
 func (d pipeDrain) result() string {
 	for {
 		wait := d.silence - d.reader.silentFor(d.start)
-		if wait <= 0 {
+		// A reader can look silent for a moment after its read returned. Bytes
+		// still in the pipe mean it is not, so only an empty pipe is cut.
+		if wait <= 0 && pipePending(d.reader.file) == 0 {
 			return finishedOrCut(d.reader.done)
 		}
+		wait = max(wait, 10*time.Millisecond)
 		timer := time.NewTimer(wait)
 		select {
 		case reason := <-d.reader.done:

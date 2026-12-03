@@ -186,6 +186,50 @@ func TestPipeDrainBoundKeepsOutputTheLeaderLeftInThePipe(t *testing.T) {
 	}
 }
 
+// A reader still counts as waiting for a moment after its read returns. A
+// silence check in that moment must not close a pipe that holds more of the
+// leader's output.
+func TestPipeDrainSilenceKeepsOutputQueuedBehindAReturnedRead(t *testing.T) {
+	paused, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	afterPipeRead = func() {
+		once.Do(func() {
+			close(paused)
+			<-resume
+		})
+	}
+	t.Cleanup(func() { afterPipeRead = func() {} })
+	f := newPipeDrainFixture(t, execution.StreamStdout)
+	writes := f.streams[0].writes
+	if _, err := writes.Write([]byte("first:")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-paused:
+	case <-time.After(hangCap):
+		t.Fatal("reader never read")
+	}
+	if _, err := writes.Write([]byte("leader tail")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writes.Close(); err != nil {
+		t.Fatal(err)
+	}
+	silence := 50 * time.Millisecond
+	time.AfterFunc(6*silence, func() { close(resume) })
+	reasons := f.drain(pipeDrainLimits{silence: silence, total: time.Minute, owed: hangCap})
+	if reasons[0] != "eof" {
+		t.Fatalf("drain reason = %q, want eof", reasons[0])
+	}
+	summary, err := f.streams[0].reader.capture.Finish(t.Context(), reasons[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.EOF || summary.ObservedEnd != strconv.Itoa(len("first:leader tail")) {
+		t.Fatalf("capture summary = %+v, want eof with all %d bytes", summary, len("first:leader tail"))
+	}
+}
+
 // A capture that stays blocked past the drain bound loses the bytes the reader
 // holds, and the final flush reports that instead of claiming a result.
 func TestPipeDrainReportsNotRecordedWhileTheCaptureStaysBlocked(t *testing.T) {
