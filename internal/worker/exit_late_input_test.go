@@ -145,10 +145,12 @@ func TestWorkerRecordsExitBeforeAnnouncingIt(t *testing.T) {
 	if err := protocol.NewWriter(conn).WriteControlMsg(protocol.Control{Type: protocol.TypeAttach, SessionID: "7K3E"}); err != nil {
 		t.Fatal(err)
 	}
+	reader := protocol.NewReader(conn)
+	readUntilControl(t, reader, protocol.TypeAttached)
 	if err := os.WriteFile(stop, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	readUntilExit(t, protocol.NewReader(conn), 5)
+	readUntilExit(t, reader, 5)
 
 	meta, err := ReadMeta(dir)
 	if err != nil {
@@ -182,12 +184,13 @@ func TestWorkerRecordsExitBeforeAnnouncingIt(t *testing.T) {
 	}
 }
 
-func readUntilExit(t *testing.T, reader *protocol.Reader, code int) {
+// readUntilControl reads frames until a control message of the given type.
+func readUntilControl(t *testing.T, reader *protocol.Reader, want string) protocol.Control {
 	t.Helper()
 	for {
 		frame, err := reader.ReadFrame()
 		if err != nil {
-			t.Fatalf("connection ended without the exit frame: %v", err)
+			t.Fatalf("connection ended before %s: %v", want, err)
 		}
 		if frame.Kind != protocol.KindControl {
 			continue
@@ -196,12 +199,16 @@ func readUntilExit(t *testing.T, reader *protocol.Reader, code int) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if message.Type != protocol.TypeExit {
-			continue
+		if message.Type == want {
+			return message
 		}
-		if message.ExitCode == nil || *message.ExitCode != code {
-			t.Fatalf("exit frame = %+v, want status %d", message, code)
-		}
-		return
+	}
+}
+
+func readUntilExit(t *testing.T, reader *protocol.Reader, code int) {
+	t.Helper()
+	message := readUntilControl(t, reader, protocol.TypeExit)
+	if message.ExitCode == nil || *message.ExitCode != code {
+		t.Fatalf("exit frame = %+v, want status %d", message, code)
 	}
 }

@@ -158,6 +158,9 @@ type Worker struct {
 	// hibernationClosed, under hibernationWrite, refuses new hibernation
 	// claims once exit recording has begun, even if reaping failed.
 	hibernationClosed bool
+	// attachClosed, under mu, refuses new attachments once the exit record's
+	// snapshot is about to be taken, so none can change it unrecorded.
+	attachClosed bool
 	// childEnded closes once the command has exited and its output drained,
 	// before the exit is recorded and announced. Refused input waits on it.
 	childEnded chan struct{}
@@ -694,6 +697,9 @@ func Run(cfg Config) (int, error) {
 	if cfg.AwaitInitialAttach && !hibernating {
 		w.waitForFirstAttachment()
 	}
+	w.mu.Lock()
+	w.attachClosed = true
+	w.mu.Unlock()
 	// Record the outcome before announcing it. A client that returns on the
 	// exit frame or a kill acknowledgment must find the final recovery
 	// checkpoint, the scrollback and the exited metadata already written, and

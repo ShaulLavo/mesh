@@ -117,7 +117,7 @@ func (w *Worker) serve(conn net.Conn) {
 	// Attach under the same lock the PTY pump uses, so the replay we compute
 	// and the live stream that follows it join up exactly.
 	w.mu.Lock()
-	if w.finished {
+	if w.finished || w.attachClosed {
 		w.mu.Unlock()
 		return
 	}

@@ -151,6 +151,41 @@ func TestPipeDrainKeepsOutputTheLeaderWroteWhileTheCaptureCatchesUp(t *testing.T
 	}
 }
 
+// The leader can exit with its last output still in the pipe and the reader
+// blocked on a slow capture. The drain bound covers what descendants add
+// afterwards, so it must not cut off the output the leader left.
+func TestPipeDrainBoundKeepsOutputTheLeaderLeftInThePipe(t *testing.T) {
+	f := newPipeDrainFixture(t, execution.StreamStdout)
+	stall := f.stallStream(t, execution.StreamStdout)
+	t.Cleanup(func() { _ = stall.Close() })
+	// Fill the capture queue, the reader's hand and the pipe, as a leader that
+	// wrote everything it could before exiting.
+	writes := f.streams[0].writes
+	if err := writes.SetWriteDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	written, err := writes.Write(bytes.Repeat([]byte("x"), 4<<20))
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("filling write = %d bytes, %v; want it to stop at a full pipe", written, err)
+	}
+	if err := writes.Close(); err != nil {
+		t.Fatal(err)
+	}
+	total := 50 * time.Millisecond
+	time.AfterFunc(8*total, func() { _ = stall.Close() })
+	reasons := f.drain(pipeDrainLimits{silence: time.Minute, total: total, owed: hangCap})
+	if reasons[0] != "eof" {
+		t.Fatalf("drain reason = %q, want eof", reasons[0])
+	}
+	summary, err := f.streams[0].reader.capture.Finish(t.Context(), reasons[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.EOF || summary.ObservedEnd != strconv.Itoa(written) {
+		t.Fatalf("capture summary = %+v, want eof with all %d bytes the leader wrote", summary, written)
+	}
+}
+
 // A capture that stays blocked past the drain bound loses the bytes the reader
 // holds, and the final flush reports that instead of claiming a result.
 func TestPipeDrainReportsNotRecordedWhileTheCaptureStaysBlocked(t *testing.T) {
@@ -161,7 +196,7 @@ func TestPipeDrainReportsNotRecordedWhileTheCaptureStaysBlocked(t *testing.T) {
 	t.Cleanup(func() { _ = stall.Close() })
 	runtime.GC() // a lost reference would release the lock here, on every platform
 	f.spawn(func() { _, _ = f.streams[0].writes.Write(bytes.Repeat([]byte("x"), 4<<20)) })
-	reasons := f.drain(pipeDrainLimits{silence: time.Minute, total: 200 * time.Millisecond})
+	reasons := f.drain(pipeDrainLimits{silence: time.Minute, total: 200 * time.Millisecond, owed: 200 * time.Millisecond})
 	if reasons[0] != pipeDrainCutoff {
 		t.Fatalf("drain reason = %q, want %q", reasons[0], pipeDrainCutoff)
 	}
