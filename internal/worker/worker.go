@@ -126,11 +126,14 @@ type Worker struct {
 	checkpointDone   chan struct{}
 	recoveryState    recovery.Record
 	agentMu          sync.Mutex
-	agentInvocation  *agentInvocation
-	agentExpected    *agentresume.Recipe
-	agentReaders     sync.WaitGroup
-	agentCaller      func(net.Conn, int) error
-	agentHookCaller  func(net.Conn, int) error
+	// agentsClosed, under agentMu, refuses new agent invocations once shutdown
+	// has closed and joined the current one.
+	agentsClosed    bool
+	agentInvocation *agentInvocation
+	agentExpected   *agentresume.Recipe
+	agentReaders    sync.WaitGroup
+	agentCaller     func(net.Conn, int) error
+	agentHookCaller func(net.Conn, int) error
 
 	// mu orders ring delivery, attachment ownership, and shutdown. A client
 	// attaching mid-write cannot miss bytes, and finish cannot race a new writer
@@ -149,6 +152,20 @@ type Worker struct {
 	// hibernating keeps the agent recipe active through the stop, and turns
 	// away attachments that would otherwise land on a session mid-shutdown.
 	hibernating bool
+	// hibernationWrite is held from a hibernation claim until its marker is
+	// durable, so the exit record never lands ahead of a claimed marker.
+	hibernationWrite sync.Mutex
+	// hibernationClosed, under hibernationWrite, refuses new hibernation
+	// claims once exit recording has begun, even if reaping failed.
+	hibernationClosed bool
+	// attachClosed, under mu, refuses new attachments once the exit record's
+	// snapshot is about to be taken, so none can change it unrecorded.
+	attachClosed bool
+	// childEnded closes once the command has ended: for a terminal after its
+	// output drained, for a pipe job when the leader exits, before the drain.
+	// It comes before the exit is recorded. Stop acknowledgments and refused
+	// input wait on it.
+	childEnded chan struct{}
 	// stopForHibernation replaces kill in tests, whose fake PIDs must never
 	// receive a real signal.
 	stopForHibernation func()
@@ -607,6 +624,7 @@ func Run(cfg Config) (int, error) {
 		now:            time.Now,
 		observeProcess: defaultProcessObserver,
 		exited:         make(chan struct{}),
+		childEnded:     make(chan struct{}),
 		pumpDone:       make(chan struct{}),
 		attached:       make(chan struct{}),
 		attempt:        attempt,
@@ -667,6 +685,12 @@ func Run(cfg Config) (int, error) {
 		code = -1
 	}
 	w.drainPTY()
+	close(w.childEnded)
+	// Close hibernation and wait for a claim already writing its marker
+	// before the outcome is recorded.
+	w.hibernationWrite.Lock()
+	w.hibernationClosed = true
+	w.hibernationWrite.Unlock()
 	w.mu.Lock()
 	hibernating := w.hibernating
 	w.mu.Unlock()
@@ -675,9 +699,16 @@ func Run(cfg Config) (int, error) {
 	if cfg.AwaitInitialAttach && !hibernating {
 		w.waitForFirstAttachment()
 	}
-	w.finish(code)
+	w.mu.Lock()
+	w.attachClosed = true
+	w.mu.Unlock()
+	// Record the outcome before announcing it. A client that returns on the
+	// exit frame must find the final recovery checkpoint, the scrollback and
+	// the exited metadata already written, and no later write in the session
+	// directory. Stop acknowledgments follow the command's end instead. Agent handlers are joined
+	// first, so a provider's closing update lands in the final checkpoint.
+	w.closeAgents()
 	w.stopRecovery()
-
 	now := time.Now()
 	meta.State = StateExited
 	meta.ExitCode = &code
@@ -691,6 +722,7 @@ func Run(cfg Config) (int, error) {
 	if err := w.recordExit(meta); err != nil {
 		log.Printf("worker: record exit: %v", err)
 	}
+	w.finish(code)
 	_ = w.pty.Close()
 	w.closeInput()
 	if attempt != nil {
@@ -792,9 +824,10 @@ func (w *Worker) hasExited() bool {
 // be recorded before its client is dropped as stuck.
 var inputExitWait = finalFlushTimeout
 
-// exitFollows reports whether the command's exit is recorded shortly after
-// input for owner was refused. Only the current owner waits: a replaced client
-// is already being detached by its writer.
+// exitFollows reports whether the command's exit follows shortly after input
+// for owner was refused. Only the current owner waits: a replaced client is
+// already being detached by its writer. Once the child has ended, finish is
+// certain to queue the exit frame, however long recording the exit takes.
 func (w *Worker) exitFollows(owner *attachment) bool {
 	w.mu.Lock()
 	owned := w.client == owner || w.finished
@@ -802,10 +835,14 @@ func (w *Worker) exitFollows(owner *attachment) bool {
 	if !owned {
 		return false
 	}
+	ended := w.childEnded
+	if ended == nil {
+		ended = w.exited
+	}
 	timer := time.NewTimer(inputExitWait)
 	defer timer.Stop()
 	select {
-	case <-w.exited:
+	case <-ended:
 		return true
 	case <-timer.C:
 		return false

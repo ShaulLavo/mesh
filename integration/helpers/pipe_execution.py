@@ -44,8 +44,8 @@ class PipeFixture(LifecycleFixture):
         return bound("kill", {"sessionId": ref["id"], "instance": ref["instance"]})
 
 
-def exchange(fixture, request, timeout=25):
-    return round_trip(str(fixture.local / "daemon.sock"), request, timeout=timeout)
+def exchange(fixture, request, timeout=45, deadline_ns=None):
+    return round_trip(str(fixture.local / "daemon.sock"), request, timeout=timeout, deadline_ns=deadline_ns)
 
 
 def send(conn, request):
@@ -63,7 +63,23 @@ def create(fixture, key, command, stdin="closed"):
 
 
 def wait(fixture, job, millis=20000):
-    reply = exchange(fixture, bound("wait", job, timeoutMillis=millis), timeout=millis / 1000 + 10)
+    """Wait for the job's result, asking again while it is still live.
+
+    A pipe job's output reaches disk through synced capture commits, so how
+    long a job runs depends on the disk. A `timed_out` answer for a live job
+    is a correct reply, and a client is meant to wait again. The only limit
+    here is a hang cap.
+    """
+    deadline_ns = time.monotonic_ns() + 180 * 1_000_000_000
+    while True:
+        remaining_ms = (deadline_ns - time.monotonic_ns()) // 1_000_000
+        assert remaining_ms > 0, f"job {job['sessionId']} still live after the hang cap"
+        wait_millis = min(millis, remaining_ms)
+        request = bound("wait", job, timeoutMillis=wait_millis)
+        reply = exchange(fixture, request, timeout=wait_millis / 1000 + 10, deadline_ns=deadline_ns)
+        live = reply.get("executionWait") == "timed_out" and receipt(reply)["phase"] == "live"
+        if not live:
+            break
     assert reply.get("executionWait") == "completed", reply
     done = receipt(reply)
     assert done["kind"] == "pipe", done

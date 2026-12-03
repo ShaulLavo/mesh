@@ -627,6 +627,8 @@ func (f *attributedFakeSessions) sessionProcesses(context.Context, string) ([]in
 	return f.procs, f.err
 }
 
+func (f *attributedFakeSessions) exitRecordable(string) bool { return true }
+
 func TestDemandReadinessRequiresPositiveSocketAttribution(t *testing.T) {
 	fake := &attributedFakeSessions{procs: []int{4242}}
 	mgr := newDemandManager(t.Context(), fake, nil)

@@ -229,7 +229,7 @@ func (w *Worker) updateRecoveryCommand(request protocol.Control) error {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if request.SessionID != w.cfg.ID || w.checkpointWriter == nil || w.finished {
+	if request.SessionID != w.cfg.ID || w.checkpointWriter == nil || w.finished || w.reaped {
 		return fmt.Errorf("worker: recovery command is unavailable")
 	}
 	w.recoveryState.Restart = request.RecoveryCommand

@@ -88,7 +88,7 @@ func (w *Worker) beginAgent(conn net.Conn, request protocol.Control) (*agentInvo
 	defer w.agentMu.Unlock()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.finished || w.reaped || w.checkpointWriter == nil {
+	if w.agentsClosed || w.finished || w.reaped || w.checkpointWriter == nil {
 		return nil, fmt.Errorf("worker: agent recovery is unavailable")
 	}
 	invocation.resuming = w.agentExpected != nil && !invocation.lookupOnly &&
@@ -240,6 +240,7 @@ func (w *Worker) retireAgent(invocation *agentInvocation) {
 
 func (w *Worker) closeAgents() {
 	w.agentMu.Lock()
+	w.agentsClosed = true
 	if w.agentInvocation != nil {
 		_ = w.agentInvocation.conn.Close()
 	}

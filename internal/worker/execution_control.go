@@ -50,14 +50,13 @@ func (w *Worker) executionControl(conn net.Conn, req protocol.Control) {
 	_ = protocol.NewWriter(conn).WriteControlMsg(response)
 }
 
+// escalatePipe returns once the leader has exited. It does not wait for the
+// drain: the reply must not depend on how fast the capture commits, and the
+// unreaped leader still fences its process group until the drain ends.
 func (w *Worker) escalatePipe(instance string) {
-	timer := time.NewTimer(killGrace)
-	defer timer.Stop()
-	select {
-	case <-w.exited:
+	if w.awaitChildEnd(killGrace) {
 		return
-	case <-timer.C:
 	}
 	_, _ = w.deliverSignal(instance, "kill")
-	<-w.exited
+	w.awaitChildEnd(0)
 }

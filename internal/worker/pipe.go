@@ -33,6 +33,34 @@ type pipeReader struct {
 	// holds bytes it has not yet handed to the capture, because then the pipe is
 	// not what the drain is waiting on.
 	waitingSince atomic.Int64
+	// taken counts bytes read from the pipe and offered counts bytes the
+	// capture accepted. The drain compares them with what the leader left.
+	taken   atomic.Int64
+	offered atomic.Int64
+}
+
+// afterPipeRead runs between a read returning and the reader leaving its
+// wait; tests use it to hold a reader there.
+var afterPipeRead = func() {}
+
+// pipeReadChunk is the most a reader holds between a read and its offer.
+const pipeReadChunk = 32 << 10
+
+// owedAt is how many bytes the reader must hand to the capture before the
+// drain may cut it off: everything it took or the pipe still holds when the
+// leader exits. The chunk allowance covers a read that left the pipe but is
+// not yet counted, so it can only overcount.
+func (r *pipeReader) owedAt() int64 {
+	// Sample the pipe first: a byte it held is then either still there or
+	// already counted as taken by the time taken is read.
+	pending := int64(pipePending(r.file))
+	return r.taken.Load() + pending + pipeReadChunk
+}
+
+// consumed reports a reader parked on a pipe a read would block on, with
+// every byte it took already in the capture. A pending EOF is not consumed.
+func (r *pipeReader) consumed() bool {
+	return r.waitingSince.Load() != 0 && !pipeReadable(r.file) && r.taken.Load() == r.offered.Load()
 }
 
 // pipeEpoch anchors the drain clock. Offsets from it come from the monotonic
@@ -122,7 +150,7 @@ func runPipe(cfg Config, sid protocol.SessionID, sockPath string) (int, error) {
 	defer func() { executionBoundary(cfg.Dir, "before_lifetime_release"); _ = attempt.Close() }()
 
 	mode := cfg.Execution.Mode()
-	w := &Worker{cfg: cfg, sid: sid, pipe: &pipeExecution{}, exited: make(chan struct{}), executionClients: newExecutionClients()}
+	w := &Worker{cfg: cfg, sid: sid, pipe: &pipeExecution{}, exited: make(chan struct{}), childEnded: make(chan struct{}), executionClients: newExecutionClients()}
 	w.cmd = exec.Command(cfg.Command[0], cfg.Command[1:]...) //nolint:gosec // explicitly chosen execution argv
 	w.cmd.Dir, w.cmd.Env = cfg.Cwd, cfg.Env
 	w.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -241,15 +269,18 @@ func abortPipeCaptures(readers []*pipeReader) {
 }
 
 func (r *pipeReader) read(ctx context.Context) {
-	buf := make([]byte, 32<<10)
+	buf := make([]byte, pipeReadChunk)
 	for {
 		r.waitingSince.Store(pipeNow())
 		n, err := r.file.Read(buf)
+		afterPipeRead()
 		r.waitingSince.Store(0)
+		r.taken.Add(int64(n))
 		if n != 0 && !r.capture.OfferExact(ctx, buf[:n]) {
 			r.done <- pipeDrainCutoff
 			return
 		}
+		r.offered.Add(int64(n))
 		switch {
 		case err == nil:
 			continue
@@ -279,10 +310,12 @@ func (w *Worker) finishPipe(attempt *execution.Attempt, readers []*pipeReader, s
 		w.abortPipe()
 		return -1, err
 	}
+	// The leader has exited but stays unreaped through the drain.
+	close(w.childEnded)
 	if w.pipe.input != nil {
 		w.pipe.input.stopWriting()
 	}
-	reasons := drainPipe(readers, stopReaders, pipeDrainLimits{silence: ptyDrainTimeout, total: pipeDrainTotal})
+	reasons := drainPipe(readers, stopReaders, pipeDrainLimits{silence: ptyDrainTimeout, total: pipeDrainTotal, owed: pipeCaptureFlushBudget})
 	state, err := w.reapChild()
 	code := -1
 	if state != nil {
@@ -347,10 +380,10 @@ const pipeDrainCutoff = "drain_timeout"
 // so tests can shorten it.
 var pipeCaptureFlushBudget = 30 * time.Second
 
-// pipeDrainTotal bounds the whole drain, so a descendant that keeps writing
-// cannot hold the worker open. It is longer than the silence window because
-// the capture commits to disk at its own pace, and a loaded disk must not cost
-// output the leader wrote before it exited.
+// pipeDrainTotal bounds the drain of output written after the leader exits,
+// so a descendant that keeps writing cannot hold the worker open. Output the
+// leader left in its pipes is not cut by it: on a loaded disk the capture can
+// still be committing the leader's last megabyte when this passes.
 const pipeDrainTotal = 2 * time.Second
 
 type pipeDrainLimits struct {
@@ -358,8 +391,11 @@ type pipeDrainLimits struct {
 	// descendant holding it open is cut off. Time spent handing bytes already
 	// read to the capture does not count as quiet.
 	silence time.Duration
-	// total bounds the entire drain.
+	// total bounds the drain once the leader's own output is in the capture.
 	total time.Duration
+	// owed bounds the wait for the leader's own output, which a stalled
+	// capture could otherwise hold forever.
+	owed time.Duration
 }
 
 // drainPipe waits for every descriptor at once, so each one is cut off by its
@@ -368,42 +404,96 @@ func drainPipe(readers []*pipeReader, stopReaders context.CancelFunc, limits pip
 	start := time.Now()
 	hard, cancel := context.WithTimeout(context.Background(), limits.total)
 	defer cancel()
+	owedLimit, cancelOwed := context.WithTimeout(context.Background(), max(limits.owed, limits.total))
+	defer cancelOwed()
 	var waiting sync.WaitGroup
 	reasons := make([]string, len(readers))
+	var abandoned atomic.Bool
 	for index, reader := range readers {
+		drain := pipeDrain{reader: reader, start: start, silence: limits.silence, owed: reader.owedAt(), hard: hard, owedLimit: owedLimit}
 		waiting.Go(func() {
-			reasons[index] = pipeDrainResult(hard, reader, start, limits.silence)
+			reasons[index] = drain.result()
 			if reasons[index] != pipeDrainCutoff {
 				return
 			}
-			// Cancel the reader's own descriptor, and also the bytes it may be
-			// holding when the total bound is what expired.
+			// Closing stops new reads. A read that already returned bytes is
+			// still offered, so let the reader report before deciding.
 			_ = reader.file.Close()
-			if hard.Err() != nil {
-				stopReaders()
+			reason, reported := drain.awaitReader()
+			reasons[index] = reason
+			if !reported {
+				abandoned.Store(true)
 			}
 		})
 	}
 	waiting.Wait()
+	// Cancel the offer of a reader whose capture never took its bytes, only
+	// once no other reader is still handing output to its capture.
+	if abandoned.Load() {
+		stopReaders()
+	}
 	return reasons
 }
 
-func pipeDrainResult(hard context.Context, reader *pipeReader, start time.Time, silence time.Duration) string {
+// pipeDrain is one descriptor's drain after the leader exited.
+type pipeDrain struct {
+	reader    *pipeReader
+	start     time.Time
+	silence   time.Duration
+	owed      int64
+	hard      context.Context
+	owedLimit context.Context
+}
+
+func (d pipeDrain) result() string {
 	for {
-		wait := silence - reader.silentFor(start)
-		if wait <= 0 {
-			return finishedOrCut(reader.done)
+		wait := d.silence - d.reader.silentFor(d.start)
+		// A reader can look silent for a moment after its read returned. A pipe
+		// with bytes queued or EOF pending is not silent, so only a pipe a read
+		// would block on is cut.
+		if wait <= 0 && !pipeReadable(d.reader.file) {
+			return finishedOrCut(d.reader.done)
 		}
+		wait = max(wait, 10*time.Millisecond)
 		timer := time.NewTimer(wait)
 		select {
-		case reason := <-reader.done:
+		case reason := <-d.reader.done:
 			timer.Stop()
 			return reason
-		case <-hard.Done():
+		case <-d.hard.Done():
 			timer.Stop()
-			return finishedOrCut(reader.done)
+			return d.afterBound()
 		case <-timer.C:
 		}
+	}
+}
+
+// afterBound keeps waiting while the capture is still taking output the
+// leader left, then cuts off whatever a descendant added.
+func (d pipeDrain) afterBound() string {
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for d.reader.offered.Load() < d.owed && !d.reader.consumed() {
+		select {
+		case reason := <-d.reader.done:
+			return reason
+		case <-d.owedLimit.Done():
+			return finishedOrCut(d.reader.done)
+		case <-poll.C:
+		}
+	}
+	return finishedOrCut(d.reader.done)
+}
+
+// awaitReader waits for a cut reader to report its end, which it does once
+// any bytes it already read are offered. It reports false when the owed
+// budget ran out first.
+func (d pipeDrain) awaitReader() (string, bool) {
+	select {
+	case reason := <-d.reader.done:
+		return reason, true
+	case <-d.owedLimit.Done():
+		return pipeDrainCutoff, false
 	}
 }
 

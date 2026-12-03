@@ -40,6 +40,9 @@ type demandSessions interface {
 
 type attributedDemandSessions interface {
 	sessionProcesses(ctx context.Context, id string) ([]int, error)
+	// exitRecordable reports whether session id's exit is recorded, or its
+	// worker still answers and so will record it.
+	exitRecordable(id string) bool
 }
 
 type verifiedRouteListeners struct {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"strings"
 	"sync"
@@ -22,10 +21,7 @@ import (
 )
 
 func TestClientServerDispatchesRelayAndLifecycleFrames(t *testing.T) {
-	var diagnostics bytes.Buffer
-	previous := log.Writer()
-	log.SetOutput(&diagnostics)
-	t.Cleanup(func() { log.SetOutput(previous) })
+	diagnostics := captureLogs(t)
 	client := newServerTestConn()
 	worker := newServerTestConn()
 	controlWorker := newServerTestConn()

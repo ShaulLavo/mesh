@@ -5,13 +5,16 @@ import (
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/recovery"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func TestLaunchDetachedRejectsInvalidConfigBeforeCreatingState(t *testing.T) {
@@ -215,4 +218,39 @@ func testReservationReference(t *testing.T, root, id string) *session.Reservatio
 		t.Fatal(err)
 	}
 	return &ref
+}
+
+// A worker that exits before publishing is reported at once, not at the
+// readiness deadline.
+func TestWaitForWorkerReportsAnExitedWorkerAtOnce(t *testing.T) {
+	dir := testenv.SocketTempDir(t)
+	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("true")
+	if err := command.Run(); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- waitForWorker(dir, time.Hour, command.Process, nil) }()
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "phase=worker-exited") {
+			t.Fatalf("exited worker = %v, want a worker-exited readiness failure", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("exited worker waited for the readiness deadline")
+	}
+}
+
+// A live worker that never publishes is reported at the deadline.
+func TestWaitForWorkerReportsAStuckLaunchAtTheDeadline(t *testing.T) {
+	dir := testenv.SocketTempDir(t)
+	if err := os.WriteFile(paths.Launching(dir), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := waitForWorker(dir, 50*time.Millisecond, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "phase=launch-marker-present") {
+		t.Fatalf("stuck launch = %v, want a readiness timeout", err)
+	}
 }

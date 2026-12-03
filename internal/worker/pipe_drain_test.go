@@ -151,6 +151,137 @@ func TestPipeDrainKeepsOutputTheLeaderWroteWhileTheCaptureCatchesUp(t *testing.T
 	}
 }
 
+// The leader can exit with its last output still in the pipe and the reader
+// blocked on a slow capture. The drain bound covers what descendants add
+// afterwards, so it must not cut off the output the leader left.
+func TestPipeDrainBoundKeepsOutputTheLeaderLeftInThePipe(t *testing.T) {
+	f := newPipeDrainFixture(t, execution.StreamStdout)
+	stall := f.stallStream(t, execution.StreamStdout)
+	t.Cleanup(func() { _ = stall.Close() })
+	// Fill the capture queue, the reader's hand and the pipe, as a leader that
+	// wrote everything it could before exiting.
+	writes := f.streams[0].writes
+	if err := writes.SetWriteDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	written, err := writes.Write(bytes.Repeat([]byte("x"), 4<<20))
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("filling write = %d bytes, %v; want it to stop at a full pipe", written, err)
+	}
+	if err := writes.Close(); err != nil {
+		t.Fatal(err)
+	}
+	total := 50 * time.Millisecond
+	time.AfterFunc(8*total, func() { _ = stall.Close() })
+	reasons := f.drain(pipeDrainLimits{silence: time.Minute, total: total, owed: hangCap})
+	if reasons[0] != "eof" {
+		t.Fatalf("drain reason = %q, want eof", reasons[0])
+	}
+	summary, err := f.streams[0].reader.capture.Finish(t.Context(), reasons[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.EOF || summary.ObservedEnd != strconv.Itoa(written) {
+		t.Fatalf("capture summary = %+v, want eof with all %d bytes the leader wrote", summary, written)
+	}
+}
+
+// A reader still counts as waiting for a moment after its read returns. A
+// silence check in that moment must not close a pipe that holds more of the
+// leader's output.
+func TestPipeDrainSilenceKeepsOutputQueuedBehindAReturnedRead(t *testing.T) {
+	paused, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	held := t.Context()
+	afterPipeRead = func() {
+		once.Do(func() {
+			close(paused)
+			// The test's end also releases the reader, so a failed check
+			// cannot leave cleanup waiting on it.
+			select {
+			case <-resume:
+			case <-held.Done():
+			}
+		})
+	}
+	t.Cleanup(func() { afterPipeRead = func() {} })
+	f := newPipeDrainFixture(t, execution.StreamStdout)
+	writes := f.streams[0].writes
+	if _, err := writes.Write([]byte("first:")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-paused:
+	case <-time.After(hangCap):
+		t.Fatal("reader never read")
+	}
+	if _, err := writes.Write([]byte("leader tail")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writes.Close(); err != nil {
+		t.Fatal(err)
+	}
+	silence := 50 * time.Millisecond
+	time.AfterFunc(6*silence, func() { close(resume) })
+	reasons := f.drain(pipeDrainLimits{silence: silence, total: time.Minute, owed: hangCap})
+	if reasons[0] != "eof" {
+		t.Fatalf("drain reason = %q, want eof", reasons[0])
+	}
+	summary, err := f.streams[0].reader.capture.Finish(t.Context(), reasons[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.EOF || summary.ObservedEnd != strconv.Itoa(len("first:leader tail")) {
+		t.Fatalf("capture summary = %+v, want eof with all %d bytes", summary, len("first:leader tail"))
+	}
+}
+
+// A reader can pause right after taking the leader's last bytes, with every
+// writer already closed. The pipe is then empty but at EOF, and neither the
+// silence check nor the drain bound may cut the reader off before it sees EOF.
+func TestPipeDrainLetsAPausedReaderSeeEOF(t *testing.T) {
+	limits := map[string]pipeDrainLimits{
+		"silence": {silence: 50 * time.Millisecond, total: time.Minute, owed: hangCap},
+		"bound":   {silence: time.Minute, total: 50 * time.Millisecond, owed: hangCap},
+	}
+	for name, limit := range limits {
+		t.Run(name, func(t *testing.T) { checkPausedReaderSeesEOF(t, limit) })
+	}
+}
+
+func checkPausedReaderSeesEOF(t *testing.T, limits pipeDrainLimits) {
+	paused, resume := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	held := t.Context()
+	afterPipeRead = func() {
+		once.Do(func() {
+			close(paused)
+			select {
+			case <-resume:
+			case <-held.Done():
+			}
+		})
+	}
+	t.Cleanup(func() { afterPipeRead = func() {} })
+	f := newPipeDrainFixture(t, execution.StreamStdout)
+	writes := f.streams[0].writes
+	if _, err := writes.Write([]byte("last bytes")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-paused:
+	case <-time.After(hangCap):
+		t.Fatal("reader never read")
+	}
+	if err := writes.Close(); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(300*time.Millisecond, func() { close(resume) })
+	if reasons := f.drain(limits); reasons[0] != "eof" {
+		t.Fatalf("drain reason = %q, want eof", reasons[0])
+	}
+}
+
 // A capture that stays blocked past the drain bound loses the bytes the reader
 // holds, and the final flush reports that instead of claiming a result.
 func TestPipeDrainReportsNotRecordedWhileTheCaptureStaysBlocked(t *testing.T) {
@@ -161,7 +292,7 @@ func TestPipeDrainReportsNotRecordedWhileTheCaptureStaysBlocked(t *testing.T) {
 	t.Cleanup(func() { _ = stall.Close() })
 	runtime.GC() // a lost reference would release the lock here, on every platform
 	f.spawn(func() { _, _ = f.streams[0].writes.Write(bytes.Repeat([]byte("x"), 4<<20)) })
-	reasons := f.drain(pipeDrainLimits{silence: time.Minute, total: 200 * time.Millisecond})
+	reasons := f.drain(pipeDrainLimits{silence: time.Minute, total: 200 * time.Millisecond, owed: 200 * time.Millisecond})
 	if reasons[0] != pipeDrainCutoff {
 		t.Fatalf("drain reason = %q, want %q", reasons[0], pipeDrainCutoff)
 	}
@@ -235,6 +366,21 @@ func awaitClosed(t *testing.T, file *os.File, what string) {
 	}
 }
 
+// awaitWriteRefused writes until the pipe's read end is gone.
+func awaitWriteRefused(t *testing.T, writes *os.File, what string) {
+	t.Helper()
+	deadline := time.Now().Add(hangCap)
+	for {
+		if _, err := writes.Write([]byte("late")); err != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s reader kept its descriptor open after its cutoff", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // Each descriptor has its own silence window, whichever stream is silent and
 // whichever the other stream keeps busy.
 func TestPipeDrainCutsOffASilentStreamWhileTheOtherStaysBusy(t *testing.T) {
@@ -252,19 +398,9 @@ func TestPipeDrainCutsOffASilentStreamWhileTheOtherStaysBusy(t *testing.T) {
 			f.spawn(func() { reasons <- f.drain(pipeDrainLimits{silence: 200 * time.Millisecond, total: time.Minute}) })
 			awaitClosed(t, quiet.reader.file, silent)
 			// Close marks the file closed at once, but the descriptor itself
-			// closes only after the blocked read returns. The reader reports its
-			// end after that, so a write past this point must fail.
-			select {
-			case reason := <-quiet.reader.done:
-				if reason != pipeDrainCutoff {
-					t.Fatalf("%s reader ended with %q, want %q", silent, reason, pipeDrainCutoff)
-				}
-			case <-time.After(hangCap):
-				t.Fatalf("%s reader kept running after its cutoff", silent)
-			}
-			if _, err := quiet.writes.Write([]byte("late")); err == nil {
-				t.Fatal("a silent stream accepted bytes after its cutoff")
-			}
+			// closes only after the blocked read returns. Once it has, the
+			// pipe refuses writes.
+			awaitWriteRefused(t, quiet.writes, silent)
 			close(stopWriting)
 			select {
 			case got := <-reasons:
