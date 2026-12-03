@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sync"
@@ -43,7 +42,7 @@ func TestGrantLockMustRespectHandshakeCancellation(t *testing.T) {
 	var admissionOnce sync.Once
 	release := func() { admissionOnce.Do(func() { close(admission) }) }
 	var dispatched bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		auth := &Authentication{Key: hostKey, Authorize: func(id string) bool {
@@ -58,9 +57,10 @@ func TestGrantLockMustRespectHandshakeCancellation(t *testing.T) {
 			return errors.New("fixture should not dispatch")
 		})
 		close(returned)
-	}))
-	// Release the policy lock before server.Close, even when the assertion fails.
-	defer func() { release(); _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); server.Close() }()
+	})
+	// Release the policy lock before the server's cleanup waits for its handler,
+	// even when the assertion fails. Deferred calls run before cleanups.
+	defer func() { release(); _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	dial := make(chan error, 1)

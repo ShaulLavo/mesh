@@ -199,7 +199,7 @@ func TestReconnectResumesEverySessionAtItsNextByte(t *testing.T) {
 		attaches    []attachRecord
 	)
 	serverErr := make(chan error, 4)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		connections++
 		generation := connections
@@ -254,8 +254,7 @@ func TestReconnectResumesEverySessionAtItsNextByte(t *testing.T) {
 			}
 			return nil
 		})
-	}))
-	defer server.Close()
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -327,7 +326,7 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 	)
 	resumedAt := make(chan uint64, 1)
 	serverErr := make(chan error, 2)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := newHandlerServer(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		connections++
 		generation := connections
@@ -373,8 +372,7 @@ func TestReconnectBeforeSnapshotResumesFromLastDeliveredData(t *testing.T) {
 			}
 			return conn.WriteFrame(protocol.Frame{Kind: protocol.KindControl, Payload: payload})
 		})
-	}))
-	defer server.Close()
+	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

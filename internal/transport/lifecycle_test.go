@@ -42,6 +42,9 @@ func TestServerLifecycleObservesApprovedOriginalAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A failed assertion must still close the client before the server's
+	// cleanup waits for the handler that reads until close.
+	t.Cleanup(func() { _ = conn.Close() })
 	payload, _ := (protocol.Control{Type: protocol.TypeAttach, SessionID: "AB12"}).Encode()
 	if err := conn.WriteFrame(protocol.Frame{Kind: protocol.KindControl, Payload: payload}); err != nil {
 		t.Fatal(err)
