@@ -287,6 +287,10 @@ func (w *Worker) serve(conn net.Conn) {
 				w.signal(msg.Signal)
 			case protocol.TypeKill:
 				w.kill()
+				// kill returns at the command's end. Wait for the exit to be
+				// announced, so the writer keeps the connection and flushes
+				// the exit frame.
+				<-w.exited
 				return
 			case protocol.TypeDetach:
 				return

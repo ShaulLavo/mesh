@@ -1431,3 +1431,28 @@ func TestRefusedInputWaitsForChildEndNotExitRecord(t *testing.T) {
 		t.Fatal("refused input waited for the exit record")
 	}
 }
+
+// A stop answers when the command ends, not when the worker has drained and
+// recorded it, so a slow disk cannot turn a completed kill into a timeout.
+func TestStopsAnswerAtCommandEndNotAtFinish(t *testing.T) {
+	stops := map[string]func(*Worker){
+		"terminal": func(w *Worker) { w.kill() },
+		"pipe":     func(w *Worker) { w.escalatePipe("") },
+	}
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) {
+			w := &Worker{exited: make(chan struct{}), childEnded: make(chan struct{})}
+			close(w.childEnded)
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				stop(w)
+			}()
+			select {
+			case <-returned:
+			case <-time.After(hangCap):
+				t.Fatal("stop waited for the worker to finish")
+			}
+		})
+	}
+}

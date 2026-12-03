@@ -310,6 +310,8 @@ func (w *Worker) finishPipe(attempt *execution.Attempt, readers []*pipeReader, s
 		w.abortPipe()
 		return -1, err
 	}
+	// The leader has exited but stays unreaped through the drain.
+	close(w.childEnded)
 	if w.pipe.input != nil {
 		w.pipe.input.stopWriting()
 	}
