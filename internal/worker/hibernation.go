@@ -41,6 +41,10 @@ func (w *Worker) hibernate(request protocol.Control) (bool, error) {
 		return false, fmt.Errorf("worker: hibernate session %s: %w", w.cfg.ID, err)
 	}
 	w.hibernationWrite.Lock()
+	if w.hibernationClosed {
+		w.hibernationWrite.Unlock()
+		return false, fmt.Errorf("worker: session %s: session has already ended", w.cfg.ID)
+	}
 	marker, err := w.claimHibernation(idle)
 	if err != nil {
 		w.hibernationWrite.Unlock()

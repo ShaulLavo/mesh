@@ -155,6 +155,9 @@ type Worker struct {
 	// hibernationWrite is held from a hibernation claim until its marker is
 	// durable, so the exit record never lands ahead of a claimed marker.
 	hibernationWrite sync.Mutex
+	// hibernationClosed, under hibernationWrite, refuses new hibernation
+	// claims once exit recording has begun, even if reaping failed.
+	hibernationClosed bool
 	// childEnded closes once the command has exited and its output drained,
 	// before the exit is recorded and announced. Refused input waits on it.
 	childEnded chan struct{}
@@ -678,10 +681,11 @@ func Run(cfg Config) (int, error) {
 	}
 	w.drainPTY()
 	close(w.childEnded)
-	// The child is reaped, so no new hibernation can be claimed. Wait for a
-	// claim already writing its marker before the outcome is recorded.
+	// Close hibernation and wait for a claim already writing its marker
+	// before the outcome is recorded.
 	w.hibernationWrite.Lock()
-	w.hibernationWrite.Unlock() //nolint:staticcheck // an empty critical section is the barrier
+	w.hibernationClosed = true
+	w.hibernationWrite.Unlock()
 	w.mu.Lock()
 	hibernating := w.hibernating
 	w.mu.Unlock()

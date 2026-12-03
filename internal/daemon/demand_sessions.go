@@ -282,8 +282,10 @@ func (l *lifecycle) startReserved(ctx context.Context, ref session.Reservation, 
 	launched, err := l.launch(worker.LaunchConfig{SessionsDir: l.sessionsDir, HostID: string(l.host.ID), Executable: l.executable,
 		Reservation: &ref, Command: labelledCommand(hostShell(), service.Demand.Command), Cwd: service.Demand.Cwd, Env: env,
 		Cols: servedSessionCols, Rows: servedSessionRows, Term: servedSessionTerm, Label: service.Label(),
-		// The route's ready timeout bounds the whole start, launch included.
-		ReadyTimeout: service.Demand.ReadyTimeout})
+		// A short route ready timeout also bounds the launch. A long one does
+		// not keep a wedged worker's launch, or daemon shutdown, waiting past
+		// the worker default.
+		ReadyTimeout: min(service.Demand.ReadyTimeout, worker.DefaultReadyTimeout)})
 	if err != nil {
 		return err
 	}

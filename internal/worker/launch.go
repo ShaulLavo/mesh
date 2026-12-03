@@ -23,13 +23,13 @@ import (
 )
 
 const (
-	// workerReadyTimeout bounds a live worker's launch before its outcome is
+	// DefaultReadyTimeout bounds a live worker's launch before its outcome is
 	// reported unknown. An execution worker makes about a dozen sequential
 	// durable writes before it publishes, and each can take a second on a busy
 	// disk. A worker that exits before publishing is reported at once. The CLI
 	// gives a whole create 40 seconds.
-	workerReadyTimeout = 30 * time.Second
-	sessionIDAttempts  = 16
+	DefaultReadyTimeout = 30 * time.Second
+	sessionIDAttempts   = 16
 )
 
 // LaunchConfig describes a detached worker process. SessionsDir is explicit so
@@ -179,7 +179,7 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 	// worker removes it only after metadata and the socket are both ready.
 	cleanupReserved = false
 
-	if err := waitForWorker(dir, cmp.Or(cfg.ReadyTimeout, workerReadyTimeout), process, notice); err != nil {
+	if err := waitForWorker(dir, cmp.Or(cfg.ReadyTimeout, DefaultReadyTimeout), process, notice); err != nil {
 		return Launched{}, &StartedError{ID: id, Err: fmt.Errorf("launch worker %s: readiness (see %s): %w", id, logPath, err)}
 	}
 	meta, err := ReadMeta(dir)
