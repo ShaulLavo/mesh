@@ -150,7 +150,7 @@ func runPipe(cfg Config, sid protocol.SessionID, sockPath string) (int, error) {
 	defer func() { executionBoundary(cfg.Dir, "before_lifetime_release"); _ = attempt.Close() }()
 
 	mode := cfg.Execution.Mode()
-	w := &Worker{cfg: cfg, sid: sid, pipe: &pipeExecution{}, exited: make(chan struct{}), executionClients: newExecutionClients()}
+	w := &Worker{cfg: cfg, sid: sid, pipe: &pipeExecution{}, exited: make(chan struct{}), childEnded: make(chan struct{}), executionClients: newExecutionClients()}
 	w.cmd = exec.Command(cfg.Command[0], cfg.Command[1:]...) //nolint:gosec // explicitly chosen execution argv
 	w.cmd.Dir, w.cmd.Env = cfg.Cwd, cfg.Env
 	w.cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
