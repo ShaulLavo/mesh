@@ -40,6 +40,8 @@ func checkScopedActualWriteLock(t *testing.T, name string) {
 		case <-send:
 		case <-ctx.Done():
 			return nil
+		case <-t.Context().Done():
+			return nil
 		}
 		err := conn.WriteFrame(protocol.Frame{Kind: protocol.KindControl, Payload: []byte(fmt.Sprintf(`{"type":%q,"secret":"queued"}`, name))})
 		sendUntil(t.Context().Done(), completed, err)
