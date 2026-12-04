@@ -4,14 +4,19 @@ package worker
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,6 +26,10 @@ import (
 	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/testenv"
 )
+
+const agentTestExitSocket = "native-exit"
+
+var errAgentTestWorkerExited = errors.New("agent test worker exited before its socket was ready")
 
 func TestMain(m *testing.M) {
 	role := os.Getenv("MESH_TEST_AGENT_ROLE")
@@ -36,12 +45,14 @@ func TestMain(m *testing.M) {
 
 func runAgentTestProcess(role, dir string) error {
 	switch role {
-	case "worker":
-		env := agentProcessTestEnv("native", dir)
-		_, err := Run(Config{ID: "7K3D", HostID: "test-host", Dir: dir, Cwd: dir,
-			Command: []string{os.Args[0]}, Env: env, Cols: 80, Rows: 24})
-		return err
+	case "worker", "worker-observed":
+		return runAgentTestWorker(role, dir)
 	case "native":
+		return runNativeAgentTestProcess(dir)
+	case "native-observed":
+		if err := observeNativeAgentTestExit(dir); err != nil {
+			return err
+		}
 		return runNativeAgentTestProcess(dir)
 	case "reader":
 		saved, err := recovery.Read(dir)
@@ -52,6 +63,33 @@ func runAgentTestProcess(role, dir string) error {
 	default:
 		return fmt.Errorf("unknown agent test process role")
 	}
+}
+
+func runAgentTestWorker(role, dir string) error {
+	nativeRole := "native"
+	if role == "worker-observed" {
+		signal.Ignore(syscall.SIGHUP)
+		nativeRole = "native-observed"
+	}
+	env := append(agentProcessTestEnv(nativeRole, dir), "MESH_TEST_AGENT_WORKER_PID="+strconv.Itoa(os.Getpid()))
+	_, err := Run(Config{ID: "7K3D", HostID: "test-host", Dir: dir, Cwd: dir,
+		Command: []string{os.Args[0]}, Env: env, Cols: 80, Rows: 24})
+	return err
+}
+
+func observeNativeAgentTestExit(dir string) error {
+	conn, err := net.DialTimeout("unix", filepath.Join(dir, agentTestExitSocket), testenv.HangTimeout) //nolint:gosec // private test observer socket
+	if err != nil {
+		return fmt.Errorf("connect to native agent exit observer: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	output, err := conn.(*net.UnixConn).File()
+	if err != nil {
+		return fmt.Errorf("open native agent diagnostic stream: %w", err)
+	}
+	// TestMain reports the exit reason here. Process exit closes this descriptor.
+	os.Stderr = output
+	return nil
 }
 
 func writeRecoveredAgentTest(recipe *agentresume.Recipe) error {
@@ -73,7 +111,11 @@ func agentProcessTestEnv(role, dir string) []string {
 }
 
 func runNativeAgentTestProcess(dir string) error {
-	lease, err := connectAgentTestWorker(paths.Socket(dir))
+	workerPID, err := strconv.Atoi(os.Getenv("MESH_TEST_AGENT_WORKER_PID"))
+	if err != nil {
+		return fmt.Errorf("parse agent test worker PID: %w", err)
+	}
+	lease, err := connectAgentTestWorker(paths.Socket(dir), workerPID)
 	if err != nil {
 		return err
 	}
@@ -96,7 +138,7 @@ func runNativeAgentTestProcess(dir string) error {
 }
 
 func registerAgentTestIdentity(dir, token string) error {
-	conn, err := net.DialTimeout("unix", paths.Socket(dir), time.Second) //nolint:gosec // local worker socket in the test's private directory
+	conn, err := net.DialTimeout("unix", paths.Socket(dir), testenv.HangTimeout) //nolint:gosec // local worker socket in the test's private directory
 	if err != nil {
 		return err
 	}
@@ -110,22 +152,28 @@ func registerAgentTestIdentity(dir, token string) error {
 	return nil
 }
 
-func connectAgentTestWorker(socket string) (net.Conn, error) {
-	deadline := time.Now().Add(3 * time.Second)
+func connectAgentTestWorker(socket string, workerPID int) (net.Conn, error) {
+	const retryInterval = 10 * time.Millisecond
+	dialer := net.Dialer{Deadline: time.Now().Add(testenv.HangTimeout), Timeout: retryInterval}
 	for {
-		conn, err := net.DialTimeout("unix", socket, 100*time.Millisecond) //nolint:gosec // local worker socket supplied by the test's parent process
+		// The worker starts the child before publishing the socket. An inherited
+		// ignored SIGHUP leaves the child alive if startup fails before publication.
+		if os.Getppid() != workerPID {
+			return nil, errAgentTestWorkerExited
+		}
+		conn, err := dialer.Dial("unix", socket) //nolint:gosec // local worker socket supplied by the test's parent process
 		if err == nil {
 			return conn, nil
 		}
-		if time.Now().After(deadline) {
-			return nil, err
+		if !time.Now().Before(dialer.Deadline) {
+			return nil, fmt.Errorf("connect to agent test worker: %w", err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(retryInterval)
 	}
 }
 
 func exchangeAgentTestControl(conn net.Conn, request protocol.Control) (protocol.Control, error) {
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(testenv.HangTimeout))
 	defer conn.SetDeadline(time.Time{}) //nolint:errcheck // leave the invocation lease alive
 	if err := protocol.NewWriter(conn).WriteControlMsg(request); err != nil {
 		return protocol.Control{}, err
@@ -137,36 +185,83 @@ func exchangeAgentTestControl(conn net.Conn, request protocol.Control) (protocol
 	return protocol.DecodeControl(frame.Payload)
 }
 
-func TestAgentAcknowledgementSurvivesKilledWorkerAndFreshReader(t *testing.T) {
+func newAgentTestDir(t *testing.T) string {
+	t.Helper()
 	dir := filepath.Join(testenv.SocketTempDir(t), "7K3D")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	command := exec.Command(os.Args[0], "session-worker", "--id", "7K3D", "--dir", dir, "--") //nolint:gosec // re-execute this test binary with a private TestMain role
+	return dir
+}
+
+func TestNativeAgentFixtureExitsAfterWorkerStartupFailure(t *testing.T) {
+	dir := newAgentTestDir(t)
+	// Run starts the native child before its first metadata write.
+	if err := os.Mkdir(filepath.Join(dir, "meta.json.tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, agentTestExitSocket), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0]) //nolint:gosec // re-execute this test binary with a private TestMain role
+	command.Env = agentProcessTestEnv("worker-observed", dir)
+	command.WaitDelay = testenv.HangTimeout
+	output, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || !bytes.Contains(output, []byte("worker: write meta:")) {
+		t.Fatalf("worker startup = %v, output %q, want a metadata write failure", err, output)
+	}
+	deadline, _ := ctx.Deadline()
+	if err := listener.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	native, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = native.Close() }()
+	if err := native.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	message, err := io.ReadAll(native)
+	if err != nil || string(message) != errAgentTestWorkerExited.Error()+"\n" {
+		t.Fatalf("native child exit = %q, error %v, want worker exit and EOF", message, err)
+	}
+}
+
+func TestAgentAcknowledgementSurvivesKilledWorkerAndFreshReader(t *testing.T) {
+	dir := newAgentTestDir(t)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0], "session-worker", "--id", "7K3D", "--dir", dir, "--") //nolint:gosec // re-execute this test binary with a private TestMain role
 	command.Env = agentProcessTestEnv("worker", dir)
+	command.WaitDelay = testenv.HangTimeout
 	var output bytes.Buffer
 	command.Stdout, command.Stderr = &output, &output
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = command.Process.Kill(); _ = command.Wait() })
-	ready := filepath.Join(dir, "agent-acknowledged")
-	deadline := time.Now().Add(4 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if err := command.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	_ = command.Wait()
-	if _, err := os.Stat(ready); err != nil {
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		_ = command.Wait()
+	}()
+	t.Cleanup(func() { _ = command.Process.Kill(); <-finished })
+	ackErr := awaitAgentTestAcknowledgement(ctx, filepath.Join(dir, "agent-acknowledged"), finished)
+	killErr := command.Process.Kill()
+	<-finished
+	if ackErr != nil {
 		logs, _ := os.ReadFile(paths.Log(dir))
-		t.Fatalf("real invocation was not acknowledged: %s %s", output.String(), logs)
+		t.Fatalf("real invocation was not acknowledged: %v\n%s%s", ackErr, output.String(), logs)
 	}
-	reader := exec.Command(os.Args[0]) //nolint:gosec // fresh test process reads only the private checkpoint
+	if killErr != nil {
+		t.Fatal(killErr)
+	}
+	reader := exec.CommandContext(ctx, os.Args[0]) //nolint:gosec // fresh test process reads only the private checkpoint
 	reader.Env = agentProcessTestEnv("reader", dir)
 	contents, err := reader.Output()
 	if err != nil {
@@ -184,5 +279,26 @@ func TestAgentAcknowledgementSurvivesKilledWorkerAndFreshReader(t *testing.T) {
 	}
 	if !slices.Contains(result.Argv, "--resume=exact-durable-id") {
 		t.Fatalf("fresh process did not build exact native resume: %q", result.Argv)
+	}
+}
+
+func awaitAgentTestAcknowledgement(ctx context.Context, ready string, finished <-chan struct{}) error {
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		_, err := os.Stat(ready)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read agent acknowledgement: %w", err)
+		}
+		select {
+		case <-finished:
+			return errors.New("worker exited before acknowledgement")
+		case <-ctx.Done():
+			return fmt.Errorf("wait for agent acknowledgement: %w", ctx.Err())
+		case <-ticker.C:
+		}
 	}
 }
