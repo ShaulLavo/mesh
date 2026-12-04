@@ -237,8 +237,9 @@ def prove_platform(root, output, native, version, source, preparer, registry, pr
     cases = {task["id"]: task["prior"] for task in inventory["tasks"] if "prior" in task}
     routes = [task for task in inventory["tasks"] if "group" in task]
     with start_origin(root, output, releases, version) as origin:
-        run_fresh(root, output, version, releases, origin)
-        run_pairs(root, output, native, version, preparer, releases, origin, planned=cases)
+        if cases:
+            run_fresh(root, output, version, releases, origin)
+            run_pairs(root, output, native, version, preparer, releases, origin, planned=cases)
         run_first_published(root, output, version, releases, origin, registry, probe, tasks=routes)
     release_publication_platform.record_installed(output, inventory, binding, context, index["selection"])
 
@@ -452,6 +453,8 @@ def run_published_update(case, target, fault, rollback, deadline):
     record = {"sourceBuild": source, "rollback": rollback, "routeKind": "direct" if direct else "multihop",
               "expectedHops": [] if direct else [plan["next"]], "hops": [],
               "authenticatedTarget": plan["target"], "routePlans": [plan]}
+    if terminal_bridge(target, case.releases.verification) and not rollback:
+        record["priorHelper"] = case.mapped_helper()
     if rollback:
         fault.start()
     case.units.stop("daemon")
@@ -548,7 +551,8 @@ def await_published_route(case, record, first, target, fault, rollback, *, deadl
             continue
         journal = installed_chain.read_journal(case)
         terminal = journal.get("request", {}).get("manifest", {}).get("version") == target and journal.get("phase") == ("rolled_back" if rollback else "committed")
-        if terminal and not ledger["state"].get("owned"):
+        bridge = terminal_bridge(target, case.releases.verification) and not rollback
+        if terminal and not ledger["state"].get("owned") and (not bridge or bridge_gates_clear(case.state)):
             validate_published_route(case, record, journal, ledger, target, fault, rollback, seen, deadline=deadline)
             return
         time.sleep(0.05)
@@ -602,11 +606,62 @@ def observe_published_hop(case, record, first, target, seen):
         os.kill(pid, signal.SIGCONT)
 
 
+def terminal_bridge(target, publication):
+    return target == publication["version"] and publication["source"] == os.environ.get("MESH_BRIDGE_SOURCE")
+
+
+def bridge_gates_clear(state):
+    gates = (state / "update/activation.gate", state / "update/helper/activation-pending")
+    return not any(path.exists() or path.is_symlink() for path in gates)
+
+
+def retire_bridge_helper(case, helper):
+    units = case.units
+    manager = units.managers["helper"]
+    pid = helper["pid"]
+    receipt_path = case.state / "update/helper/installed.json"
+    receipt = json.loads(receipt_path.read_bytes())
+    service = Path(receipt["servicePath"])
+    executable = Path(receipt["executable"])
+    if receipt["digest"] != helper["sha256"] or manager.manager_pid() != pid:
+        raise RuntimeError("verified predecessor helper changed before retirement")
+    if not service.resolve().is_relative_to(case.root) or not executable.resolve().is_relative_to(receipt_path.parent):
+        raise RuntimeError("refusing helper retirement outside the owned fixture")
+    if manager.system == "Linux":
+        manager.systemctl("disable", "--now", manager.label + ".service")
+    else:
+        units.stop("helper")
+    installed_native.native_services.wait_for(
+        # launchd forgets a booted-out job, so querying its manager PID raises.
+        lambda: not installed_native.native_services.alive(pid),
+        "retired helper still has a running process",
+    )
+    service.unlink(missing_ok=True)
+    if manager.system == "Linux":
+        units.remove_helper_links()
+        for link, target in units.links:
+            if link.name == manager.label + ".service":
+                units.unlink(link, target)
+        for dropin in units.dropins:
+            if dropin.name == manager.label + ".service.d":
+                units.remove_dropin(dropin)
+    units.verify_removed(manager)
+    (receipt_path.parent / "current").unlink(missing_ok=True)
+    executable.unlink(missing_ok=True)
+    receipt_path.unlink()
+
+
 def validate_published_route(case, record, journal, ledger, target, fault, rollback, seen, *, deadline=None):
     verify_observed_route(record, seen)
     expected = journal["request"]["current"]["digest"] if rollback else record["authenticatedTarget"]["binary"]
     expected_helper = expected if rollback else record["authenticatedTarget"]["binary"]
+    bridge = terminal_bridge(target, case.releases.verification) and not rollback
+    if bridge:
+        predecessor = record["hops"][-1]["helper"] if record["hops"] else record["priorHelper"]
+        expected_helper = predecessor["sha256"]
     helper = case.mapped_helper(expected=expected_helper, deadline=deadline)
+    if bridge and (helper != predecessor or not bridge_gates_clear(case.state)):
+        raise RuntimeError("terminal legacy helper did not retain its old image and clear both activation gates")
     if helper["sha256"] != expected_helper:
         raise RuntimeError("final published helper differs from the authenticated expected release image")
     build = case.control("host.info")["host"]["build"]
@@ -624,6 +679,17 @@ def validate_published_route(case, record, journal, ledger, target, fault, rollb
             raise RuntimeError("real published updater lacks its exact pinned preserved-worker commit")
     record["final"] = {"build": build, "ledger": ledger, "journal": journal, "route": case.route_observer.snapshot(),
                        "workers": case.cohort.verify(release_worker_completion.final_label(record)), "helper": helper}
+    if bridge:
+        verified = journal["verified"]["build"]
+        if any(verified[key] != build[key] for key in ("digest", "stateVersion", "workerProtocol")):
+            raise RuntimeError("terminal legacy helper did not verify the running build, Goose and worker versions")
+        retire_bridge_helper(case, helper)
+        if case.control("host.info")["host"]["build"]["digest"] != build["digest"]:
+            raise RuntimeError("retiring the legacy helper changed the daemon")
+        case.cohort.verify(release_worker_completion.final_label(record))
+        record["final"]["legacyBridge"] = {
+            "activationGateCleared": True, "helperActivationCleared": True, "helperRetired": True,
+        }
 
 
 def register_running_build(case, record, build, rollback):

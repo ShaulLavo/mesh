@@ -40,6 +40,8 @@ def draft_binding(snapshot, context):
 
 
 def legacy_tasks(native, selection):
+    if os.environ.get("MESH_BRIDGE_SOURCE"):
+        return []
     fresh = {"id": "fresh-managed", "case": "fresh-managed-native-pair.json"}
     tasks = [fresh]
     for host in fleet_baselines.load()["hosts"]:
@@ -59,6 +61,8 @@ def legacy_tasks(native, selection):
 def route_tasks(directory, native, context, index):
     contract = context["routeContract"]
     if contract["first"] is None:
+        if os.environ.get("MESH_BRIDGE_SOURCE"):
+            raise ValueError("terminal legacy hop requires an already-managed published updater")
         return []
     partition = completion.publication_groups(directory, native, context, index)
     protocol = completion.baseline_source(index["selection"], native, contract["first"])["protocol"]

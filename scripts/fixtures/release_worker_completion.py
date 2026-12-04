@@ -544,9 +544,24 @@ def validate_route_update(update, version, rollback, previous, result, publicati
     if not rollback and version == result["realDraft"]:
         expected = publication["candidate"]
     validate_build(final["build"], expected)
-    if final["helper"]["sha256"] != final["build"]["digest"] or final["ledger"]["state"].get("owned"):
+    bridge = not rollback and version == result["realDraft"] and binding["source"] == os.environ.get("MESH_BRIDGE_SOURCE")
+    expected_helper = final["build"]["digest"]
+    if bridge:
+        predecessor = update["hops"][-1]["helper"] if update["hops"] else update["priorHelper"]
+        validate_bridge_settlement(final, predecessor, restored)
+        expected_helper = restored["digest"]
+    if final["helper"]["sha256"] != expected_helper or final["ledger"]["state"].get("owned"):
         raise ValueError("published final helper or ownership differs from its authenticated outcome")
     validate_route_outcome(update, worker_count)
+
+
+def validate_bridge_settlement(final, predecessor, restored):
+    gates = {"activationGateCleared": True, "helperActivationCleared": True, "helperRetired": True}
+    if final.get("legacyBridge") != gates or final["helper"] != predecessor or predecessor["sha256"] != restored["digest"]:
+        raise ValueError("terminal legacy outcome must keep the authenticated predecessor helper and clear both gates")
+    verified = final["journal"]["verified"]["build"]
+    if any(verified[key] != final["build"][key] for key in ("digest", "stateVersion", "workerProtocol")):
+        raise ValueError("terminal legacy journal does not verify the exact running build, Goose and worker versions")
 
 
 def validate_route_outcome(update, worker_count):

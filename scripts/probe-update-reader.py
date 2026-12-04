@@ -1,25 +1,37 @@
 #!/usr/bin/env python3
-"""Record capabilities only from the actual native release executable."""
+"""Bind terminal-hop evidence to the actual bridge executable and the pinned legacy epoch."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import resource
 import signal
 import subprocess
 import tempfile
 
 
+MAX_REPORT = 16 << 10
+
+
+def limit_report():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_REPORT, MAX_REPORT))
+
+
 def probe(binary, version, platform, environment=None):
-    result = subprocess.run([str(binary), "update-reader", "-capabilities"],
-                            env=environment, capture_output=True, check=True, timeout=30)
-    if len(result.stdout) > 16 << 10:
-        raise ValueError("candidate reader capabilities exceed their byte bound")
-    value = json.loads(result.stdout)
-    if type(value.get("schema")) is not int or value["schema"] != 1 or type(value.get("epoch")) is not int or value["epoch"] <= 0:
-        raise ValueError("candidate did not report its implemented updater reader")
-    build = value["build"]
-    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    with tempfile.TemporaryFile() as output:
+        subprocess.run([str(binary), "version", "--json"], env=environment, stdout=output,
+                       stderr=subprocess.DEVNULL, check=True, timeout=10, preexec_fn=limit_report)
+        output.seek(0)
+        build = json.loads(output.read(MAX_REPORT))
+    with binary.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if build.get("commit") != os.environ["MESH_BRIDGE_SOURCE"]:
+        raise ValueError("terminal candidate does not come from the reserved bridge source")
+    epoch_source = Path(__file__).resolve().parents[1] / "internal/update/host_reader_types.go"
+    epoch, = re.findall(r"HostReaderEpoch\s+uint32\s*=\s*([1-9][0-9]*)", epoch_source.read_text())
+    value = {"schema": 1, "epoch": int(epoch), "build": build, "terminalLegacyHop": True}
     expected_platform = dict(zip(("os", "arch"), platform.split("/"), strict=True))
     if build.get("version") != version or build.get("digest") != digest or build.get("platform") != expected_platform or build.get("modified") is not False:
         raise ValueError("candidate reader capabilities differ from the executing release artifact")

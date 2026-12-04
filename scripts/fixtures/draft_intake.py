@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 
 from fixtures import paged_listing, release_documents, release_tool, release_worker_index
 
@@ -17,6 +18,9 @@ NAMES = tuple(ARCHIVES.values()) + ("checksums.txt",)
 SIGNED = ("mesh-release.json", "mesh-update.json", "mesh-update-root.json", "mesh-update.sig.json",
           "mesh-retention.json", "mesh-workers.json", "mesh-worker-groups.json")
 MAX_TOTAL = 512 << 20
+BRIDGE_ASSETS = frozenset(("mesh-update-v2.json", "mesh-update-v2.sig", "mesh-darwin-arm64",
+                          "mesh-linux-amd64", "mesh-linux-arm64"))
+ASSET_KEYS = ("id", "name", "size", "state", "digest")
 BASELINE = re.compile(r"baseline_(linux_amd64|linux_arm64|darwin_arm64)_([0-9a-f]{64})\.bin")
 
 
@@ -185,8 +189,7 @@ def documents(directory, version, source, destination, run):
     return release
 
 
-def compare_live(directory, version, source, run):
-    recorded = verify(directory, version, source, signed=True, run=run)
+def live_signed_draft(recorded, version, source, run):
     endpoint = REPOSITORY + f'/releases/{recorded["id"]}'
     live = json.loads(subprocess.check_output(["gh", "api", endpoint], timeout=120))
     live.update(repository="ShaulLavo/mesh", intake_run=int(run), frozen_baselines=recorded["frozen_baselines"])
@@ -194,10 +197,62 @@ def compare_live(directory, version, source, run):
     if live["id"] != recorded["id"]:
         raise ValueError("live draft has another release ID")
     live["assets"] = paged_listing.gh_listing(endpoint + "/assets")
-    keys = ("id", "name", "size", "state", "digest")
-    before = sorted(tuple(item[key] for key in keys) for item in recorded["assets"])
-    after = sorted(tuple(item[key] for key in keys) for item in live["assets"])
-    if before != after:
+    return live
+
+
+def asset_pins(assets):
+    for asset in assets:
+        validate_asset(asset)
+    if len({item["id"] for item in assets}) != len(assets) or len({item["name"] for item in assets}) != len(assets):
+        raise ValueError("live draft repeats a physical asset name or ID")
+    return {item["name"]: {key: item[key] for key in ASSET_KEYS} for item in assets}
+
+
+def bridge_addition(recorded, live):
+    before = asset_pins(recorded["assets"])
+    after = asset_pins(live["assets"])
+    if set(after) != set(before) | BRIDGE_ASSETS or any(after.get(name) != pin for name, pin in before.items()):
+        raise ValueError("terminal draft must preserve its exact legacy inventory and add only the five signed update assets")
+    return [after[name] for name in sorted(BRIDGE_ASSETS)]
+
+
+def bridge_record(recorded, addition):
+    return {"release": recorded["id"], "tag": recorded["tag_name"], "source": recorded["target_commitish"],
+            "run": recorded["intake_run"], "assets": addition}
+
+
+def acquire_bridge_asset(assets, item):
+    acquire_asset(assets, item)
+    path = assets / item["name"]
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if path.stat().st_size != item["size"] or "sha256:" + digest != item["digest"]:
+        raise ValueError("downloaded terminal update asset differs from its immutable ID")
+
+
+def seal_bridge(directory, version, source, run, verifier, receipt):
+    recorded = verify(directory, version, source, signed=True, run=run)
+    live = live_signed_draft(recorded, version, source, run)
+    addition = bridge_addition(recorded, live)
+    with tempfile.TemporaryDirectory(prefix="bridge-assets-", dir=receipt.parent) as temporary:
+        assets = Path(temporary)
+        for item in addition:
+            acquire_bridge_asset(assets, item)
+        subprocess.run([str(verifier), "verify", version, str(directory), str(assets)], check=True, timeout=120)
+    with receipt.open("x") as output:
+        json.dump(bridge_record(recorded, addition), output, sort_keys=True)
+
+
+def compare_live(directory, version, source, run):
+    recorded = verify(directory, version, source, signed=True, run=run)
+    live = live_signed_draft(recorded, version, source, run)
+    if source == os.environ.get("MESH_BRIDGE_SOURCE"):
+        expected = bridge_record(recorded, bridge_addition(recorded, live))
+        receipt = Path(os.environ["MESH_BRIDGE_SIDE_ASSETS"])
+        if json.loads(receipt.read_bytes()) != expected:
+            raise ValueError("live terminal update assets changed after verification")
+        return live
+    if asset_pins(recorded["assets"]) != asset_pins(live["assets"]):
         raise ValueError("live draft differs from the actual signed snapshot physical inventory")
     return live
 
@@ -214,7 +269,7 @@ def native(directory, version, source, platform, report, run=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("capture", "verify", "native", "documents"))
+    parser.add_argument("operation", choices=("capture", "verify", "native", "documents", "seal-bridge"))
     parser.add_argument("directory", type=Path)
     parser.add_argument("version")
     parser.add_argument("source")
@@ -225,7 +280,13 @@ def main():
     parser.add_argument("--platform", choices=ARCHIVES)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--destination", type=Path)
+    parser.add_argument("--verifier", type=Path)
     args = parser.parse_args()
+    if args.operation == "seal-bridge":
+        if args.destination is None or args.run is None or args.verifier is None:
+            parser.error("seal-bridge requires --destination, --run and --verifier")
+        seal_bridge(args.directory, args.version, args.source, args.run, args.verifier, args.destination)
+        return
     if args.operation == "documents":
         if args.destination is None or args.run is None:
             parser.error("documents requires --destination and --run")

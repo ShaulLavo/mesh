@@ -30,6 +30,15 @@ if [[ $latest_tag != "$version" ]]; then
     echo "release finalization: $source_sha no longer advances $previous_source" >&2
     exit 1
   }
+  if [[ $source_sha == "${MESH_BRIDGE_SOURCE:-}" ]]; then
+    tag="refs/tags/$version"
+    tags=$(git ls-remote --tags origin "$tag" "$tag^{}")
+    tag_source=$(awk -v tag="$tag" '$2 == tag { direct=$1 } $2 == tag "^{}" { peeled=$1 } END { print peeled ? peeled : direct }' <<< "$tags")
+    [[ $tag_source == "$source_sha" ]] || {
+      echo "terminal legacy release tag no longer identifies the reserved source" >&2
+      exit 1
+    }
+  fi
   python3 "$(dirname -- "${BASH_SOURCE[0]}")/verify-worker-publication.py" "$version" "$source_sha" \
     "${MESH_INSTALLED_COMPLETION:?missing post-sign installed completion}" \
     "${MESH_PUBLICATION_DRAFT:?missing actual signed snapshot}" "${GITHUB_RUN_ID:?missing writer run}" \

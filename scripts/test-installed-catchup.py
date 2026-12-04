@@ -1672,6 +1672,36 @@ class PublicationModeTest(unittest.TestCase):
                                             helper.resolve(), None, None)
 
 
+class BridgeHelperRetirementTest(unittest.TestCase):
+    def test_darwin_retirement_does_not_query_the_booted_out_job(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            helper_dir = root / "state/update/helper"
+            helper_dir.mkdir(parents=True)
+            service = root / "dev.shaulavo.mesh-update-helper.plist"
+            executable = helper_dir / "image"
+            service.touch()
+            executable.touch()
+            (helper_dir / "current").symlink_to(executable)
+            (helper_dir / "installed.json").write_text(json.dumps(
+                {"servicePath": str(service), "executable": str(executable), "digest": "d"}))
+            manager = Mock(system="Darwin", label="dev.shaulavo.mesh-update-helper")
+            booted_out = []
+            def manager_pid():
+                if booted_out:
+                    raise subprocess.CalledProcessError(113, ["launchctl", "print"])
+                return 42
+            manager.manager_pid.side_effect = manager_pid
+            units = Mock(managers={"helper": manager})
+            units.stop.side_effect = lambda _name: booted_out.append(True)
+            case = SimpleNamespace(units=units, state=root / "state", root=root)
+            with patch.object(installed_native.native_services, "alive", return_value=False):
+                installed_publication.retire_bridge_helper(case, {"pid": 42, "sha256": "d"})
+            units.stop.assert_called_once_with("helper")
+            units.verify_removed.assert_called_once_with(manager)
+            self.assertFalse(service.exists() or executable.exists() or (helper_dir / "installed.json").exists())
+
+
 def load_tests(loader, tests, _pattern):
     return unittest.TestSuite((tests, loader.loadTestsFromModule(installed_review_controls),
                                loader.loadTestsFromModule(installed_listener_controls), loader.loadTestsFromModule(installed_attachment_controls),

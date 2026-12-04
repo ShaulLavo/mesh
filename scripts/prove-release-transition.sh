@@ -338,7 +338,7 @@ rollback_source() {
   local retained_worker_pid=$worker_pid retained_shell_pid=$shell_pid
   fixture prepare-rollback "$state" "$old_binary" "$candidate_binary" "$label" "$candidate_image"
   env PATH="$test_root/service-tools:$PATH" MESH_STATE_DIR="$state" MESH_CONFIG_DIR="$config" \
-    "$candidate_binary" update-helper --state-dir "$state" >"$test_root/helper-$label.log" 2>&1 &
+    "${MESH_LEGACY_HELPER:?missing prepared pinned helper executable}" update-helper --state-dir "$state" >"$test_root/helper-$label.log" 2>&1 &
   helper_pid=$!
   wait_for_helper_rollback "$label"
   old_daemon=$(cat "$test_root/managed-daemon.pid")
@@ -395,7 +395,8 @@ wait_for_helper_rollback() {
 
 apply_boundary() {
   local target=$1 fault=$2 expected=$3 status=0
-  "$boundary_tool" -database "$state/mesh.db" -version "$target" -fault "$fault" >"$test_root/boundary.log" 2>&1 || status=$?
+  # An empty -migrations keeps the pinned tool's embedded legacy SQL.
+  "$boundary_tool" -migrations "${MESH_BOUNDARY_MIGRATIONS:-}" -database "$state/mesh.db" -version "$target" -fault "$fault" >"$test_root/boundary.log" 2>&1 || status=$?
   [[ $status == "$expected" ]] || fail "boundary driver $target/$fault exited $status, expected $expected: $(cat "$test_root/boundary.log")"
 }
 
@@ -600,7 +601,7 @@ if [[ $proof_mode == full ]]; then
   cmp -s "$test_root/boundary-final-schema.json" "$test_root/candidate-final-schema.json" || fail 'boundary driver schema/history differs from actual candidate startup'
 fi
 fixture candidate-writes "$state" || fail 'candidate representative writes failed'
-"$boundary_tool" -database "$state/mesh.db" -version "$candidate_state_version" -write-cache || fail 'candidate cache writes failed'
+"$boundary_tool" -migrations "${MESH_BOUNDARY_MIGRATIONS:-}" -database "$state/mesh.db" -version "$candidate_state_version" -write-cache || fail 'candidate cache writes failed'
 fixture verify-cache "$state/mesh.db"
 candidate_written_state=$(read_state_version)
 [[ $candidate_written_state == "$candidate_state_version" ]] || fail 'candidate database schema differs from its reported state version'

@@ -207,7 +207,7 @@ def verify_native(directory, source, platform):
     verify_tools(directory, source, expected)
     if reader["build"]["commit"] != source or reader["build"]["platform"] != expected or registry["platform"] != expected:
         raise RuntimeError("downloaded native producer source/platform differs from its pin")
-    if reader.get("schema") != 1 or reader["build"].get("modified") is not False:
+    if reader.get("schema") != 1 or reader.get("terminalLegacyHop") is not True or reader["build"].get("modified") is not False:
         raise RuntimeError("native producer did not retain an unmodified actual reader")
     with (directory / "tools/candidate").open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != reader["build"]["digest"]:
@@ -220,7 +220,9 @@ def verify_tools(directory, source, platform):
     preparation = json.loads((directory / "tools/preparation.json").read_text())
     if preparation.get("schema") != 1 or preparation.get("source") != {"commit": source, "clean": True} or preparation.get("platform") != platform:
         raise RuntimeError("native tool preparation source, clean checkout or platform differs from its pin")
-    for name in ("candidate", "worker-probe", "startup-fault-candidate", "boundary"):
+    if preparation.get("legacyToolSource") != os.environ["MESH_LEGACY_TOOL_SHA"]:
+        raise RuntimeError("native producer used another legacy tool checkout")
+    for name in ("candidate", "worker-probe", "startup-fault-candidate", "boundary", "legacy-helper"):
         with (directory / "tools" / name).open("rb") as stream:
             actual = hashlib.file_digest(stream, "sha256").hexdigest()
         if preparation["sha256"].get(name) != actual:

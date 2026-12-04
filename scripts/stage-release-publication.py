@@ -18,8 +18,10 @@ def stage(root, version, dist, proofs, shards):
     value["history"] = json.loads((root / "fresh-history.json").read_bytes())
     value["publishedAt"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     readers = native_readers(shards)
-    if len(readers) != 3:
-        raise ValueError("publication requires the three actual native candidate readers")
+    if len(readers) != 3 or any(item.get("terminalLegacyHop") is not True for item in readers):
+        raise ValueError("publication requires terminal-hop build evidence for all three native platforms")
+    if {item["epoch"] for item in readers} != {value["epoch"]}:
+        raise ValueError("terminal-hop evidence must match the active legacy epoch")
     value["readers"] = readers
     input_path.write_text(json.dumps(value, sort_keys=True) + "\n")
     candidate = root / "documents" / version

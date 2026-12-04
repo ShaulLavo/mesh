@@ -142,12 +142,25 @@ def validate_logical_inventory(directory, entries):
             raise ValueError("materialized logical bytes differ from the authenticated inventory")
 
 
+def validate_source_run(metadata, source, run, artifact):
+    expected_head = source
+    if source == os.environ.get("MESH_LEGACY_TOOL_SHA"):
+        expected_head = os.environ["MESH_BRIDGE_SOURCE"]
+        workflow, _, ref = metadata.get("path", "").partition("@")
+        if (int(run) != int(os.environ["GITHUB_RUN_ID"]) or artifact is None or expected_head == source
+                or metadata.get("head_branch") != "main" or metadata.get("event") != "workflow_dispatch"
+                or workflow != ".github/workflows/release.yml" or ref not in ("", "main", "refs/heads/main")):
+            raise ValueError("pinned tool handoff requires its exact main bridge run and artifact ID")
+    if metadata["head_sha"] != expected_head:
+        raise ValueError("SOURCE tool artifact run has another source")
+
+
 def download(repository, run, source, role, key, destination, artifact=None):
     if repository != "ShaulLavo/mesh" or int(run) <= 0 or role not in ("source", "harness"):
         raise ValueError("release tool acquisition requires its owned repository, run and role")
     metadata = installed_artifacts.api(f"repos/{repository}/actions/runs/{run}")
-    if role == "source" and metadata["head_sha"] != source:
-        raise ValueError("SOURCE tool artifact run has another source")
+    if role == "source":
+        validate_source_run(metadata, source, run, artifact)
     name = f"release-tool-{role}-{key}"
     # Listed by name, and each ID once: a paged listing of the whole run can
     # repeat or skip uploads while other jobs upload or delete artifacts.
@@ -162,7 +175,7 @@ def download(repository, run, source, role, key, destination, artifact=None):
         installed_artifacts.fetch_archive(installed_storage.archive_url(repository, item["id"]), archive, pin)
         extract(archive, destination)
     verify(destination, source, run, role)
-    (destination / "artifact-pin.json").write_text(json.dumps(pin | {"run": int(run), "source": source, "role": role}) + "\n")
+    (destination / "artifact-pin.json").write_text(json.dumps(pin | {"run": int(run), "runHead": metadata["head_sha"], "source": source, "role": role}) + "\n")
 
 
 def current_artifact(assets, name, run):

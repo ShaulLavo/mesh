@@ -1,5 +1,6 @@
 """Exact native proof matrix and signed-release worker evidence closure."""
 import json
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -55,6 +56,12 @@ def authoritative_selection(selection, companion):
     return [item | {"imageBytes": observed["imageBytes"]} for item, observed in zip(selected, actual, strict=True)]
 
 
+def harness_source(source):
+    if source == os.environ.get("MESH_BRIDGE_SOURCE"):
+        return os.environ["MESH_LEGACY_TOOL_SHA"]
+    return source
+
+
 def validate_sources(selection, references, resolver, expected_source):
     expected = matrix(selection)
     seen, verified = set(), []
@@ -67,7 +74,7 @@ def validate_sources(selection, references, resolver, expected_source):
         if expected[identity].get("version", context["sourceVersion"]) != context["sourceVersion"]:
             raise ValueError("native source has another published version")
         seen.add(identity)
-        if context["harnessSource"] != expected_source or context["preparationSource"] != expected_source:
+        if context["harnessSource"] != harness_source(expected_source) or context["preparationSource"] != expected_source:
             raise ValueError("native worker evidence came from another harness or preparation source")
         selected = authoritative_selection(selection, companion)
         result = groups.validate_group_assets(context, selected, ref, resolver)
@@ -149,7 +156,7 @@ def stage(dist, proofs, frozen, source):
         raise ValueError("worker index release source differs from manifest")
     value = {"schema": 1, "context": {"version": manifest["version"], "releaseSource": source,
              "manifestSha256": groups.digest(manifest_bytes), "candidates": manifest["artifacts"],
-             "preparationSource": source, "harnessSource": source,
+             "preparationSource": source, "harnessSource": harness_source(source),
              "registrySha256": {key: item["sha256"] for key, item in frozen["registries"].items()}}, **frozen}
     data = groups.encode(value)
     if len(data) > groups.MAX_DOCUMENT:
@@ -187,7 +194,7 @@ def validate_index(path, manifest, proofs=None, expected_workers=None):
     value = json.loads(path.read_bytes())
     context = {"version": manifest["version"], "releaseSource": manifest["commit"],
                "manifestSha256": groups.digest((path.parent / "mesh-release.json").read_bytes()), "candidates": manifest["artifacts"],
-               "preparationSource": manifest["commit"], "harnessSource": manifest["commit"],
+               "preparationSource": manifest["commit"], "harnessSource": harness_source(manifest["commit"]),
                "registrySha256": {key: item["sha256"] for key, item in value["registries"].items()}}
     if value.get("schema") != 1 or value["context"] != context:
         raise ValueError("worker index has a wrong release, manifest or candidate context")

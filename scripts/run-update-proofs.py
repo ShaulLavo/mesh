@@ -86,6 +86,7 @@ def main():
     environment = dict(os.environ, MESH_BOUNDARY_TOOL=str(args.tools / "boundary"),
                        MESH_STARTUP_FAULT_BINARY=str(args.tools / "startup-fault-candidate"),
                        MESH_WORKER_PROBE=str(args.tools / "worker-probe"),
+                       MESH_LEGACY_HELPER=str(args.tools / "legacy-helper"),
                        MESH_ROLLBACK_MANIFEST=str(args.manifest.resolve()),
                        MESH_WORKER_REGISTRY=str(args.baselines.parent / "retained" / "workers.json"))
     if not Path(environment["MESH_WORKER_REGISTRY"]).is_file():
