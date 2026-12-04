@@ -8,9 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -1080,46 +1078,76 @@ func TestFinishWaitsForQueuedOutputAndExit(t *testing.T) {
 	}
 }
 
+// The leader waits until its descendant holds the PTY. The descendant ignores
+// the hangup and acknowledges release, so a premature exit cannot pass the test.
+const holdDescendantPTY = `
+trap '' HUP
+(
+	test -t 1 || exit 1
+	: > "$1/holding" || exit 1
+	while [ -d "$1" ] && [ ! -e "$1/release" ]; do sleep .02; done
+	: > "$1/released"
+) &
+while [ ! -e "$1/holding" ]; do
+	if [ -e "$1/release" ]; then
+		wait "$!"
+		exit 1
+	fi
+	kill -0 "$!" 2>/dev/null || exit 1
+	sleep .02
+done
+`
+
 func TestRunDoesNotWaitForDescendantHoldingPTY(t *testing.T) {
 	dir := testenv.SocketTempDir(t)
-	pidPath := filepath.Join(dir, "descendant.pid")
-	t.Cleanup(func() {
-		b, err := os.ReadFile(pidPath) //nolint:gosec // test reads its own temporary PID fixture
-		if err != nil {
-			return
-		}
-		pid, err := strconv.Atoi(string(bytes.TrimSpace(b)))
-		if err == nil {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	})
-
-	type result struct {
-		code int
-		err  error
-	}
-	done := make(chan result, 1)
+	finished := make(chan struct{})
+	t.Cleanup(func() { releasePTYDescendant(t, dir, finished) })
+	var code int
+	var runErr error
 	go func() {
-		code, err := Run(Config{
+		defer close(finished)
+		code, runErr = Run(Config{
 			ID:      "CHILD",
 			Dir:     dir,
-			Command: []string{"/bin/sh", "-c", `sleep 30 & echo $! > "$1"; sleep .05`, "sh", pidPath},
+			Command: []string{"/bin/sh", "-c", holdDescendantPTY, "sh", dir},
 			Cwd:     dir,
 			Env:     os.Environ(),
 			Cols:    80,
 			Rows:    24,
 		})
-		done <- result{code: code, err: err}
 	}()
 
 	select {
-	case got := <-done:
-		if got.err != nil || got.code != 0 {
-			t.Fatalf("Run = code %d, error %v", got.code, got.err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("worker waited for a descendant that inherited the PTY")
+	case <-finished:
+	case <-time.After(testenv.HangTimeout):
+		t.Fatal("worker did not return while the descendant held the PTY")
 	}
+	if runErr != nil || code != 0 {
+		t.Fatalf("Run = code %d, error %v", code, runErr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "holding")); err != nil {
+		t.Fatalf("descendant did not hold the PTY: %v", err)
+	}
+}
+
+func releasePTYDescendant(t *testing.T, dir string, finished <-chan struct{}) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0o600); err != nil {
+		t.Error(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(testenv.HangTimeout):
+		t.Error("worker did not return after releasing the descendant")
+		return
+	}
+	if _, err := os.Stat(filepath.Join(dir, "holding")); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	waitFor(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "released"))
+		return err == nil
+	})
 }
 
 func TestRunRecordsItsInheritedLaunchDirectory(t *testing.T) {
