@@ -108,6 +108,13 @@ func (a *application) installLocalDaemon(cmd *cobra.Command, yes bool, daemonPor
 		return fmt.Errorf("install the Mesh service: %w", err)
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "installed the Mesh daemon; this machine can host sessions now\n")
+	if err == nil && runtime.GOOS == "darwin" {
+		_, err = fmt.Fprintf(cmd.OutOrStdout(),
+			"For sessions that need Desktop, Documents, or Downloads, grant Full Disk Access in System Settings > Privacy & Security to:\n  %s\n"+
+				"This grants broad file access to Mesh and commands in its sessions. macOS requires you to approve it manually.\n"+
+				"Restart Mesh afterward; see https://github.com/ShaulLavo/mesh/blob/main/README.md#macos-file-access\n",
+			filepath.Join(homeOrTilde(), ".local", "bin", "mesh"))
+	}
 	return err
 }
 

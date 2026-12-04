@@ -354,3 +354,8 @@ else
 	result=unchanged
 fi
 printf 'Mesh %s (%s/%s) %s at %s\n' "$version" "$target_os" "$target_arch" "$result" "$binary_path"
+if [ "$target_os" = darwin ]; then
+	printf 'For sessions that need Desktop, Documents, or Downloads, grant Full Disk Access in System Settings > Privacy & Security to:\n  %s\n' "$binary_path"
+	printf '%s\n' 'This grants broad file access to Mesh and commands in its sessions. macOS requires you to approve it manually.'
+	printf '%s\n' 'Restart Mesh afterward; see https://github.com/ShaulLavo/mesh/blob/main/README.md#macos-file-access'
+fi
