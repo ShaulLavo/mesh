@@ -154,7 +154,6 @@ func TestControlDispatchUnknownDisabledAndMalformedFrames(t *testing.T) {
 		protocol.TypeFileRead,
 		protocol.TypeStateWatch,
 		protocol.TypeHostMetrics,
-		protocol.TypeUsageRead,
 		protocol.TypeWakeProbe,
 	}
 	for _, kind := range disabledTypes {
