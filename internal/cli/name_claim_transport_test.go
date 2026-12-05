@@ -144,7 +144,7 @@ func TestAuthenticatedNameCachePreservesAddressBookAndStopsStaleTarget(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.Dashboard = &DashboardSettings{Theme: "kanagawa", UsageFeedURL: "https://example.invalid/usage"}
+	config.Dashboard = &DashboardSettings{Theme: "kanagawa"}
 	if err := writeHostConfig(config); err != nil {
 		t.Fatal(err)
 	}

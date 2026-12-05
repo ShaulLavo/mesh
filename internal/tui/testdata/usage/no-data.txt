@@ -1,4 +1,4 @@
-┌AI plans · 3 accounts · passive ─────────────────── ┐
+┌AI plans · 3 accounts ───────────────────────────── ┐
 │ Claude · shaul9191 · Max                 checked — │
 │ No quota reading · waits for traffic               │
 │ Codex · shaul9191 · Pro                  checked — │

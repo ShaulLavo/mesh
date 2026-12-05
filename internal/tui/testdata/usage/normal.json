@@ -10,7 +10,7 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:51:07Z",
       "state": "ready",
-      "source": "passive-header",
+      "source": "claude-local",
       "routing": {
         "mode": "single",
         "active": null,
@@ -25,7 +25,7 @@
           "windowMinutes": 300,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:51:07Z",
-          "source": "passive-header"
+          "source": "claude-local"
         },
         {
           "id": "weekly",
@@ -35,7 +35,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:51:07Z",
-          "source": "passive-header"
+          "source": "claude-local"
         }
       ],
       "cooldown": null
@@ -48,7 +48,7 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:52:07Z",
       "state": "ready",
-      "source": "proxy-state",
+      "source": "codex-proxy",
       "routing": {
         "mode": "rotating",
         "active": null,
@@ -63,7 +63,7 @@
           "windowMinutes": 300,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         },
         {
           "id": "weekly",
@@ -73,7 +73,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         }
       ],
       "cooldown": null
@@ -86,7 +86,7 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:35:07Z",
       "state": "cooldown",
-      "source": "proxy-state",
+      "source": "codex-proxy",
       "routing": {
         "mode": "rotating",
         "active": null,
@@ -101,7 +101,7 @@
           "windowMinutes": 300,
           "status": "exhausted",
           "lastSeenAt": "2026-10-02T18:35:07Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         },
         {
           "id": "weekly",
@@ -111,14 +111,14 @@
           "windowMinutes": 10080,
           "status": "warning",
           "lastSeenAt": "2026-10-02T18:35:07Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         }
       ],
       "cooldown": {
         "reason": "quota",
         "until": "2026-10-02T19:31:07Z",
         "observedAt": "2026-10-02T18:35:07Z",
-        "source": "proxy-state"
+        "source": "codex-proxy"
       }
     }
   ]

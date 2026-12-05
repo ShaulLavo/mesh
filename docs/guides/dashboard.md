@@ -33,3 +33,35 @@ background and colors; ANSI16 consoles use semantic slots and faint graph fills.
 The terminal's original color defaults return when the dashboard exits.
 
 Kanagawa and Gruvbox Material status colors fail common color-vision checks; status words still communicate state.
+
+## Provider quota
+
+`mesh usage` and the dashboard read quota from one Mesh daemon. Use
+`mesh usage --json` for scripts. A remote viewer uses its existing pinned
+Mesh connection. If the collector goes offline, the dashboard can retain
+the last readings and show them as stale. Reading usage does not wake the
+collector or sign in to a provider.
+
+On the collector, create a private `usage.json` beside `hosts.json` with
+mode `0600`. Include only the sources you use. Paths are absolute and point
+to existing local files.
+
+```json
+{
+  "claudeCache": "/home/me/.claude.json",
+  "codexAuth": "/home/me/.codex/auth.json"
+}
+```
+
+Claude uses observations already recorded by its current login. Codex reads
+quota using its existing access token. Mesh never renews it. To include an
+existing Codex proxy's cached quota, add a `codexProxy` object containing its
+loopback `origin` and the absolute `keyFile` path. Restart the collector's
+Mesh daemon after updating `usage.json`.
+
+A viewer uses its local daemon by default. To read another machine's quota,
+set `usageCollector` in the viewer's `hosts.json` to that adopted machine's
+exact Mesh identity. The viewer needs a full device grant on the collector.
+Keep its existing `version`, `hosts`, and dashboard theme entries. If the file
+contains an old dashboard usage feed URL, remove that field when switching
+to a build that uses the collector identity.

@@ -23,11 +23,10 @@ func grantStillCurrent(ctx context.Context) error {
 	return nil
 }
 
-// replyAdmission returns the check a state-changing control's reply must
-// pass at delivery, or nil for reads.
+// replyAdmission rechecks grants for mutations and quota replies before delivery.
 func replyAdmission(ctx context.Context, kind string) func() error {
 	switch kind {
-	case protocol.TypeServiceUpsert, protocol.TypeServiceDelete, protocol.TypeServiceLabel,
+	case protocol.TypeUsageRead, protocol.TypeServiceUpsert, protocol.TypeServiceDelete, protocol.TypeServiceLabel,
 		protocol.TypeServiceStart, protocol.TypeServiceStop,
 		protocol.TypeHibernate, protocol.TypeRecover, protocol.TypeRecoveryCommand:
 		return func() error { return grantStillCurrent(ctx) }

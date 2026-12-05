@@ -49,6 +49,17 @@ func TestQueuedServiceMutationRechecksGrant(t *testing.T) {
 // The reply to a state-changing control is delivered only while the grant
 // that admitted it is current, as execution replies are.
 func TestQueuedMutationReplyUsesLatchedGrant(t *testing.T) {
+	reply := protocol.Control{Type: protocol.TypeOK, RequestID: "start", ServiceName: "site"}
+	assertQueuedReplyRechecksGrant(t, protocol.TypeServiceStart, reply)
+}
+
+func TestQueuedUsageReplyUsesLatchedGrant(t *testing.T) {
+	reply := protocol.Control{Type: protocol.TypeUsageResult, RequestID: "usage", Usage: &protocol.UsageReport{SchemaVersion: 1}}
+	assertQueuedReplyRechecksGrant(t, protocol.TypeUsageRead, reply)
+}
+
+func assertQueuedReplyRechecksGrant(t *testing.T, kind string, reply protocol.Control) {
+	t.Helper()
 	state := compactSocketTempDir(t)
 	host, _, err := identity.LoadOrCreate(state)
 	if err != nil {
@@ -65,12 +76,11 @@ func TestQueuedMutationReplyUsesLatchedGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitRelaySignal(t, entered, "first reply held at writer")
-	reply := protocol.Control{Type: protocol.TypeOK, RequestID: "start", ServiceName: "site"}
 	frames, err := protocol.ControlFrames(reply)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeClientResponse(grantCtx, conn, relay, frames, reply, replyAdmission(grantCtx, protocol.TypeServiceStart)); err != nil {
+	if err := writeClientResponse(grantCtx, conn, relay, frames, reply, replyAdmission(grantCtx, kind)); err != nil {
 		t.Fatal(err)
 	}
 	if err := identity.RevokeDevice(t.Context(), state, device); err != nil {
@@ -86,10 +96,27 @@ func TestQueuedMutationReplyUsesLatchedGrant(t *testing.T) {
 	}
 	select {
 	case leaked := <-conn.writes:
-		t.Fatalf("revoked grant received a queued service reply: %s", leaked.Payload)
+		t.Fatalf("revoked grant received a queued reply: %s", leaked.Payload)
 	default:
 	}
 	if replyAdmission(grantCtx, protocol.TypeServiceList) != nil {
 		t.Fatal("a read reply should not need the mutation admission")
+	}
+}
+
+func TestUsageAdmissionRejectsRevokedGrantBeforeReading(t *testing.T) {
+	state := compactSocketTempDir(t)
+	host, _, err := identity.LoadOrCreate(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, grantCtx := bindExecutionFixtureGrant(t, state, host.ID)
+	if err := identity.RevokeDevice(t.Context(), state, device); err != nil {
+		t.Fatal(err)
+	}
+	server := &clientServer{usageErr: errors.New("collector was reached")}
+	_, _, err = server.handleUsageControl(grantCtx, nil, protocol.Control{Type: protocol.TypeUsageRead})
+	if !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("read reached collector under revoked grant: %v", err)
 	}
 }

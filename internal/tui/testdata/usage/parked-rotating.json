@@ -10,7 +10,7 @@
       "checkedAt": "2026-10-03T12:00:00.000Z",
       "lastSeenAt": "2026-10-03T12:00:00.000Z",
       "state": "disabled",
-      "source": "proxy-state",
+      "source": "codex-proxy",
       "routing": {
         "mode": "rotating",
         "active": false,
@@ -25,7 +25,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-03T12:00:00.000Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         }
       ],
       "cooldown": null

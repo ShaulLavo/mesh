@@ -10,7 +10,7 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:51:07Z",
       "state": "ready",
-      "source": "proxy-state",
+      "source": "codex-proxy",
       "routing": {
         "mode": "single",
         "active": null,
@@ -25,7 +25,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:51:07Z",
-          "source": "passive-header"
+          "source": "codex-native"
         },
         {
           "id": "model:gpt-6.1-sol:weekly",
@@ -35,7 +35,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:51:07Z",
-          "source": "passive-header"
+          "source": "codex-native"
         }
       ],
       "cooldown": null

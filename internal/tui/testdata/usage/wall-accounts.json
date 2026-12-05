@@ -10,7 +10,7 @@
       "checkedAt": "2026-10-04T12:57:17.205Z",
       "lastSeenAt": "2026-10-04T12:57:17.205Z",
       "state": "disabled",
-      "source": "proxy-state",
+      "source": "codex-proxy",
       "routing": {
         "mode": "rotating",
         "active": false,
@@ -25,7 +25,7 @@
           "windowMinutes": 10080,
           "status": "warning",
           "lastSeenAt": "2026-10-04T12:57:17.205Z",
-          "source": "passive-header"
+          "source": "codex-native"
         },
         {
           "id": "model:gpt-6.1-sol:weekly",
@@ -35,7 +35,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-03T23:18:27.857Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         },
         {
           "id": "cliproxy-passive-cache:weekly",
@@ -45,7 +45,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-03T23:18:27.857Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         }
       ],
       "cooldown": null
@@ -58,7 +58,7 @@
       "checkedAt": "2026-10-04T12:53:42.839Z",
       "lastSeenAt": "2026-10-04T12:53:42.839Z",
       "state": "unknown",
-      "source": "passive-header",
+      "source": "claude-local",
       "routing": {
         "mode": "unknown",
         "active": null,
@@ -73,7 +73,7 @@
           "windowMinutes": 300,
           "status": "unknown",
           "lastSeenAt": "2026-10-04T11:46:59.584Z",
-          "source": "passive-header"
+          "source": "claude-local"
         },
         {
           "id": "seven_day",
@@ -83,7 +83,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-04T10:51:22.605Z",
-          "source": "passive-header"
+          "source": "claude-local"
         },
         {
           "id": "seven_day_fable",
@@ -93,7 +93,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-04T11:46:58.782Z",
-          "source": "passive-header"
+          "source": "claude-local"
         }
       ],
       "cooldown": null
@@ -106,7 +106,7 @@
       "checkedAt": "2026-10-04T12:45:11.730Z",
       "lastSeenAt": "2026-10-04T12:45:11.730Z",
       "state": "unknown",
-      "source": "proxy-state",
+      "source": "codex-proxy",
       "routing": {
         "mode": "rotating",
         "active": true,
@@ -121,7 +121,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-04T12:31:59.061Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         },
         {
           "id": "weekly",
@@ -131,7 +131,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-04T12:31:59.061Z",
-          "source": "proxy-state"
+          "source": "codex-proxy"
         }
       ],
       "cooldown": null,

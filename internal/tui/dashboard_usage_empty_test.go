@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 func TestDashboardUsageEmptyAccounts(t *testing.T) {
@@ -15,11 +15,11 @@ func TestDashboardUsageEmptyAccounts(t *testing.T) {
 		for _, compact := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/compact=%v", state, compact), func(t *testing.T) {
 				model := usageFixture(t, "no-data")
-				account := model.usage.accounts[1].Account
+				account := model.usage.accounts[1].UsageAccount
 				account.State = state
-				for _, windows := range [][]usagefeed.Window{nil, {{Label: "5h", Status: usageUnknown}, {Label: "Weekly", Status: usageUnknown}}} {
+				for _, windows := range [][]protocol.UsageWindow{nil, {{Label: "5h", Status: usageUnknown}, {Label: "Weekly", Status: usageUnknown}}} {
 					account.Windows = windows
-					model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: []usagefeed.Account{account}})
+					model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{account}})
 					rows := model.usagePanel(54, 17, compact)
 					got := ansi.Strip(strings.Join(rows, "\n"))
 					want := "No quota reading · waits for traffic"
@@ -43,16 +43,16 @@ func TestDashboardUsageEmptyAccounts(t *testing.T) {
 func TestDashboardUsageEmptyRowsGoToDataAccounts(t *testing.T) {
 	for _, compact := range []bool{false, true} {
 		model := usageFixture(t, "normal")
-		empty := usageFixture(t, "no-data").usage.accounts[1].Account
+		empty := usageFixture(t, "no-data").usage.accounts[1].UsageAccount
 		empty.State = "disabled"
-		accounts := []usagefeed.Account{empty}
+		accounts := []protocol.UsageAccount{empty}
 		for index, observed := range model.usage.accounts {
-			account := observed.Account
+			account := observed.UsageAccount
 			account.Provider = "codex"
 			account.Label = fmt.Sprintf("reading-%d", index)
 			accounts = append(accounts, account)
 		}
-		model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: accounts})
+		model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: accounts})
 		budget := 19
 		if compact {
 			budget = 13
@@ -72,16 +72,16 @@ func TestDashboardUsageEmptyRowsGoToDataAccounts(t *testing.T) {
 
 func TestDashboardUsageHistoricDisabledWindow(t *testing.T) {
 	model := usageFixture(t, "normal")
-	account := model.usage.accounts[1].Account
+	account := model.usage.accounts[1].UsageAccount
 	account.State = "disabled"
 	old := model.now.Add(-24 * time.Hour)
 	reset := model.now.Add(94 * time.Hour)
 	used := 100.0
 	account.LastSeenAt = &old
-	account.Windows = []usagefeed.Window{{ID: "weekly", Label: "Weekly", UsedPercent: &used, LastSeenAt: &old, ResetsAt: &reset, Status: usageExhausted, Source: "proxy-state"}}
-	account = validatedUsageAccount(t, model, account)
+	account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", UsedPercent: &used, LastSeenAt: &old, ResetsAt: &reset, Status: usageExhausted, Source: "codex-proxy"}}
+	account = validatedUsageAccount(t, account)
 	for _, compact := range []bool{false, true} {
-		model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: []usagefeed.Account{account}})
+		model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{account}})
 		got := ansi.Strip(strings.Join(model.usagePanel(54, 17, compact), "\n"))
 		for _, want := range []string{"Weekly", "100%", "exhausted", "stale 1d", "resets"} {
 			if !strings.Contains(got, want) {
@@ -96,10 +96,10 @@ func TestDashboardUsageHistoricDisabledWindow(t *testing.T) {
 
 func TestDashboardUsageKnownResetWithoutPercentage(t *testing.T) {
 	model := usageFixture(t, "no-data")
-	account := model.usage.accounts[0].Account
+	account := model.usage.accounts[0].UsageAccount
 	reset := model.now.Add(94 * time.Hour)
-	account.Windows = []usagefeed.Window{{ID: "weekly", Label: "Weekly", Status: usageUnknown, ResetsAt: &reset, Source: "proxy-state"}}
-	account = validatedUsageAccount(t, model, account)
+	account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", Status: usageUnknown, ResetsAt: &reset, Source: "codex-proxy"}}
+	account = validatedUsageAccount(t, account)
 	for _, compact := range []bool{false, true} {
 		got := ansi.Strip(strings.Join(model.usageAccountWindows(projectUsageAccount(account, true), 50, compact), "\n"))
 		if !strings.Contains(got, "resets") || !strings.Contains(got, "3d") || strings.Contains(got, "0%") {
@@ -111,11 +111,11 @@ func TestDashboardUsageKnownResetWithoutPercentage(t *testing.T) {
 func TestDashboardUsageHistoricSourcesStayStale(t *testing.T) {
 	for _, source := range []string{"reset-order", "future-provider-cache"} {
 		model := usageFixture(t, "normal")
-		account := model.usage.accounts[0].Account
+		account := model.usage.accounts[0].UsageAccount
 		account.Windows[0].Source = source
-		account = validatedUsageAccount(t, model, account)
+		account = validatedUsageAccount(t, account)
 		for _, compact := range []bool{false, true} {
-			model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: []usagefeed.Account{account}})
+			model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{account}})
 			rows := model.usagePanel(54, 17, compact)
 			got := ansi.Strip(strings.Join(rows, "\n"))
 			if !strings.Contains(got, "stale 2m") || !strings.Contains(got, "20%") || model.usagePace(account.Windows[0]) != -1 {
@@ -127,22 +127,22 @@ func TestDashboardUsageHistoricSourcesStayStale(t *testing.T) {
 
 func TestDashboardUsageCredits(t *testing.T) {
 	for _, credits := range []struct {
-		value *usagefeed.Credits
+		value *protocol.UsageCredits
 		want  string
 	}{
 		{nil, ""},
-		{&usagefeed.Credits{Balance: 62500}, "Credits 62,500"},
-		{&usagefeed.Credits{Unlimited: true}, "Credits unlimited"},
-		{&usagefeed.Credits{}, "Credits 0"},
-		{&usagefeed.Credits{Balance: 1234.5}, "Credits 1,234.50"},
+		{&protocol.UsageCredits{Balance: 62500}, "Credits 62,500"},
+		{&protocol.UsageCredits{Unlimited: true}, "Credits unlimited"},
+		{&protocol.UsageCredits{}, "Credits 0"},
+		{&protocol.UsageCredits{Balance: 1234.5}, "Credits 1,234.50"},
 	} {
 		for _, fixture := range []string{"normal", "no-data"} {
 			for _, compact := range []bool{false, true} {
 				model := usageFixture(t, fixture)
-				account := model.usage.accounts[0].Account
+				account := model.usage.accounts[0].UsageAccount
 				account.Label = "sample"
 				account.Credits = credits.value
-				model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: []usagefeed.Account{account}})
+				model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{account}})
 				width := 54
 				if compact {
 					width = 40
@@ -193,9 +193,9 @@ func TestDashboardUsageHistoricCompactIdentityAndWindow(t *testing.T) {
 
 func TestDashboardUsageReviewReadableWindowProjection(t *testing.T) {
 	model := usageFixture(t, "normal")
-	account := model.usage.accounts[0].Account
+	account := model.usage.accounts[0].UsageAccount
 	weekly := account.Windows[1]
-	account.Windows = []usagefeed.Window{{Label: "Unobserved", Status: usageUnknown}, {Label: "Unknown", Status: usageUnknown}, weekly}
+	account.Windows = []protocol.UsageWindow{{Label: "Unobserved", Status: usageUnknown}, {Label: "Unknown", Status: usageUnknown}, weekly}
 	projected := projectUsageAccount(account, true)
 	model.usage = dashboardUsage{accounts: []dashboardUsageAccount{projected}, total: 1}
 	got := ansi.Strip(strings.Join(model.usagePanel(54, 17, false), "\n"))
@@ -258,11 +258,11 @@ func TestDashboardUsageReviewCompactStatusAndAge(t *testing.T) {
 
 func TestDashboardUsageReviewUnknownHistoricAgeExhaustion(t *testing.T) {
 	model := usageFixture(t, "normal")
-	account := model.usage.accounts[0].Account
+	account := model.usage.accounts[0].UsageAccount
 	reset := model.now.Add(94 * time.Hour)
-	account.Windows[1] = usagefeed.Window{ID: "weekly", Label: "Weekly", Status: usageExhausted, ResetsAt: &reset, Source: "reset-order"}
-	account = validatedUsageAccount(t, model, account)
-	model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: []usagefeed.Account{account}})
+	account.Windows[1] = protocol.UsageWindow{ID: "weekly", Label: "Weekly", Status: usageExhausted, ResetsAt: &reset, Source: "reset-order"}
+	account = validatedUsageAccount(t, account)
+	model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{account}})
 	got := ansi.Strip(strings.Join(model.usagePanel(54, 17, false), "\n"))
 	if !strings.Contains(got, "exhausted") || !strings.Contains(got, "stale · age unknown") || !strings.Contains(got, "resets 3d 22h") {
 		t.Fatal("unknown-age historic quota lost its used-up status", got)
@@ -270,12 +270,12 @@ func TestDashboardUsageReviewUnknownHistoricAgeExhaustion(t *testing.T) {
 }
 
 func TestDashboardUsageReviewEmptyCreditsAwaitTraffic(t *testing.T) {
-	for _, credits := range []*usagefeed.Credits{{Balance: 62500}, {Unlimited: true}} {
+	for _, credits := range []*protocol.UsageCredits{{Balance: 62500}, {Unlimited: true}} {
 		for _, width := range []int{54, 40} {
 			model := usageFixture(t, "no-data")
-			account := model.usage.accounts[0].Account
+			account := model.usage.accounts[0].UsageAccount
 			account.Credits = credits
-			model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: []usagefeed.Account{account}})
+			model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{account}})
 			rows := model.usagePanel(width, 17, width == 40)
 			got := ansi.Strip(strings.Join(rows, "\n"))
 			if len(rows) != 4 || !strings.Contains(got, "traffic") || !strings.Contains(got, usageCredits(credits)) {

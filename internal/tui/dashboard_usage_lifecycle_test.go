@@ -2,13 +2,13 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"io"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/shaul/mesh/internal/cli"
-	"github.com/shaul/mesh/internal/usagefeed"
 )
 
 func TestDashboardUsageWatcherStopsWithDashboard(t *testing.T) {
@@ -24,12 +24,11 @@ func TestDashboardUsageWatcherStopsWithDashboard(t *testing.T) {
 			close(hostStopped)
 			return nil
 		},
-		UsageWatch: func(ctx context.Context, publish func(cli.DashboardUsageUpdate)) error {
+		UsageWatch: func(ctx context.Context, publish func(cli.DashboardUsageUpdate)) {
 			close(usageStarted)
-			publish(cli.DashboardUsageUpdate{Generation: 1, Enabled: true, State: "enabled", Result: usagefeed.Result{Failing: true}})
+			publish(cli.DashboardUsageUpdate{Err: errors.New("collector offline")})
 			<-ctx.Done()
 			close(usageStopped)
-			return nil
 		},
 	}
 	if err := runDashboard(ctx, input, io.Discard, tea.WithWindowSize(160, 45)); err != nil {
@@ -52,10 +51,14 @@ func TestDashboardUsagePublicationsWaitForClockFrame(t *testing.T) {
 	model.frame = model.render()
 	previous := model.View().Content
 	for _, failing := range []bool{true, false} {
-		next, _ := model.Update(dashboardUsageMsg{Generation: 1, Enabled: true, State: "enabled", Result: usagefeed.Result{Failing: failing}})
+		var err error
+		if failing {
+			err = errors.New("collector offline")
+		}
+		next, _ := model.Update(dashboardUsageMsg{Err: err})
 		model = next.(dashboardModel)
 		if model.View().Content != previous {
-			t.Fatal("feed publication repainted between clock frames")
+			t.Fatal("quota publication repainted between clock frames")
 		}
 	}
 }

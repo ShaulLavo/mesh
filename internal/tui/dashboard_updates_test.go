@@ -1,62 +1,41 @@
 package tui
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/shaul/mesh/internal/cli"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
-func TestConfigurationRendererGenerationReset(t *testing.T) {
+func TestDashboardUsageRetainsDisplayUntilCollectorReplies(t *testing.T) {
 	model := usageFixture(t, "normal")
-	account := model.usage.accounts[0].Account
-	account.Label = "Source A"
+	account := model.usage.accounts[0].UsageAccount
+	account.Label = "First reading"
 	observed := model.now.Add(-18 * time.Minute)
 	account.LastSeenAt = &observed
-	a := cli.DashboardUsageUpdate{Generation: 1, Enabled: true, State: "enabled", Digest: strings.Repeat("a", 64), Result: usagefeed.Result{Revision: 1, Snapshot: &usagefeed.Snapshot{GeneratedAt: model.now, Accounts: []usagefeed.Account{account}}}}
-	next, _ := model.Update(dashboardUsageMsg(a))
-	model = next.(dashboardModel)
-	next, _ = model.Update(dashboardTickMsg(model.now))
-	model = next.(dashboardModel)
-
-	if !strings.Contains(ansi.Strip(model.View().Content), "Source A") {
-		t.Fatal("A never rendered")
+	report := protocol.UsageReport{GeneratedAt: model.now, Accounts: []protocol.UsageAccount{account}}
+	model.applyUsage(cli.DashboardUsageUpdate{Report: &report})
+	model.applyUsage(cli.DashboardUsageUpdate{Err: errors.New("collector unreachable")})
+	frame := ansi.Strip(model.render())
+	if !strings.Contains(frame, "collector unavailable") || !strings.Contains(frame, "First reading") {
+		t.Fatal("an offline collector erased its previous dashboard reading")
 	}
-	account.Label = "Source B"
-	account.Windows[0].UsedPercent = nil
-	b := a
-	b.Generation = 2
-	b.Digest = strings.Repeat("b", 64)
-	b.Result.Snapshot = &usagefeed.Snapshot{GeneratedAt: model.now, Accounts: []usagefeed.Account{account}}
-	next, _ = model.Update(dashboardUsageMsg(b))
-	model = next.(dashboardModel)
-	next, _ = model.Update(dashboardTickMsg(model.now))
-	model = next.(dashboardModel)
-	frame := ansi.Strip(model.View().Content)
-	if !strings.Contains(frame, "Source B") || strings.Contains(frame, "Source A") {
-		t.Fatal(frame)
+	report.Accounts[0].Label = "Settled reading"
+	report.Accounts[0].Windows[0].UsedPercent = nil
+	model.applyUsage(cli.DashboardUsageUpdate{Report: &report})
+	frame = ansi.Strip(model.render())
+	if !strings.Contains(frame, "Settled reading") || strings.Contains(frame, "First reading") || strings.Contains(frame, "collector unavailable") {
+		t.Fatal("the settled reading did not replace the offline display")
 	}
 	if model.usage.accounts[0].Windows[0].UsedPercent != nil || !model.usage.accounts[0].LastSeenAt.Equal(observed) {
 		t.Fatal("unknown quota or upstream time was replaced")
 	}
-
-	next, _ = model.Update(dashboardUsageMsg(a))
-	model = next.(dashboardModel)
-	if model.usageGeneration != 2 || model.usage.accounts[0].Label != "Source B" {
-		t.Fatal("delayed A replaced B")
-	}
-	for index, state := range []string{"disabled", "enabled", "invalid", "enabled"} {
-		update := cli.DashboardUsageUpdate{Generation: uint64(index + 3), Enabled: state == "enabled", State: state, Digest: strings.Repeat("c", 64)}
-		next, _ = model.Update(dashboardUsageMsg(update))
-		model = next.(dashboardModel)
-		next, _ = model.Update(dashboardTickMsg(model.now))
-		model = next.(dashboardModel)
-		if model.usage.total != 0 || model.usageEnabled != (state != "disabled") {
-			t.Fatalf("reset %s retained previous quota", state)
-		}
-
+	model.applyUsage(cli.DashboardUsageUpdate{Report: &protocol.UsageReport{}})
+	if model.usageEnabled || model.usage.total != 0 {
+		t.Fatal("a disabled collector retained quota")
 	}
 }

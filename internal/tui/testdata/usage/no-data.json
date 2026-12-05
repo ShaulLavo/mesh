@@ -10,7 +10,7 @@
       "checkedAt": null,
       "lastSeenAt": null,
       "state": "no-data",
-      "source": "passive-header",
+      "source": "claude-local",
       "routing": {
         "mode": "single",
         "active": null,
@@ -27,7 +27,7 @@
       "checkedAt": null,
       "lastSeenAt": null,
       "state": "no-data",
-      "source": "proxy-state",
+      "source": "codex-proxy",
       "routing": {
         "mode": "rotating",
         "active": null,
@@ -44,7 +44,7 @@
       "checkedAt": null,
       "lastSeenAt": null,
       "state": "no-data",
-      "source": "proxy-state",
+      "source": "codex-proxy",
       "routing": {
         "mode": "rotating",
         "active": null,

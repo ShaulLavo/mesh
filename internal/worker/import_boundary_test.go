@@ -47,7 +47,7 @@ func TestWorkerImportBoundary(t *testing.T) {
 func workerForbiddenImport(path string) bool {
 	for _, name := range []string{
 		"daemon", "transport", "identity", "storage", "tailnet", "sshd", "sshfs", "cli", "tui",
-		"apps", "webauth", "dnsname", "fleetshare", "update", "updateinstall", "updatebootstrap", "wakeclient", "usagefeed",
+		"apps", "webauth", "dnsname", "fleetshare", "update", "updateinstall", "updatebootstrap", "wakeclient", "usage",
 	} {
 		forbidden := workerModulePrefix + "internal/" + name
 		if path == forbidden || strings.HasPrefix(path, forbidden+"/") {

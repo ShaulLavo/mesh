@@ -112,7 +112,7 @@ func (a *application) runConfiguredDashboard(ctx context.Context, wall bool, ove
 	dial := dashboardControlDialer(localID, socket, a.dependencies.DialControl)
 	monitor := dashboardMonitor{records: records, localID: localID, watcher: NewStateWatcher(dial), cache: cache}
 	input := DashboardInput{Privacy: a.privacy, Wall: wall, Theme: theme, Watch: monitor.Run}
-	input.UsageWatch = newDashboardFeedWatcher().Run
+	input.UsageWatch = a.dashboardUsageWatch()
 	for _, record := range records {
 		input.Hosts = append(input.Hosts, dashboardHost(record, localID))
 	}
