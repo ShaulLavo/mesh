@@ -64,3 +64,29 @@ func TestStopNowUsesTheGroupOwner(t *testing.T) {
 		t.Fatal("out-of-band stop did not kill the group")
 	}
 }
+
+func TestObservedDrainKeepsUnreadBytesAfterIdleCutoff(t *testing.T) {
+	stream := &stream{observe: func([]byte) {}, done: make(chan struct{})}
+	old := monotonic() - int64(drainSilence+time.Second)
+	stream.lastRead.Store(old)
+	hard, stop := make(chan struct{}), make(chan struct{})
+	defer close(stop)
+	exited := make(chan bool, 1)
+	go func() { exited <- stream.awaitQuiet(hard, stop, old) }()
+	// Model a reader that finishes its buffered work after the ordinary
+	// silence cutoff. No duration is asserted for guarded execution itself.
+	select {
+	case result := <-exited:
+		t.Fatalf("idle cutoff finished an observed stream: ended=%v", result)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(stream.done)
+	select {
+	case result := <-exited:
+		if !result {
+			t.Fatal("observed stream did not drain to EOF")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("observed drain did not finish")
+	}
+}

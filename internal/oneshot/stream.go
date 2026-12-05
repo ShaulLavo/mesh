@@ -176,6 +176,9 @@ func (g *cutGate) kill() { g.killOnce.Do(func() { close(g.killed) }) }
 // awaitQuiet reports whether the stream ended by itself before it was
 // silent for drainSilence, the total drain ended, or the run was cancelled.
 func (s *stream) awaitQuiet(hard, stop <-chan struct{}, start int64) bool {
+	if s.observe != nil {
+		return s.awaitObservedEnd(hard, stop)
+	}
 	for {
 		wait := drainSilence - s.silentFor(start)
 		if wait <= 0 {
@@ -194,6 +197,19 @@ func (s *stream) awaitQuiet(hard, stop <-chan struct{}, start int64) bool {
 			return ended(s.done)
 		case <-timer.C:
 		}
+	}
+}
+
+// An idle reader can still have buffered auth evidence to inspect after
+// the leader exits. Observed streams use the hard drain bound, not silence.
+func (s *stream) awaitObservedEnd(hard, stop <-chan struct{}) bool {
+	select {
+	case <-s.done:
+		return true
+	case <-hard:
+		return ended(s.done)
+	case <-stop:
+		return ended(s.done)
 	}
 }
 
