@@ -382,15 +382,6 @@ jobs:
           python3 -B integration/helpers/native_enrollment_test.py
       - name: Verify CI download failure fixtures
         run: python3 scripts/test-ci-downloads.py
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.4.0
-        with:
-          node-version: 24
-      - name: Verify the pinned bridge and signed release assets
-        run: |
-          root=$(mktemp -d "$RUNNER_TEMP/mesh-bridge-check.XXXXXX")
-          trap 'rm -rf -- "$root"' EXIT
-          go build -o "$root/mesh-update-assets" ./cmd/mesh-update-assets
-          node scripts/fixtures/legacy-bridge/check.mts "$root/mesh-update-assets"
       - name: Install pinned ShellCheck, Ruff, and Lefthook
         timeout-minutes: 8
         run: |

@@ -144,46 +144,35 @@ check_source_contract() {
   does_not_contain .github/workflows/release.yml 'schedule'
   does_not_contain .github/workflows/release.yml 'cron'
   does_not_contain .github/workflows/release.yml 'repository_dispatch'
-  contains .github/workflows/release.yml 'workflow_dispatch:'
   does_not_contain .github/workflows/release.yml 'workflow_call:'
-  contains .github/workflows/release.yml 'queue: max'
-  contains .github/workflows/release.yml "WORKFLOW_SHA: \${{ github.sha }}"
+  contains .github/workflows/release.yml 'workflow_dispatch:'
+  contains .github/workflows/release.yml 'dry_run:'
+  contains .github/workflows/release.yml '!inputs.dry_run'
+  contains .github/workflows/release.yml 'group: mesh-release'
+  contains .github/workflows/release.yml 'cancel-in-progress: false'
   contains .github/workflows/release.yml 'checks: read'
-  contains .github/workflows/release.yml 'contents: write'
+  contains .github/workflows/release.yml "github.ref == 'refs/heads/main' && github.actor == 'ShaulLavo' && github.triggering_actor == 'ShaulLavo'"
   contains .github/workflows/release.yml 'args: release --clean --skip=publish'
-  contains .github/workflows/release.yml 'scripts/reserve-release.sh'
-  contains .github/workflows/release.yml "SOURCE_SHA: \${{ github.sha }}"
-  does_not_contain .github/workflows/release.yml 'inputs.source_sha'
+  contains .github/workflows/release.yml './scripts/check-packaging.sh dist'
+  contains .github/workflows/release.yml 'environment: mesh-release'
+  contains .github/workflows/release.yml "MESH_UPDATE_SIGNING_KEY: \${{ secrets.MESH_UPDATE_SIGNING_KEY }}"
+  contains .github/workflows/release.yml "MESH_UPDATE_PUBLIC_KEY: \${{ vars.MESH_UPDATE_PUBLIC_KEY }}"
+  for step in reserve stage probe publish cask; do
+    contains .github/workflows/release.yml "scripts/release.sh $step"
+  done
+  contains scripts/release.sh 'actions/workflows/ci.yml/runs'
+  contains scripts/release.sh 'Complete CI gate'
+  contains scripts/release.sh 'git merge-base --is-ancestor'
+  contains scripts/release.sh 'openssl pkeyutl -sign -rawin'
+  contains scripts/release.sh "verify \"\$tag\" \"\$work\" \"\$work\""
+  contains scripts/release.sh 'gh secret set MESH_UPDATE_SIGNING_KEY --env mesh-release'
   contains .github/workflows/ci.yml 'scripts/prove-signed-successor.py'
   for installer in scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh; do
     does_not_contain "$installer" 'prepare-updates'
     does_not_contain "$installer" 'installation-check --service-kind'
   done
-  contains .github/workflows/release.yml 'e18ba83d8432fff9aa5355cccca7ae624bc441ab'
-  contains .github/workflows/release.yml 'mesh-legacy-bridge-publication'
-  contains .github/workflows/release.yml 'seal-bridge'
-  contains .github/workflows/release.yml 'actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4'
-  contains .github/workflows/release.yml 'id-token: write'
-  contains .github/workflows/release.yml 'attestations: write'
-  contains .github/workflows/release.yml 'artifact-metadata: write'
-  contains .github/workflows/release.yml 'gh attestation verify'
-  contains .github/workflows/release.yml '--source-ref refs/heads/main --deny-self-hosted-runners'
-  contains .github/workflows/update-proofs.yml 'scripts/build-source-release-tools.sh'
-  contains .github/workflows/release.yml 'scripts/prepare-release-documents.py'
-  contains .github/workflows/release.yml 'scripts/upload-signed-draft.py'
-  contains .github/workflows/release.yml "\"\$signer\" refresh \"\$MESH_RELEASE_TRUST_CACHE\""
-  contains .github/workflows/release.yml "\"\$signer\" wrap"
-  contains .github/workflows/release.yml "\"\$signer\" verify"
-  contains .github/workflows/release.yml 'verify-metadata dist/mesh-update.json dist/mesh-update.sig.json dist/mesh-release.json'
-  contains .github/workflows/release.yml 'scripts/finalize-release.sh'
-  contains .github/workflows/release.yml 'Reconcile published Cask'
-  contains scripts/reserve-release.sh 'scripts/plan-release.sh'
-  contains scripts/reserve-release.sh 'Complete CI gate'
-  scripts/test-plan-release.sh
-  scripts/test-reserve-release.sh
-  bash scripts/test-finalize-release.sh
+  bash scripts/test-release.sh
   bash scripts/test-ci-status.sh
-  python3 -B scripts/test-paged-listing.py
   MESH_SHORT_TMP=${TMPDIR:-/tmp} python3 -B scripts/bench/test_ssh_command.py
 
   [[ -x integration/reboot_simulation.sh ]] || fail 'reboot_simulation.sh is not executable'
