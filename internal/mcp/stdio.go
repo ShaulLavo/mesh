@@ -40,11 +40,12 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	activeShutdownGates.Store(server, gate)
 	defer activeShutdownGates.Delete(server)
 
-	var cleanEOF atomic.Bool
+	var cleanEOF, sawBatch atomic.Bool
 	reader := &batchGuardReader{
 		inner:           stdin,
 		batchDisallowed: &gate.batchDisallowed,
 		cleanEOF:        &cleanEOF,
+		sawBatch:        &sawBatch,
 		onReadStop:      cancelWriter,
 	}
 	writer := newCancelableWriter(writerCtx, stdout, triggerShutdown)
@@ -76,6 +77,12 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	case waitErr := <-ssClosed:
 		triggerShutdown()
 		_ = writer.Close()
+		// The SDK answers a read error with a reply that the canceled writer
+		// refuses, and may report that write instead of the read. The batch is
+		// the cause either way.
+		if sawBatch.Load() {
+			return fmt.Errorf("mcp: serve stdio: %w", errBatchDisallowed)
+		}
 		if writeErr := writer.writeError(); writeErr != nil {
 			return fmt.Errorf("mcp: serve stdio: %w", writeErr)
 		}
@@ -203,6 +210,7 @@ type batchGuardReader struct {
 	inner           io.ReadCloser
 	batchDisallowed *atomic.Bool
 	cleanEOF        *atomic.Bool
+	sawBatch        *atomic.Bool
 	onReadStop      func()
 
 	depth      int
@@ -219,6 +227,7 @@ func (r *batchGuardReader) Read(p []byte) (int, error) {
 	}
 	n, err := r.inner.Read(p)
 	if n > 0 && r.hasDisallowedBatch(p[:n]) {
+		r.sawBatch.Store(true)
 		r.onReadStop()
 		return 0, errBatchDisallowed
 	}
