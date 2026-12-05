@@ -69,8 +69,8 @@ def check_release_cadence(ci, release):
     assert [a or b or c for a, b, c in events] == ["workflow_dispatch"], \
         "release.yml must trigger only on workflow_dispatch; releases happen only when the owner asks"
     assert "cron:" not in triggers, "release.yml must not carry a cron schedule"
-    assert "\nconcurrency:\n  group: mesh-release\n  cancel-in-progress: false\n" in release, \
-        "release.yml must serialize releases without cancelling a running one"
+    assert "\nconcurrency:\n  group: mesh-release\n  queue: max\n\n" in release, \
+        "release.yml must serialize releases without replacing pending dispatches"
     build = workflow_job(release, "build")
     assert re.findall(r"^    if: (.+)$", build, re.M) == [RESERVE_GUARD], \
         "release reservation must run only on refs/heads/main for the owner"
@@ -126,7 +126,8 @@ def check_mutations(ci, release):
         release.replace("  workflow_dispatch:\n", "  'schedule':\n    - 'cron': '0 2,10,18 * * *'\n  workflow_dispatch:\n", 1),
         release.replace("  workflow_dispatch:\n", "  \"schedule\":\n    - cron: '0 2,10,18 * * *'\n  workflow_dispatch:\n", 1),
         release.replace("  workflow_dispatch:\n", "  repository_dispatch:\n  workflow_dispatch:\n", 1),
-        release.replace("  cancel-in-progress: false\n", "  cancel-in-progress: true\n", 1),
+        release.replace("  queue: max\n", "  queue: single\n", 1),
+        release.replace("  queue: max\n", "  queue: max\n  cancel-in-progress: true\n", 1),
         release.replace(f"    if: {RESERVE_GUARD}\n", "", 1),
         release.replace(" && github.actor == 'ShaulLavo'", "", 1),
         release.replace(f"      {RESERVE_GUARD} &&", "      true &&", 1),

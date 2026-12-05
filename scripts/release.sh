@@ -248,42 +248,64 @@ sign_manifest() {
   [[ $(wc -c <"$work/$update_signature") -eq 64 ]] || fail 'the signature is not a raw 64-byte Ed25519 signature'
 }
 
-require_exact_assets() {
-  local actual expected
-  actual=$(gh release view "$1" --repo "$repository" --json assets --jq '.assets[].name' | LC_ALL=C sort)
-  expected=$(printf '%s\n' mesh.rb "${package_assets[@]}" "${raw_assets[@]}" "$update_manifest" "$update_signature" | LC_ALL=C sort)
-  [[ $actual == "$expected" ]] || fail "draft $1 assets are:
-$actual
-want:
-$expected"
+release_assets() {
+  gh api --paginate --slurp "repos/$repository/releases/$1/assets?per_page=100" |
+    jq -c 'add | sort_by(.name) | map({id,name,state,digest})'
+}
+
+local_asset_digests() {
+  local file digest
+  for file in "$@"; do
+    digest=$(sha256 "$file") || return 1
+    printf '%s\tsha256:%s\n' "${file##*/}" "$digest"
+  done
+}
+
+require_asset_seal() {
+  local release_id=$1 before=$2 after actual expected previous_ids current_ids
+  shift 2
+  expected=$(local_asset_digests "$@" | LC_ALL=C sort)
+  after=$(release_assets "$release_id")
+  actual=$(jq -er '
+    if all(.[]; .state == "uploaded" and (.id | type == "number" and . > 0))
+    then .[] | [.name, .digest] | @tsv
+    else error("asset seal has an incomplete upload") end' <<<"$after" | LC_ALL=C sort)
+  [[ $actual == "$expected" ]] || fail 'draft asset seal differs from the verified files'
+  local select_ids="map(select(.name != \$signature) | [.name, .id])"
+  previous_ids=$(jq -c --arg signature "$update_signature" "$select_ids" <<<"$before")
+  current_ids=$(jq -c --arg signature "$update_signature" "$select_ids" <<<"$after")
+  [[ $current_ids == "$previous_ids" ]] || fail 'draft asset seal differs from the original asset IDs'
 }
 
 publish() {
   [[ $# -eq 4 ]] || usage
-  local tag=$1 source=$2 manifest_sha=$3 packages_sha=$4 draft actual
+  local tag=$1 source=$2 manifest_sha=$3 packages_sha=$4 draft actual release_info release_id before
   require_sha "$source"
   fetch_history
   read_latest
   [[ $(tag_commit "$tag") == "$source" ]] || fail "tag $tag does not name $source"
-  draft=$(release_is_draft "$tag")
+  release_info=$(gh release view "$tag" --repo "$repository" --json databaseId,isDraft --jq '[.databaseId, .isDraft] | @tsv')
+  IFS=$'\t' read -r release_id draft <<<"$release_info"
   if [[ $draft == false ]]; then
     printf 'release: %s is already published\n' "$tag"
     return
   fi
-  [[ $draft == true ]] || fail "could not confirm $tag is a draft"
+  [[ $draft == true && $release_id =~ ^[1-9][0-9]*$ ]] || fail "could not confirm $tag is a draft with a release ID"
   require_successor "$source"
   version_newer "$tag" "$latest_tag" || fail "$tag does not advance the latest release $latest_tag"
   require_trusted_key
   make_work
-  download "$tag" "$work" "$update_manifest" "${raw_assets[@]}" mesh.rb "${package_assets[@]}"
+  local names=("$update_manifest" "${raw_assets[@]}" mesh.rb "${package_assets[@]}")
+  before=$(release_assets "$release_id")
+  download "$tag" "$work" "${names[@]}"
   require_manifest "$work/$update_manifest" "$manifest_sha"
   actual=$(package_digest "$work/mesh.rb" "${package_assets[@]/#/$work/}")
   [[ $actual == "$packages_sha" ]] || fail "draft $tag packages differ from the ones this run built"
   sign_manifest "$work"
   "${MESH_UPDATE_ASSETS:?set MESH_UPDATE_ASSETS to the mesh-update-assets binary}" verify "$tag" "$work" "$work"
   gh release upload "$tag" --repo "$repository" --clobber "$work/$update_signature"
-  require_exact_assets "$tag"
-  gh release edit "$tag" --repo "$repository" --draft=false --latest --verify-tag
+  require_asset_seal "$release_id" "$before" "${names[@]/#/$work/}" "$work/$update_signature"
+  gh api --method PATCH "repos/$repository/releases/$release_id" -F draft=false -f make_latest=true --jq .html_url
   printf 'release: published %s from %s\n' "$tag" "$source"
 }
 
@@ -308,40 +330,42 @@ cask() {
 }
 
 update_cask_branch() {
-  local checkout=$1 cask_file=$2 tag=$3 old=
-  git -C "$checkout" config user.name github-actions
-  git -C "$checkout" config user.email github-actions@users.noreply.github.com
-  if [[ -n $(git -C "$checkout" ls-remote --heads origin "refs/heads/$cask_branch") ]]; then
-    git -C "$checkout" fetch -q origin "refs/heads/$cask_branch:refs/remotes/origin/$cask_branch"
-    old=$(git -C "$checkout" rev-parse "origin/$cask_branch")
+  local checkout=$1 cask_file=$2 tag=$3 old='' remote tree
+  git -C "$checkout" config user.name github-actions || return 1
+  git -C "$checkout" config user.email github-actions@users.noreply.github.com || return 1
+  remote=$(git -C "$checkout" ls-remote --branches origin "refs/heads/$cask_branch") || return 1
+  if [[ -n $remote ]]; then
+    git -C "$checkout" fetch -q origin "refs/heads/$cask_branch:refs/remotes/origin/$cask_branch" || return 1
+    old=$(git -C "$checkout" rev-parse "origin/$cask_branch") || return 1
     [[ $(git -C "$checkout" diff --name-only "origin/main...$old") == Casks/mesh.rb ]] ||
       fail "$cask_branch contains changes outside Casks/mesh.rb; delete the branch on GitHub and rerun the publish job"
   fi
-  mkdir -p "$checkout/Casks"
-  cp "$cask_file" "$checkout/Casks/mesh.rb"
-  git -C "$checkout" add Casks/mesh.rb
-  if [[ -n $old && $(git -C "$checkout" write-tree) == $(git -C "$checkout" rev-parse "$old^{tree}") ]] &&
+  mkdir -p "$checkout/Casks" || return 1
+  cp "$cask_file" "$checkout/Casks/mesh.rb" || return 1
+  git -C "$checkout" add Casks/mesh.rb || return 1
+  tree=$(git -C "$checkout" write-tree) || return 1
+  if [[ -n $old && $tree == $(git -C "$checkout" rev-parse "$old^{tree}") ]] &&
     git -C "$checkout" merge-base --is-ancestor origin/main "$old"; then
     printf '%s\n' "$old"
     return
   fi
-  git -C "$checkout" commit -qm "Brew cask update for mesh version $tag"
-  git -C "$checkout" push -q --force-with-lease="refs/heads/$cask_branch:$old" origin "HEAD:refs/heads/$cask_branch"
+  git -C "$checkout" commit -qm "Brew cask update for mesh version $tag" || return 1
+  git -C "$checkout" push -q --force-with-lease="refs/heads/$cask_branch:$old" origin "HEAD:refs/heads/$cask_branch" || return 1
   git -C "$checkout" rev-parse HEAD
 }
 
 # Dispatch CI without waiting for approval of the bot-created PR's workflow.
 hand_off_cask_pr() {
-  local tag=$1 head=$2 pr title body identity draft run auto_merge
+  local tag=$1 head=$2 pr existing title body identity draft run auto_merge
   title="Update Cask for $tag"
   body="## Quick summary
 
 Update the Homebrew Cask to the published Mesh $tag release. This standing PR receives newer releases while CI is pending."
-  pr=$(gh pr list --repo "$repository" --head "$cask_branch" --base main --state open --json number --jq '.[0].number // empty')
+  existing=$(gh api --method GET "repos/$repository/pulls" -f head="${repository%/*}:$cask_branch" \
+    -f base=main -f state=open --jq '.[0].number // empty')
+  pr=$existing
   if [[ -z $pr ]]; then
     pr=$(gh pr create --repo "$repository" --head "$cask_branch" --base main --title "$title" --body "$body")
-  else
-    gh pr edit "$pr" --repo "$repository" --title "$title" --body "$body"
   fi
   [[ -n $pr ]] || fail "no PR found for $cask_branch"
   identity=$(gh pr view "$pr" --repo "$repository" --json headRepository,baseRefName,headRefName,headRefOid,isCrossRepository \
@@ -354,6 +378,9 @@ Update the Homebrew Cask to the published Mesh $tag release. This standing PR re
     true) fail "Cask PR $pr is a draft; mark it ready for review on GitHub and rerun the publish job" ;;
     *) fail "unexpected draft state for Cask PR $pr: $draft" ;;
   esac
+  if [[ -n $existing ]]; then
+    gh pr edit "$pr" --repo "$repository" --title "$title" --body "$body"
+  fi
   run=$(gh run list --repo "$repository" --workflow ci.yml --branch "$cask_branch" --commit "$head" \
     --event workflow_dispatch --limit 1 --json status,conclusion --jq '.[0] // empty')
   if [[ -z $run ]] || jq -e '.status == "completed" and .conclusion != "success"' <<<"$run" >/dev/null; then

@@ -83,13 +83,46 @@ option() {
   done
   return 1
 }
+seal_inventory() {
+  local root=$1 file name id digest
+  for file in "$root"/assets/*; do
+    name=${file##*/}
+    id=$(cksum <<<"$name" | cut -d' ' -f1)
+    if [[ $name == mesh.rb && -f $root/replaced-id ]]; then id=$((id + 1)); fi
+    digest=$(sha256sum "$file" | cut -d' ' -f1)
+    jq -cn --argjson id "$id" --arg name "$name" --arg digest "sha256:$digest" \
+      '{id:$id, name:$name, state:"uploaded", digest:$digest}'
+  done | jq -sc '[.]'
+}
+fake_api_method() {
+  case "$3 $4" in
+    'GET repos/ShaulLavo/mesh/pulls')
+      [[ $(option -f "$@") == head=ShaulLavo:automation/cask-updates ]]
+      [[ ${FAIL_LIST:-0} == 0 ]] || { echo 'list API failed' >&2; exit 1; }
+      [[ ! -f $GH_STATE/pr ]] || echo 17 ;;
+    'PATCH repos/ShaulLavo/mesh/releases/99')
+      [[ $* == *'-F draft=false -f make_latest=true'* ]]
+      tag=$(cat "$GH_STATE/seal-tag")
+      echo false >"$GH_STATE/releases/$tag/draft"
+      echo "$tag" >"$GH_STATE/latest" ;;
+    'POST repos/ShaulLavo/mesh/statuses/'*)
+      head=$(cat "$GH_STATE/pr.validated")
+      [[ $* == "api --method POST repos/ShaulLavo/mesh/statuses/$head -f context=Complete CI gate -f state=pending -f description=Waiting for dispatched CI" ]]
+      [[ ${FAIL_STATUS:-0} == 0 ]] || { echo 'status API failed' >&2; exit 1; } ;;
+    *) echo "unexpected gh API method: $*" >&2; exit 1 ;;
+  esac
+}
 if [[ $1 == api && $2 == --paginate ]]; then
   shift 2
+  if [[ $1 == --slurp ]]; then shift; fi
   set -- api "$@"
   paginated=true
 fi
 case "$1 $2" in
   'api repos/ShaulLavo/mesh/releases/latest') cat "$GH_STATE/latest" ;;
+  'api repos/ShaulLavo/mesh/releases/99/assets?per_page=100')
+    [[ ${paginated:-false} == true ]]
+    seal_inventory "$GH_STATE/releases/$(cat "$GH_STATE/seal-tag")" ;;
   'api repos/ShaulLavo/mesh/actions/workflows/ci.yml/runs?'*)
     commit=$(sed -n 's/.*head_sha=\([0-9a-f]*\).*/\1/p' <<<"$2")
     if grep -Fqx "$commit" <<<"${GREEN_SHAS:-}"; then echo 1; fi ;;
@@ -103,16 +136,15 @@ case "$1 $2" in
       [[ $(cat "$release/draft") == true ]] || continue
       printf '%s\t%s\n' "${release##*/}" "$(cat "$release/target")"
     done ;;
-  'api --method')
-    head=$(cat "$GH_STATE/pr.validated")
-    [[ $* == "api --method POST repos/ShaulLavo/mesh/statuses/$head -f context=Complete CI gate -f state=pending -f description=Waiting for dispatched CI" ]]
-    [[ ${FAIL_STATUS:-0} == 0 ]] || { echo 'status API failed' >&2; exit 1; } ;;
+  'api --method') fake_api_method "$@" ;;
   'release view')
     [[ ${FAIL_RELEASE_API:-0} == 0 ]] || { echo 'release API failed' >&2; exit 1; }
     [[ -d $release ]] || { echo 'release not found' >&2; exit 1; }
     case $(option --json "$@") in
       isDraft) cat "$release/draft" ;;
-      assets) ls "$release/assets" ;;
+      databaseId,isDraft)
+        echo "$3" >"$GH_STATE/seal-tag"
+        printf '99\t%s\n' "$(cat "$release/draft")" ;;
       *) exit 1 ;;
     esac ;;
   'release create')
@@ -128,7 +160,12 @@ case "$1 $2" in
     for file in "${@:4}"; do
       [[ $file == -* || $previous == --repo ]] || cp "$file" "$release/assets/"
       previous=$file
-    done ;;
+    done
+    [[ $previous == */mesh-update-v2.sig ]] || exit 0
+    case ${REPLACE_AFTER_SIGN:-} in
+      bytes) echo replaced >"$release/assets/mesh.rb" ;;
+      id) touch "$release/replaced-id" ;;
+    esac ;;
   'release download')
     directory=$(option --dir "$@")
     previous=
@@ -136,14 +173,7 @@ case "$1 $2" in
       if [[ $previous == --pattern ]]; then cp "$release/assets/$argument" "$directory/"; fi
       previous=$argument
     done ;;
-  'release edit')
-    [[ $* == *'--draft=false --latest'* ]]
-    echo false >"$release/draft"
-    echo "$3" >"$GH_STATE/latest" ;;
   'auth setup-git') ;;
-  'pr list')
-    [[ ${FAIL_LIST:-0} == 0 ]] || { echo 'list API failed' >&2; exit 1; }
-    [[ ! -f $GH_STATE/pr ]] || echo 17 ;;
   'pr create') touch "$GH_STATE/pr"; echo 17 ;;
   'pr edit') [[ $* == *"--title Update Cask for $(cat "$GH_STATE/latest")"* ]] ;;
   'pr view')
@@ -294,9 +324,13 @@ check_publish_refusals() {
   expect_failure 'packages differ from the ones this run built' release publish "$tag" "$source_sha" "$manifest_sha" "$packages_sha"
   cp "$test_root/dist/homebrew/Casks/mesh.rb" "$state/releases/$tag/assets/mesh.rb"
   cp "$test_root/junk" "$state/releases/$tag/assets/junk"
-  expect_failure 'draft v0.1.3 assets are' release publish "$tag" "$source_sha" "$manifest_sha" "$packages_sha"
+  expect_failure 'draft asset seal differs from the verified files' release publish "$tag" "$source_sha" "$manifest_sha" "$packages_sha"
   rm "$state/releases/$tag/assets/junk"
   expect_failure 'upload API failed' release_env FAIL_UPLOAD=1 publish "$tag" "$source_sha" "$manifest_sha" "$packages_sha"
+  expect_failure 'draft asset seal differs from the verified files' release_env REPLACE_AFTER_SIGN=bytes publish "$tag" "$source_sha" "$manifest_sha" "$packages_sha"
+  cp "$test_root/dist/homebrew/Casks/mesh.rb" "$state/releases/$tag/assets/mesh.rb"
+  expect_failure 'draft asset seal differs from the original asset IDs' release_env REPLACE_AFTER_SIGN=id publish "$tag" "$source_sha" "$manifest_sha" "$packages_sha"
+  rm "$state/releases/$tag/replaced-id"
   [[ $(cat "$state/releases/$tag/draft") == true && $(cat "$state/latest") == v0.1.1 ]] || fail 'a refused publish changed the release'
 }
 
@@ -385,7 +419,9 @@ check_cask_controls() {
   expect_failure 'mark it ready for review on GitHub' release_env PR_DRAFT=true cask
   expect_failure 'unexpected draft state' release_env PR_DRAFT=unknown cask
   expect_failure 'draft API failed' release_env FAIL_DRAFT=1 cask
+  before=$(grep -c '^pr edit ' "$test_root/gh.log" || true)
   expect_failure 'does not match automation/cask-updates' release_env PR_REPOSITORY=foreign/mesh cask
+  [[ $(grep -c '^pr edit ' "$test_root/gh.log" || true) == "$before" ]] || fail 'edited a PR with the wrong identity'
   expect_failure 'list API failed' release_env FAIL_LIST=1 cask
   rm -f "$state/pr.ci"
   expect_failure 'status API failed' release_env FAIL_STATUS=1 cask
@@ -405,6 +441,14 @@ check_cask_controls() {
   git --git-dir="$remote" update-ref refs/heads/automation/cask-updates "$race_head"
   expect_failure 'contains changes outside Casks/mesh.rb' release cask
   git --git-dir="$remote" update-ref refs/heads/automation/cask-updates "$head"
+  mkdir "$test_root/cask-hooks"
+  printf '#!/bin/sh\necho "reject fixture Cask commit" >&2\nexit 1\n' >"$test_root/cask-hooks/pre-commit"
+  chmod +x "$test_root/cask-hooks/pre-commit"
+  latest_cask 'cask commit should fail'
+  expect_failure 'reject fixture Cask commit' release_env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+    GIT_CONFIG_VALUE_0="$test_root/cask-hooks" cask
+  [[ $(git --git-dir="$remote" rev-parse refs/heads/automation/cask-updates) == "$head" ]] || fail 'a failed Cask commit moved the standing branch'
+  latest_cask 'cask controls'
   # An older Cask merged to main moves the branch onto the new main.
   main_head=$(git --git-dir="$remote" rev-parse refs/heads/main)
   git -C "$checkout" switch -qc older "$main_head"
