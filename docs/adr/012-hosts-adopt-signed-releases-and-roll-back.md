@@ -24,10 +24,13 @@ The previous executable supervises one trial recorded in
 image survived an interruption. An unready baseline cannot start a trial.
 The trial commits when one daemon PID answers for one minute on the expected
 digest with its configured listeners ready. Unix control, Tailnet control, and
-SSH must reply. Private HTTPS requires the origin bind, a verified private
-forwarding configuration, and live certificates. App hosts also require app
-domain certificates. A local check does not measure a remote Tailnet client's
-route or a published app's backend. For a same-schema failure, the watcher copies the previous
+SSH must reply. Private HTTPS requires the bound socket to handle ingress
+and the same HTTPS server to return a local TLS/HTTP reply. Mesh does not
+relax PROXY verification to run that check. A proxied listener proves socket
+liveness by refusing invalid metadata, then the server replies on an
+in-process connection with no forwarded identity. App hosts also require
+app-domain certificates. These checks do not measure a remote Tailnet
+client's route or a published app's backend. For a same-schema failure, the watcher copies the previous
 executable back, restarts the service through its native manager and waits
 for the old daemon to answer. If restoration cannot get the old daemon ready
 within its own deadline, the watcher records failure and releases the lock.

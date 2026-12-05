@@ -15,7 +15,7 @@ var ErrUpgradeRestart = errors.New("restart Mesh daemon after installing an upda
 
 const UpgradeRestartStatus = 75
 
-func localUpdater(stateDir string) *local.Updater {
+func localUpdater(stateDir string, ready func() bool) *local.Updater {
 	executable, err := os.Executable()
 	if err != nil {
 		return nil
@@ -24,7 +24,7 @@ func localUpdater(stateDir string) *local.Updater {
 	if err != nil || managed == "" {
 		return nil
 	}
-	return local.New(stateDir, managed, release.Current())
+	return local.New(stateDir, managed, release.Current(), ready)
 }
 
 func serveUpdateCheck(ctx context.Context, relay *clientRelay, updater *local.Updater, request protocol.Control) error {

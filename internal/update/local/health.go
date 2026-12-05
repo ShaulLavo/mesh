@@ -53,7 +53,7 @@ func sampleHealth(state, digest string) (int, bool) {
 	if peerErr != nil || pid <= 0 || connection.SetDeadline(time.Now().Add(time.Second)) != nil {
 		return 0, false
 	}
-	request, err := (protocol.Control{Type: protocol.TypeHostInfo, RequestID: "update-watch"}).Encode()
+	request, err := (protocol.Control{Type: protocol.TypeHostInfo, RequestID: protocol.UpdateHealthRequestID}).Encode()
 	if err != nil || protocol.NewWriter(connection).WriteControl(request) != nil {
 		return pid, false
 	}

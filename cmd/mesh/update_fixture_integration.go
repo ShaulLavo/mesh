@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -36,16 +35,29 @@ func updateFixture(args []string) bool {
 		// Discovered addresses still drive the real control listener. Expose
 		// an additional IPv6 loopback address to disable configured SSH.
 		_ = os.Setenv("MESH_FAKE_TAILSCALE_STATUS", filepath.Join(state, "without-ssh.json"))
-	case "hang", "clean-exit":
-		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-		defer stop()
-		if err := os.WriteFile(filepath.Join(state, "fixture-started"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
-			panic(err)
-		}
-		<-ctx.Done()
+	case "hang", "clean-exit", "hard-hang":
+		waitFixtureTermination(state, fault == "hard-hang")
 		return true
 	case "exit":
 		os.Exit(42)
 	}
 	return false
+}
+
+func waitFixtureTermination(state string, hard bool) {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	if err := os.WriteFile(filepath.Join(state, "fixture-started"), []byte(strconv.Itoa(os.Getpid())), 0600); err != nil {
+		panic(err)
+	}
+	if !hard {
+		<-signals
+		return
+	}
+	for range signals {
+		if err := os.WriteFile(filepath.Join(state, "fixture-ignored-term"), []byte("ignored"), 0600); err != nil {
+			panic(err)
+		}
+	}
 }

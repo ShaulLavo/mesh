@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -109,10 +110,9 @@ func TestInstalledDigestMustMatchTheUpdatingImage(t *testing.T) {
 	assertAbsent(t, f.u.executable+".previous")
 }
 
-func TestUnreadyUnixDaemonDoesNotPollOrStage(t *testing.T) {
+func TestUnreadyBaselineDoesNotPollOrStage(t *testing.T) {
 	f := newUpdateFixture(t)
-	serveFixtureHealth(t, f.u.stateDir, f.u.build, false)
-	f.u.ready = func() bool { return readyPID(f.u.stateDir, f.u.build.Digest) == os.Getpid() }
+	f.u.ready = func() bool { return false }
 	if err := f.u.CanRequest(); !errors.Is(err, errBaselineUnready) {
 		t.Fatalf("unready local control accepted an update request: %v", err)
 	}
@@ -174,5 +174,60 @@ func replyFixtureHealth(t *testing.T, conn net.Conn, build release.Build, ready 
 	}
 	if err := protocol.NewWriter(conn).WriteControl(frame); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestRestorationWaitsForOldImageAfterManagerQueuesRestart(t *testing.T) {
+	if runtime.GOOS != linuxPlatform {
+		t.Skip("systemd request semantics")
+	}
+	f := newUpdateFixture(t)
+	r := fixtureTrial(t, f.u, rollingBack)
+	r.Deadline = time.Now().Add(10 * time.Second)
+	manager := t.TempDir()
+	jobs := filepath.Join(manager, "jobs")
+	t.Setenv("PATH", manager)
+	t.Setenv("MESH_FIXTURE_JOBS", jobs)
+	const script = `#!/bin/sh
+case "$*" in
+  '--user reset-failed mesh.service') exit 0 ;;
+  '--user --no-block restart mesh.service') printf 'queued\n' > "$MESH_FIXTURE_JOBS" ;;
+  *) exit 99 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(manager, "systemctl"), []byte(script), 0700); err != nil { //nolint:gosec // test-owned manager fixture
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- restartRestored(f.u.stateDir, r) }()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(jobs); err == nil {
+			break
+		}
+		select {
+		case err := <-result:
+			t.Fatalf("restoration stopped before the manager queued a restart: %v", err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("restart was not queued")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if status := Status(f.u.stateDir); status == nil || status.Phase != rollingBack {
+		t.Fatalf("manager acceptance prematurely finished restoration: %+v", status)
+	}
+	serveFixtureHealth(t, f.u.stateDir, f.u.build, true)
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("restoration did not observe the restarted daemon")
+	}
+	if status := Status(f.u.stateDir); status == nil || status.Result != rolledBack {
+		t.Fatalf("restoration result = %+v", status)
 	}
 }

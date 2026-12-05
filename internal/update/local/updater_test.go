@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/shaul/mesh/internal/release"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 const (
@@ -39,10 +40,10 @@ type updateFixture struct {
 
 func newUpdateFixture(t *testing.T) *updateFixture {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testenv.SocketTempDir(t)
 	platform := release.CurrentPlatform()
 	u := New(dir, filepath.Join(dir, "mesh"), release.Build{Version: currentTag, Platform: platform,
-		Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(oldBinary))), StateVersion: 19, WorkerProtocol: 1})
+		Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(oldBinary))), StateVersion: 19, WorkerProtocol: 1}, func() bool { return true })
 	if err := os.WriteFile(u.executable, []byte(oldBinary), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,6 @@ func newUpdateFixture(t *testing.T) *updateFixture {
 		t.Fatal(err)
 	}
 	u.key = pub
-	u.ready = func() bool { return true }
 	u.launch = func(_ context.Context, record trialRecord, _ *os.File) (*os.File, error) {
 		record.WatcherPID = 1
 		if err := writeTrial(dir, record); err != nil {

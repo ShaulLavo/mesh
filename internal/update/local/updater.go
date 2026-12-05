@@ -79,7 +79,7 @@ func ManagedExecutable(executingPath string) (string, error) {
 	return managedPath, nil
 }
 
-func New(stateDir, executable string, build release.Build) *Updater {
+func New(stateDir, executable string, build release.Build, ready func() bool) *Updater {
 	u := &Updater{
 		executable: executable,
 		stateDir:   stateDir,
@@ -88,12 +88,12 @@ func New(stateDir, executable string, build release.Build) *Updater {
 		latestURL:  latestReleaseURL,
 		assetBase:  downloadBaseURL,
 		requests:   make(chan struct{}, 1),
+		ready:      ready,
 	}
 	if isStableTag(build.Version) && !build.Modified {
 		u.key, u.keyErr = TrustedKey()
 	}
 	u.launch = u.armWatcher
-	u.ready = func() bool { return readyPID(u.stateDir, u.build.Digest) == os.Getpid() }
 	configureFixtureSource(u)
 	return u
 }

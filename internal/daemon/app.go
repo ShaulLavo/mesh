@@ -208,7 +208,8 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	daemonCtx, cancelDaemon := context.WithCancel(ctx)
 	defer cancelDaemon()
 
-	updater := localUpdater(stateDir)
+	readiness := &daemonReadiness{ctx: daemonCtx}
+	updater := localUpdater(stateDir, readiness.ready)
 	if updater != nil {
 		if err := updater.Resume(); err != nil {
 			log.Printf("daemon: recover Mesh update: %v", err)
@@ -367,7 +368,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if err != nil {
 		return err
 	}
-	readiness := &daemonReadiness{ctx: daemonCtx, expected: configuredListeners(cfg.TailnetPort, cfg.SSHPort, cfg.HTTPSPort, len(tailnetAddrs))}
+	readiness.expected = configuredListeners(cfg.TailnetPort, cfg.SSHPort, cfg.HTTPSPort, len(tailnetAddrs))
 	lifecycle, err := newLifecycle(lifecycleConfig{
 		Names:       names,
 		NameChanged: state.hostChanged,
@@ -550,6 +551,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	}()
 	readiness.addNetworkProbes(listener)
 	if cfg.HTTPSPort != 0 {
+		listener.httpsProbeName = tlsRuntime.manager.ProbeName()
 		readiness.probes = append(readiness.probes, func(ctx context.Context) bool {
 			return tlsRuntime.WaitLiveCertificatesReady(ctx) == nil
 		})
@@ -558,6 +560,9 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 		readiness.probes = append(readiness.probes, func(context.Context) bool { return appCtrl.checkServing() == nil })
 	}
 	listener.readiness = readiness
+	if updater != nil {
+		listener.updateHealth = lifecycle.hostInfo
+	}
 	listener.ready = func(readyCtx context.Context) error {
 		servePort := cfg.HTTPSPort
 		if cfg.TailscaleServe {

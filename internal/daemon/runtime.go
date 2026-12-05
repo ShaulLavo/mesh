@@ -103,6 +103,8 @@ type listenerConfig struct {
 	reporter                   *errorReporter
 	ready                      func(context.Context) error
 	readiness                  *daemonReadiness
+	httpsProbeName             string
+	updateHealth               func(protocol.Control) (protocol.Control, error)
 	sshConfigs                 []sshd.Config
 	serveSSH                   func(context.Context, sshd.Config) error
 }
@@ -190,25 +192,13 @@ func serveBoundListeners(
 	normalized.httpHosts.tailnetAddrs = boundHTTPAddresses(tailnetListeners)
 	connections := newConnectionGroup(handler)
 	connections.name, connections.limit = "Unix", normalized.unixConnectionLimit
+	connections.updateHealth = normalized.updateHealth
 	tailnetConnections := newConnectionGroup(handler)
 	tailnetConnections.name, tailnetConnections.limit = "Tailnet", normalized.tailnetConnectionLimit
 	server := newWebSocketServer(ctx, normalized, tailnetConnections)
-	var httpsServer *http.Server
-	if httpsListener != nil {
-		if normalized.httpsProxyProtocol {
-			httpsListener = tailnet.ProxyListener{Listener: httpsListener, AllowedUIDs: normalized.proxyForwarderUIDs}
-		}
-		httpsServer = &http.Server{
-			Handler:           serviceOnlyHTTPSHandler(normalized),
-			ReadHeaderTimeout: httpReadHeaderTimeout,
-			MaxHeaderBytes:    maximumPrivateHTTPSHeaderSize,
-			BaseContext:       func(net.Listener) context.Context { return ctx },
-			TLSConfig:         normalized.tlsConfig,
-		}
-		trackNewHTTPConnections(httpsServer)
-	}
 	var listenerWG sync.WaitGroup
 	fatal := make(chan error, 1)
+	httpsServer := startPrivateHTTPS(ctx, normalized, httpsListener, &listenerWG, fatal)
 
 	listenerWG.Go(func() {
 		listener, stop := normalized.readiness.listener(unixListener)
@@ -228,19 +218,6 @@ func serveBoundListeners(
 			serveErr := server.Serve(observed)
 			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && ctx.Err() == nil {
 				normalized.reporter.report(fmt.Errorf("daemon: serve WebSocket on %s: %w", listener.Addr(), serveErr))
-			}
-		})
-	}
-	if httpsServer != nil {
-		listenerWG.Go(func() {
-			observed, stop := normalized.readiness.listener(httpsListener)
-			defer stop()
-			serveErr := httpsServer.ServeTLS(observed, "", "")
-			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && ctx.Err() == nil {
-				select {
-				case fatal <- fmt.Errorf("daemon: serve HTTPS on %s: %w", httpsListener.Addr(), serveErr):
-				default:
-				}
 			}
 		})
 	}
@@ -307,6 +284,48 @@ func serveBoundListeners(
 	transporttrace.Process(ctx, transporttrace.HTTPShutdownEnd, closeErr)
 	transporttrace.Process(ctx, transporttrace.DaemonEnd, runErr)
 	return errors.Join(runErr, closeErr)
+}
+
+func startPrivateHTTPS(ctx context.Context, cfg listenerConfig, listener net.Listener, group *sync.WaitGroup, fatal chan<- error) *http.Server {
+	if listener == nil {
+		return nil
+	}
+	addr := listener.Addr()
+	var local *localHTTPSListener
+	if cfg.readiness != nil {
+		local = cfg.readiness.addHTTPSProbe(ctx, addr, cfg.httpsProbeName, cfg.httpsProxyProtocol)
+	}
+	if cfg.httpsProxyProtocol {
+		listener = tailnet.ProxyListener{Listener: listener, AllowedUIDs: cfg.proxyForwarderUIDs}
+	}
+	server := &http.Server{
+		Handler:           serviceOnlyHTTPSHandler(cfg),
+		ReadHeaderTimeout: httpReadHeaderTimeout,
+		MaxHeaderBytes:    maximumPrivateHTTPSHeaderSize,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		TLSConfig:         cfg.tlsConfig,
+	}
+	trackNewHTTPConnections(server)
+	group.Go(func() {
+		observed, stop := cfg.readiness.listener(listener)
+		defer stop()
+		servePrivateHTTPS(ctx, server, observed, fatal)
+	})
+	if local != nil {
+		group.Go(func() { servePrivateHTTPS(ctx, server, local, fatal) })
+	}
+	return server
+}
+
+func servePrivateHTTPS(ctx context.Context, server *http.Server, listener net.Listener, fatal chan<- error) {
+	err := server.ServeTLS(listener, "", "")
+	if err == nil || errors.Is(err, http.ErrServerClosed) || ctx.Err() != nil {
+		return
+	}
+	select {
+	case fatal <- fmt.Errorf("daemon: serve HTTPS on %s: %w", listener.Addr(), err):
+	default:
+	}
 }
 
 func validateProxyForwarders(cfg ListenerConfig) ([]uint32, error) {
@@ -428,12 +447,14 @@ func validateListenerConfig(ctx context.Context, cfg ListenerConfig, handler tra
 	return normalized, nil
 }
 
+const privateHTTPSSourceRefusal = "verified client address required"
+
 func serviceOnlyHTTPSHandler(cfg listenerConfig) http.Handler {
 	services := privateHTTPHandler(cfg.httpHandler, cfg.httpHosts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		source, err := netip.ParseAddrPort(r.RemoteAddr)
 		if !cfg.httpsProxyProtocol || err != nil || source.Addr().IsLoopback() || source.Addr().IsUnspecified() {
-			http.Error(w, "verified client address required", http.StatusForbidden)
+			http.Error(w, privateHTTPSSourceRefusal, http.StatusForbidden)
 			return
 		}
 		// PROXY describes the authenticated TLS client.
@@ -585,7 +606,7 @@ func serveUnixConnections(ctx context.Context, listener net.Listener, connection
 		}
 		id, err := connections.reserve()
 		if err != nil {
-			refuseUnixConnection(stream, conn, err)
+			refuseUnixConnection(stream, conn, err, connections.updateHealth)
 			continue
 		}
 		go func() {
@@ -596,14 +617,15 @@ func serveUnixConnections(ctx context.Context, listener net.Listener, connection
 }
 
 type connectionGroup struct {
-	handler transport.Handler
-	name    string
-	limit   int
-	mu      sync.Mutex
-	nextID  uint64
-	closed  bool
-	conns   map[uint64]transport.Conn
-	wg      sync.WaitGroup
+	handler      transport.Handler
+	updateHealth func(protocol.Control) (protocol.Control, error)
+	name         string
+	limit        int
+	mu           sync.Mutex
+	nextID       uint64
+	closed       bool
+	conns        map[uint64]transport.Conn
+	wg           sync.WaitGroup
 }
 
 func newConnectionGroup(handler transport.Handler) *connectionGroup {
@@ -612,7 +634,7 @@ func newConnectionGroup(handler transport.Handler) *connectionGroup {
 
 // Refusals read one request so older clients receive their matching error.
 // A deadline bounds this work without allocating another handler goroutine.
-func refuseUnixConnection(stream net.Conn, conn transport.Conn, refusal error) {
+func refuseUnixConnection(stream net.Conn, conn transport.Conn, refusal error, health func(protocol.Control) (protocol.Control, error)) {
 	defer conn.Close() //nolint:errcheck // refused socket is disposable
 	_ = stream.SetDeadline(time.Now().Add(connectionRefusalTimeout))
 	frame, err := conn.ReadFrame()
@@ -623,7 +645,16 @@ func refuseUnixConnection(stream net.Conn, conn transport.Conn, refusal error) {
 	if err != nil {
 		return
 	}
-	payload, err := (protocol.Control{Type: protocol.TypeError, RequestID: request.RequestID, Message: refusal.Error()}).Encode()
+	reply := protocol.Control{Type: protocol.TypeError, RequestID: request.RequestID, Message: refusal.Error()}
+	// The watcher can ask one read-only question without taking a session slot.
+	// The accept loop still bounds refused connections and never admits a relay.
+	if health != nil && request.Type == protocol.TypeHostInfo && request.RequestID == protocol.UpdateHealthRequestID {
+		_ = stream.SetDeadline(time.Now().Add(listenerProbeBudget + connectionRefusalTimeout))
+		if observed, err := health(request); err == nil {
+			reply = observed
+		}
+	}
+	payload, err := reply.Encode()
 	if err == nil {
 		_ = conn.WriteFrame(protocol.Frame{Kind: protocol.KindControl, Payload: payload})
 	}

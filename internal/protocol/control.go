@@ -240,6 +240,10 @@ type ServicePreview struct {
 	Service ServiceInfo `json:"service"`
 }
 
+// UpdateHealthRequestID identifies the one-shot host.info used by the local
+// update watcher. It can be answered when the Unix connection cap is full.
+const UpdateHealthRequestID = "update-watch"
+
 // Control is the envelope for every JSON control message. Unused fields are
 // omitted so messages stay readable on the wire during debugging.
 type Control struct {

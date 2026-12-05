@@ -7,10 +7,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
-	"strings"
 )
 
 func configureFixtureSource(u *Updater) {
@@ -30,7 +30,10 @@ func configureFixtureTiming(t *trialTiming) {
 	if os.Getenv("MESH_TEST_UPDATE_TRIAL") == "" {
 		return
 	}
-	t.deadline, t.soak, t.sample = 25*time.Second, 2*time.Second, 100*time.Millisecond
+	t.deadline, t.restore, t.soak, t.sample = 25*time.Second, 25*time.Second, 2*time.Second, 100*time.Millisecond
+	if os.Getenv("MESH_TEST_SUCCESSOR_FAULT") == "hard-hang" {
+		t.restore = 60 * time.Second
+	}
 }
 
 func configureFixtureService(unit, target *string) {

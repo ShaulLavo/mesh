@@ -21,12 +21,13 @@ const watchCommand = "update-watch"
 
 type trialTiming struct {
 	deadline time.Duration
+	restore  time.Duration
 	soak     time.Duration
 	sample   time.Duration
 }
 
 func updateTiming() trialTiming {
-	timing := trialTiming{4 * time.Minute, time.Minute, time.Second}
+	timing := trialTiming{deadline: 4 * time.Minute, restore: 4 * time.Minute, soak: time.Minute, sample: time.Second}
 	configureFixtureTiming(&timing)
 	return timing
 }
@@ -64,7 +65,7 @@ func resumeLocked(state, executable string, lock *os.File, manual bool) error {
 		return err
 	}
 	if manual && record.Phase == rollingBack {
-		record.Deadline = time.Now().Add(updateTiming().deadline)
+		record.Deadline = time.Now().Add(updateTiming().restore)
 		if err := writeTrial(state, record); err != nil {
 			return err
 		}
@@ -232,7 +233,7 @@ func assessTrial(state, executable string, r trialRecord) error {
 		return finishTrial(state, r, failed, "after_migration")
 	}
 	r.Phase, r.Reason = rollingBack, reason
-	r.Deadline = time.Now().Add(updateTiming().deadline)
+	r.Deadline = time.Now().Add(updateTiming().restore)
 	if err := writeTrial(state, r); err != nil {
 		return err
 	}
@@ -288,7 +289,11 @@ func restartRestored(state string, r trialRecord) error {
 		return finishTrial(state, r, failed, "restored_not_ready")
 	}
 	if err := restartService(r.Deadline); err != nil {
-		return errors.Join(err, finishTrial(state, r, failed, "restore_restart_failed"))
+		reason := "restore_restart_failed"
+		if !time.Now().Before(r.Deadline) {
+			reason = "restored_not_ready"
+		}
+		return errors.Join(err, finishTrial(state, r, failed, reason))
 	}
 	timing := updateTiming()
 	for time.Now().Before(r.Deadline) {
@@ -304,13 +309,13 @@ func restartService(deadline time.Time) error {
 	unit := installscript.SystemdUnit
 	target := installscript.LaunchdLabel
 	configureFixtureService(&unit, &target)
-	ctx, cancel := context.WithTimeout(context.Background(), min(time.Until(deadline), 30*time.Second))
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	if runtime.GOOS == linuxPlatform {
 		if err := managerCommand(ctx, "systemctl", "--user", "reset-failed", unit); err != nil {
 			log.Printf("Mesh update reset start limit: %v", err)
 		}
-		return managerCommand(ctx, "systemctl", "--user", "restart", unit)
+		return managerCommand(ctx, "systemctl", "--user", "--no-block", "restart", unit)
 	}
 	uid := strconv.Itoa(os.Getuid())
 	for _, domain := range []string{"gui/" + uid, "user/" + uid} {

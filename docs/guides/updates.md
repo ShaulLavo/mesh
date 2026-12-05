@@ -12,10 +12,12 @@ During the trial, systemd or launchd restarts the daemon. Detached workers
 keep running and clients can reconnect to the same sessions. The update
 commits after the same daemon answers for one minute. The Unix control socket
 must answer, configured Tailnet control and SSH listeners must reply, and
-configured private HTTPS must bind, pass the Tailscale forwarding checks, and
-have live certificates. Hosts serving apps also check the app-domain
-certificates. This local check does not connect through Tailscale from another
-device or check every published app.
+private HTTPS must answer a bounded local TLS request and pass the Tailscale
+forwarding and certificate checks. On a PROXY listener, Mesh checks that the
+bound socket rejects an invalid forward and asks the same HTTPS server for a
+reply over an in-process connection that has no forwarded identity. Hosts
+serving apps also check the app-domain certificates. This check does not
+connect through Tailscale from another device or check every published app.
 
 Run `mesh inspect HOST --json` to see the trial phase or result under
 `data.host.update`. If the daemon cannot answer, the local record is
@@ -39,7 +41,10 @@ on the affected host as the service account:
 ```
 
 If the service uses a custom state directory, set `MESH_STATE_DIR` to that
-directory for the command. The recovery copy checks the trial record and
+directory for the command. On Linux, use a shell with access to the service
+account's systemd user bus. If the shell has neither `XDG_RUNTIME_DIR` nor
+`DBUS_SESSION_BUS_ADDRESS`, set `XDG_RUNTIME_DIR=/run/user/$(id -u)` before
+running the command. The recovery copy checks the trial record and
 binary digests. For a same-schema failure it restores `mesh.previous` if
 needed, then restarts the service. Leave the trial record in place. The
 terminal result blocks another attempt at the same tag.

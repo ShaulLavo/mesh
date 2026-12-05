@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -215,11 +216,15 @@ class Unit:
         rendered = (assets / asset).read_text()
         if self.linux and exhaust:
             rendered = rendered.replace("[Unit]\n", "[Unit]\nStartLimitIntervalSec=60\nStartLimitBurst=3\n", 1)
+        if self.linux and environment["MESH_TEST_SUCCESSOR_FAULT"] == "hard-hang":
+            rendered = rendered.replace("[Service]\n", "[Service]\nTimeoutStopSec=35s\n", 1)
         replacements = {"BINARY": str(binary), "BINARY_DIR": str(binary.parent), "PORT": str(port),
                         "SSH_PORT": str(ssh_port), "WEBSOCKET_PATH": "/mesh", "STDOUT": str(root / "daemon.log"),
                         "STDERR": str(root / "daemon.err")}
         for key, value in replacements.items():
             rendered = rendered.replace(f"@MESH_{key}@", value if self.linux else escape(value))
+        if environment["MESH_TEST_SUCCESSOR_FAULT"] == "good":
+            rendered = rendered.replace("--websocket-path=/mesh", "--websocket-path=/mesh --unix-connection-limit=1")
         require("@MESH_" not in rendered, "production service asset contains an unresolved token")
         if self.linux:
             self.render_systemd(rendered, environment)
@@ -348,8 +353,10 @@ class Proof:
             pid = self.unit.manager.manager_pid()
             if not pid or pid == previous or installed_native.peer_pid(self.state / "daemon.sock") != pid:
                 return None
-            host = self.control("host.info")["host"]
+            host = self.control("host.info").get("host")
         except (OSError, RuntimeError):
+            return None
+        if host is None:
             return None
         self.daemons[pid] = installed_native.process_stamp(pid)
         if host["build"]["digest"] != expected["digest"] or not host.get("ready", True):
@@ -527,6 +534,8 @@ def run_good(proof, origin, old, new, asset, files, record, first_hop):
     record["updateResult"] = proof.update()
     record["successor"] = native_services.wait_for(lambda: proof.updated(new, start["pid"]),
                                                    "native manager did not start the signed successor")
+    if not first_hop:
+        record["result"] = wait_for_commit_with_unix_slot_occupied(proof)
     record["exitStatus"] = proof.unit.exit_status(start["pid"], proof.observed_exit)
     require(record["exitStatus"] == 75, "native manager did not report the dedicated upgrade exit status")
     require(digest(proof.unit.path) == record["renderedUnitSHA256"], "update changed the installed service definition")
@@ -541,8 +550,8 @@ def run_good(proof, origin, old, new, asset, files, record, first_hop):
     if first_hop:
         require(proof.trial() is None, "the v0.1.360 updater does not create a trial")
     else:
-        record["result"] = native_services.wait_for(lambda: proof.trial(result="committed"), "trial did not commit")
-        require(proof.control("host.info")["host"]["update"]["result"] == "committed", "host.info lost trial result")
+        native_services.wait_for(lambda: proof.control("host.info").get("host", {}).get("update", {}).get("result")
+                                 == "committed", "host.info lost trial result")
         inspect = native_services.command([str(proof.binary), "inspect", proof.remote_id, "--json"], proof.client_environment)
         require(json.loads(inspect.stdout)["data"]["host"]["update"]["result"] == "committed",
                 "inspect did not report the live trial result")
@@ -552,6 +561,39 @@ def run_good(proof, origin, old, new, asset, files, record, first_hop):
     require(requests.count(f"/download/{new['version']}/{asset}") == 1,
             "updater did not fetch exactly one native successor asset")
     record["requests"] = requests
+
+
+def reserve_ordinary_unix_slot(path):
+    connection = socket.socket(socket.AF_UNIX)
+    valid = False
+    try:
+        connection.settimeout(installed_clock.timeout(2))
+        connection.connect(path)
+        request = json.dumps({"type": "host.info", "requestId": "hold-the-sole-slot"}).encode()
+        connection.sendall(b"\x01" + struct.pack(">I", len(request)) + request)
+        header = CONTROL.receive(connection, 5)
+        length = struct.unpack(">I", header[1:])[0]
+        require(header[0] == 1 and length < 4 << 20, "invalid host.info reply on the occupied Unix slot")
+        valid = json.loads(CONTROL.receive(connection, length))["type"] == "host.info.result"
+        return connection if valid else None
+    finally:
+        if not valid:
+            connection.close()
+
+
+def wait_for_commit_with_unix_slot_occupied(proof):
+    path = str(proof.state / "daemon.sock")
+    holder = native_services.wait_for(lambda: reserve_ordinary_unix_slot(path), "ordinary Unix slot never became free")
+    with holder:
+        require(proof.trial(phase="trial"), "the Unix slot must be occupied while the trial is active")
+        capped = proof.control("host.info")
+        require(capped["type"] == "error" and "connection cap (1)" in capped.get("message", ""),
+                "fixture did not occupy the sole ordinary Unix connection slot")
+        reply = CONTROL.round_trip(path, {"type": "host.info", "requestId": "update-watch"},
+                                   timeout=installed_clock.timeout(2))
+        require(reply.get("host", {}).get("ready") is True, "the watcher could not observe a full Unix socket")
+        return native_services.wait_for(lambda: proof.trial(result="committed"),
+                                        "the trial did not commit while the Unix slot was occupied")
 
 
 def stopped(pid):
@@ -646,8 +688,10 @@ def run_trial_case(proof, origin, old, new, asset, files, case, source, *, start
                                      "systemd did not observe the clean exit")
     if case == "killed-watcher":
         kill_rolling_back_watcher(proof, marker, old)
+    manual_log = ""
     if case == "lost-watch-tree":
-        recover_lost_watch_tree(proof, marker, new)
+        manual_log = recover_lost_watch_tree(proof, marker, new)
+    hard_pid = assert_ignores_term(proof) if case == "hard-hang" else None
     if case == "bounded-restore":
         return check_bounded_restoration(proof, old, terminal)
     if case == "schema":
@@ -656,11 +700,39 @@ def run_trial_case(proof, origin, old, new, asset, files, case, source, *, start
                 "schema-raising failure incorrectly restored the old binary")
         require(proof.observe_session(proof.state / "s" / proof.session) == terminal, "schema failure replaced a worker")
         return result
-    result = native_services.wait_for(lambda: proof.trial(result="rolled_back"), "failed trial did not roll back")
+    result = native_services.wait_for(lambda: trial_finished(proof), "failed trial reached no terminal outcome")
+    require(result["result"] == "rolled_back", f"failed trial ended with {result}: {manual_log}")
+    if hard_pid and proof.unit.linux:
+        require(any(f"Killing process {hard_pid} " in line and "SIGKILL" in line
+                    for line in unit_journal(proof).splitlines()),
+                "systemd did not have to kill the hung candidate")
     native_services.wait_for(lambda: proof.running(old, start["pid"]), "old image did not answer after rollback")
     require(digest(proof.binary.with_name("mesh.previous")) == old["digest"], "rollback consumed the recovery image")
     assert_rejected_tag(proof, origin, new["version"], asset)
     return {"result": result, "before": terminal, "after": proof.reattach(terminal), "freshReattachment": True}
+
+
+def trial_finished(proof):
+    info = proof.trial()
+    return info if info and info.get("result") else None
+
+
+def assert_ignores_term(proof):
+    pid = native_services.wait_for(lambda: fixture_pid(proof), "hard-hang successor did not start")
+    stamp = installed_native.process_stamp(pid)
+    require(stamp, "hard-hang successor has no live process identity")
+    proof.daemons[pid] = stamp
+    proof.signal_owned(pid, stamp, signal.SIGTERM)
+    native_services.wait_for(lambda: (proof.state / "fixture-ignored-term").exists(), "successor did not ignore TERM")
+    require(installed_native.process_stamp(pid) == stamp, "hard-hang successor exited on TERM")
+    return pid
+
+
+def unit_journal(proof):
+    return native_services.command(
+        ["journalctl", "--user", "-u", proof.unit.name, "-o", "cat", "--no-pager"],
+        proof.unit.manager.environment,
+    ).stdout
 
 
 def check_unready_baseline(proof, origin, old, new, files):
@@ -708,11 +780,7 @@ def paused_rolling_back(proof):
         return r if r and stopped(r["watcherPid"]) else None
     record = native_services.wait_for(paused, "watcher did not pause during rollback")
     if proof.unit.linux:
-        journal = native_services.command(
-            ["journalctl", "--user", "-u", proof.unit.name, "-o", "cat", "--no-pager"],
-            proof.unit.manager.environment,
-        ).stdout
-        require("Start request repeated too quickly" in journal and proof.unit.manager.manager_pid() == 0,
+        require("Start request repeated too quickly" in unit_journal(proof) and proof.unit.manager.manager_pid() == 0,
                 "systemd did not refuse the candidate at the start limit")
     return record
 
@@ -733,8 +801,12 @@ def recover_lost_watch_tree(proof, marker, candidate):
     marker.unlink()
     require(proof.trial(phase="rolling_back") is not None and installer_lock_released(proof),
             "lost tree did not leave an active record and free lock")
-    native_services.command([str(proof.binary.with_name("mesh.previous")), "update-watch", "--resume"],
-                            proof.environment)
+    environment = proof.environment.copy()
+    if proof.unit.linux:
+        bus = proof.unit.manager.environment
+        environment.update({key: bus[key] for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")})
+    return native_services.command([str(proof.binary.with_name("mesh.previous")), "update-watch", "--resume"],
+                                   environment).stderr.strip()
 
 
 def check_armed_case(proof, origin, old, new, start, terminal, marker, source, case):
@@ -799,11 +871,11 @@ def prove(source, target, key, public, record, assets=ASSETS, case="good", first
             "successor must target the same native platform and have a higher stable version")
     fingerprint = hashlib.sha256(base64.b64decode(public, validate=True)).hexdigest()
     require(new.get("updateKey") == fingerprint, "successor does not report the embedded fixture key")
-    if case not in {"first-hop", "killed-watcher", "lost-watch-tree"}:
+    if case not in {"first-hop", "killed-watcher", "lost-watch-tree", "hard-hang"}:
         require(old.get("updateKey") == fingerprint, "previous trial image does not report the embedded key")
     asset, files = signed_assets(target, new, key)
     root = create_root()
-    clock = installed_clock.Clock(hang_seconds=90)
+    clock = installed_clock.Clock(hang_seconds=125 if case == "hard-hang" else 90)
     record.update(case=case, fromTag=old["version"], toTag=new["version"], platform=new["platform"])
     try:
         with clock.activate(watchdog=True):
@@ -861,7 +933,7 @@ def main():
     args = parser.parse_args()
     cases = args.case or ["first-hop", "good", "exit", "hang", "bind", "missing-ssh", "clean-exit", "killed-watcher",
                           "paused-updater", "killed-updater", "worker-protocol", "schema", "baseline-unready", "bounded-restore",
-                          "lost-watch-tree"]
+                          "lost-watch-tree", "hard-hang"]
     record = {"passed": False, "cases": []}
     try:
         with termination_cleanup(), tempfile.TemporaryDirectory(prefix="mesh-signed-builds-") as path:
@@ -882,7 +954,7 @@ def main():
 
 
 def run_case(args, builds, key, public, baseline, target, record, case):
-    if case in {"first-hop", "killed-watcher", "lost-watch-tree"}:
+    if case in {"first-hop", "killed-watcher", "lost-watch-tree", "hard-hang"}:
         source = builds / "bridge-source"
         if not source.is_dir():
             bridge_source(builds)
