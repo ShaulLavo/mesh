@@ -43,9 +43,8 @@ func retireClientAliasesWithSettlement(ctx context.Context, settle func(*os.File
 		// Unchanged reads need no writer lock or directory write permission.
 		return settle(dir)
 	}
-	ready, err := clientConfigCanRetire(ctx)
-	if err != nil || !ready {
-		return err
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("check client configuration cutover: %w", err)
 	}
 	return withClientConfigLock(ctx, false, func(locked *os.File, path string) error {
 		next, changed, err := readClientRetirement(locked, path)

@@ -44,10 +44,13 @@ mesh runs terminal sessions on the machines in your tailnet and opens any of the
    mesh daemon install      # the cask installs the command, not the daemon
 
    # linux, amd64 or arm64 (installs and starts the user daemon)
-   curl -fsSL https://raw.githubusercontent.com/ShaulLavo/mesh/main/scripts/install.sh | sh
+   release_url=$(curl -fsSL --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' https://github.com/ShaulLavo/mesh/releases/latest) &&
+   release=${release_url##*/} &&
+   installer=$(curl -fsSL --proto '=https' --proto-redir '=https' "https://raw.githubusercontent.com/ShaulLavo/mesh/$release/scripts/install.sh") &&
+   printf '%s\n' "$installer" | MESH_VERSION="$release" sh
    ```
 
-   the linux installer asks for confirmation through [gum](https://github.com/charmbracelet/gum) v2. run `curl -fsSL https://raw.githubusercontent.com/ShaulLavo/mesh/main/scripts/install.sh | MESH_INSTALL_YES=1 sh` to skip the prompt and the gum requirement
+   the linux installer asks for confirmation through [gum](https://github.com/charmbracelet/gum) v2. set `MESH_INSTALL_YES=1` before `sh` on the last line to skip the prompt and the gum requirement.
 
 2. try a session on this machine first. it needs no network. `ctrl+]` detaches and the shell keeps running
 

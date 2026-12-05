@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/update/local"
 )
 
@@ -26,7 +27,7 @@ func run(ctx context.Context, args []string) error {
 			return fmt.Errorf("prepare signed release inputs: %w", err)
 		}
 	case "verify":
-		key, err := local.ParsePublicKey(os.Getenv("MESH_UPDATE_PUBLIC_KEY"))
+		key, err := release.ParseUpdatePublicKey(os.Getenv("MESH_UPDATE_PUBLIC_KEY"))
 		if err != nil {
 			return fmt.Errorf("read MESH_UPDATE_PUBLIC_KEY: %w", err)
 		}

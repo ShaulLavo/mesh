@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"os"
@@ -207,6 +208,14 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	daemonCtx, cancelDaemon := context.WithCancel(ctx)
 	defer cancelDaemon()
 
+	readiness := &daemonReadiness{ctx: daemonCtx}
+	updater := localUpdater(stateDir, readiness.ready)
+	if updater != nil {
+		if err := updater.Resume(); err != nil {
+			log.Printf("daemon: recover Mesh update: %v", err)
+		}
+	}
+
 	meshHost, meshPrivateKey, err := identity.LoadOrCreate(stateDir)
 	if err != nil {
 		return fmt.Errorf("daemon: load host identity: %w", err)
@@ -359,6 +368,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if err != nil {
 		return err
 	}
+	readiness.expected = configuredListeners(cfg.TailnetPort, cfg.SSHPort, cfg.HTTPSPort, len(tailnetAddrs))
 	lifecycle, err := newLifecycle(lifecycleConfig{
 		Names:       names,
 		NameChanged: state.hostChanged,
@@ -373,6 +383,10 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	})
 	if err != nil {
 		return err
+	}
+	lifecycle.ready = readiness.ready
+	if updater != nil {
+		lifecycle.updateStatus = updater.Status
 	}
 	if err := lifecycle.restoreExecution(daemonCtx); err != nil {
 		reporter.report(err)
@@ -458,7 +472,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	fleetProfileDone := make(chan struct{})
 	go func() { defer close(fleetProfileDone); fleetProfile.Run(daemonCtx) }()
 	defer func() { cancelDaemon(); <-fleetProfileDone }()
-	server.localUpdates = localUpdater(stateDir)
+	server.localUpdates = updater
 	files := newFileController(string(meshHost.ID))
 	files.contexts = lifecycle.fileContext
 	server.files = files
@@ -535,6 +549,20 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 			cancelDaemon()
 		})
 	}()
+	readiness.addNetworkProbes(listener)
+	if cfg.HTTPSPort != 0 {
+		listener.httpsProbeName = tlsRuntime.manager.ProbeName()
+		readiness.probes = append(readiness.probes, func(ctx context.Context) bool {
+			return tlsRuntime.WaitLiveCertificatesReady(ctx) == nil
+		})
+	}
+	if appCtrl.checkServing != nil {
+		readiness.probes = append(readiness.probes, func(context.Context) bool { return appCtrl.checkServing() == nil })
+	}
+	listener.readiness = readiness
+	if updater != nil {
+		listener.updateHealth = updateHealthSnapshot(readiness.ready)
+	}
 	listener.ready = func(readyCtx context.Context) error {
 		servePort := cfg.HTTPSPort
 		if cfg.TailscaleServe {
@@ -558,6 +586,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 			}
 			tlsRuntime.MarkIngressReady()
 		}
+		readiness.setup.Store(true)
 		close(listenersReady)
 		return nil
 	}

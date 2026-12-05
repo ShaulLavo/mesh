@@ -69,8 +69,29 @@ exit 99
 EOF
 chmod 0755 "$fake_bin/mesh"
 
+entry_bin=$run_root/readme-bin
+mkdir "$entry_bin"
+cat >"$entry_bin/curl" <<'EOF'
+#!/bin/sh
+for url; do :; done
+case "$url" in
+  https://github.com/ShaulLavo/mesh/releases/latest)
+    printf '%s' 'https://github.com/ShaulLavo/mesh/releases/tag/v0.1.360'
+    ;;
+  https://raw.githubusercontent.com/ShaulLavo/mesh/v0.1.360/scripts/install.sh)
+    printf '%s\n' 'test "$MESH_VERSION" = v0.1.360 && printf "%s\n" "published installer and archive tag match"'
+    ;;
+  *) exit 91 ;;
+esac
+EOF
+chmod 0700 "$entry_bin/curl"
+awk '/^   # linux, amd64 or arm64/{linux=1; next} linux && /^   ```/{exit} linux {sub(/^   /, ""); print}' \
+  README.md >"$run_root/readme-install.sh"
+entry_output=$(PATH="$entry_bin:$PATH" sh -eu "$run_root/readme-install.sh")
+grep -Fxq 'published installer and archive tag match' <<<"$entry_output"
+
 install_home=$run_root/home
-install_bin=$install_home/custom-bin
+install_bin=$install_home/.local/bin
 mkdir -p "$install_home" "$install_bin"
 chmod 0755 "$install_bin"
 systemctl_log=$run_root/systemctl.log
@@ -105,7 +126,7 @@ if grep -Fq 'restart mesh.service' "$systemctl_log"; then
 fi
 
 retry_home=$run_root/retry-home
-retry_bin=$retry_home/custom-bin
+retry_bin=$retry_home/.local/bin
 retry_log=$run_root/retry-systemctl.log
 retry_failure=$run_root/fail-systemctl-once
 mkdir -p "$retry_home" "$retry_bin"
@@ -174,11 +195,11 @@ fi
 grep -Fq 'checksum mismatch' <<<"$bad_asset_output"
 test ! -e "$bad_asset_home/.local/bin/mesh"
 
-darwin_bin=$run_root/darwin-bin
-hostile_home=$run_root/'darwin&home'
+darwin_home=$run_root/darwin-home
+darwin_bin=$darwin_home/.local/bin
 launch_state=$run_root/launchd-state
 launch_log=$run_root/launchctl.log
-mkdir -p "$darwin_bin" "$hostile_home"
+mkdir -p "$darwin_bin" "$darwin_home"
 cat >"$fake_bin/uname" <<'EOF'
 #!/bin/sh
 case "$1" in
@@ -214,7 +235,7 @@ esac
 EOF
 chmod 0755 "$fake_bin/uname" "$fake_bin/launchctl"
 darwin_env=(
-  HOME="$hostile_home"
+  HOME="$darwin_home"
   PATH="$fake_bin:$PATH"
   FAKE_LAUNCH_STATE="$launch_state"
   FAKE_LAUNCH_LOG="$launch_log"
@@ -245,12 +266,40 @@ if grep -Eq 'bootout|bootstrap' "$launch_log"; then
   echo 'FAIL: unchanged launchd rerun reloaded the daemon' >&2
   exit 1
 fi
-plist=$hostile_home/Library/LaunchAgents/dev.shaulavo.mesh.plist
+plist=$darwin_home/Library/LaunchAgents/dev.shaulavo.mesh.plist
 grep -Fq "PATH=&quot;$darwin_bin:\$PATH&quot; exec" "$plist"
 grep -Fq '${HOME}/.local/state/mesh/daemon.log' "$plist"
-if grep -Fq 'darwin&home' "$plist"; then
-  echo 'FAIL: hostile HOME was injected into the launchd plist' >&2
+hostile_home=$run_root/'darwin&home'
+mkdir "$hostile_home"
+if hostile_output=$(env "${darwin_env[@]}" HOME="$hostile_home" MESH_BIN_DIR= sh scripts/install.sh 2>&1); then
+  echo 'FAIL: installer accepted an unsafe canonical service path' >&2
   exit 1
 fi
+grep -Fq 'character unsupported by service files' <<<"$hostile_output"
+test ! -d "$hostile_home/Library/LaunchAgents"
+
+alternate_bin=$install_home/custom-bin
+: >"$systemctl_log"
+if alt_output=$(printf 'exec sh "$@"\n' | env "${install_env[@]}" MESH_BIN_DIR="$alternate_bin" \
+    "$MESH" install-locked "$install_bin/mesh" "" "" scripts/install.sh 2>&1); then
+  echo 'FAIL: an alternate bin directory changed the canonical service while its lock was held' >&2
+  exit 1
+fi
+grep -Fq 'Set MESH_SKIP_SERVICE=1' <<<"$alt_output"
+test ! -s "$systemctl_log"
+test ! -e "$alternate_bin/mesh"
+
+if locked_output=$(printf 'exec sh "$@"\n' | env "${install_env[@]}" \
+    "$MESH" install-locked "$install_bin/mesh" "" "" scripts/install.sh 2>&1); then
+  echo 'FAIL: the canonical installer entered while the staging lock was held' >&2
+  exit 1
+fi
+grep -Fq 'installation or update is in progress' <<<"$locked_output"
+test ! -s "$systemctl_log"
+
+printf 'exec sh "$@"\n' | env "${install_env[@]}" MESH_BIN_DIR="$alternate_bin" MESH_SKIP_SERVICE=1 \
+  "$MESH" install-locked "$install_bin/mesh" "" "" scripts/install.sh >/dev/null
+cmp -s "$MESH" "$alternate_bin/mesh"
+test ! -s "$systemctl_log"
 
 echo 'PASS: release and service checksums gate atomic installation'

@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
@@ -130,9 +131,17 @@ func testFetchSignedBinary(t *testing.T, damaged bool) {
 	mux.HandleFunc(prefix+"mesh-linux-arm64", serveReleaseFixture([]byte(asset)))
 	server := httptest.NewTLSServer(mux)
 	t.Cleanup(server.Close)
-	path, cleanup, err := fetchReleaseBinary(t.Context(), Platform{OS: Linux, Arch: ARM64}, releaseOptions{
-		baseURL: server.URL + "/releases", version: tag, httpClient: server.Client(), publicKey: public,
+	t.Setenv("MESH_STATE_DIR", t.TempDir())
+	priorKey := meshrelease.UpdateKey
+	meshrelease.UpdateKey = base64.StdEncoding.EncodeToString(public)
+	t.Cleanup(func() { meshrelease.UpdateKey = priorKey })
+	opts, err := normalizeReleaseOptions(binarySelection{
+		baseURL: server.URL + "/releases", version: tag, httpClient: server.Client(),
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, cleanup, err := fetchReleaseBinary(t.Context(), Platform{OS: Linux, Arch: ARM64}, opts)
 	defer cleanup()
 	if damaged {
 		if err == nil || !strings.Contains(err.Error(), "differs from signed manifest") {

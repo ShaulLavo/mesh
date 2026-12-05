@@ -29,6 +29,10 @@ def remote_request(fixture, host, request, environment=None, pin=None):
     return json.loads(result.stdout)
 
 
+def declared(host):
+    return {key: value for key, value in host.items() if key not in {"ready", "update"}}
+
+
 def same_claim(first, second):
     return all(first.get(field) == second.get(field) for field in ("id", "meshIdentity", "machineName", "nameRevision"))
 
@@ -114,7 +118,7 @@ def prove(fixture, args):
     require(("alias" in retained.initial["hostColumns"]) == bool(args.baseline),
             "fixture catalog provenance differs from the selected initialization source")
     initialized = round_trip(local_socket, info_request)["host"]
-    require(remote_request(fixture, host, info_request)["host"] == initialized,
+    require(declared(remote_request(fixture, host, info_request)["host"]) == declared(initialized),
             "authenticated device disagrees with the initializing destination image")
     terminal_marker(fixture, terminal, "INITIAL_SOURCE_IO", shell_identity)
     phases = [retained.observe("baseline-initialized" if args.baseline else "fresh-candidate",
@@ -133,7 +137,7 @@ def prove(fixture, args):
     initial = round_trip(local_socket, info_request)["host"]
     require(initial.get("machineName") == "pc" and initial.get("nameRevision") == 1,
             "destination host.info lacks a persisted machine-owned name and revision")
-    require(remote_request(fixture, host, info_request)["host"] == initial,
+    require(declared(remote_request(fixture, host, info_request)["host"]) == declared(initial),
             "authenticated device and destination disagree on initial claim")
     metadata = json.loads((fixture.remote / "s" / session_id / "meta.json").read_text())
     terminal_marker(fixture, terminal, "BEFORE_NAME_IO", shell_identity)
@@ -164,7 +168,7 @@ def prove(fixture, args):
             "id": fixture.remote_id, "meshIdentity": fixture.remote_id, "machineName": "forged-pc", "nameRevision": 999}})
         require(forged["type"] == "error" and forged.get("errorCode") == "control.unknown",
                 "peer-supplied host declaration mutated destination state")
-        require(round_trip(local_socket, info_request)["host"] == initial, "denied requests changed name or identity")
+        require(declared(round_trip(local_socket, info_request)["host"]) == declared(initial), "denied requests changed name or identity")
         invalid = rename | {"rename": rename["rename"] | {"machineName": "ls"}}
         require(remote_request(fixture, host, invalid)["type"] == "error", "reserved destination name accepted")
         wrong_target = rename | {"rename": rename["rename"] | {"targetId": actor_id}}
@@ -183,7 +187,7 @@ def prove(fixture, args):
         for environment in (fixture.environment, destination_environment(fixture)):
             observed = (remote_request(fixture, host, info_request) if environment == fixture.environment
                         else round_trip(local_socket, info_request))
-            require(observed["host"] == first_claim, "local and remote name readers disagree after commit")
+            require(declared(observed["host"]) == first_claim, "local and remote name readers disagree after commit")
         retried = remote_request(fixture, host, rename)
         require(retried["host"] == first_claim, "retry advanced destination name revision")
         stale = rename | {"rename": rename["rename"] | {"machineName": "stale-pc"}}
@@ -203,7 +207,7 @@ def prove(fixture, args):
         saved_name = name_path.read_bytes()
         start_replacement(fixture, fixture.binary, port)
         require(name_path.read_bytes() == saved_name, "candidate restart rewrote committed name state")
-        require(round_trip(local_socket, info_request)["host"] == first_claim, "candidate restart lost committed name")
+        require(declared(round_trip(local_socket, info_request)["host"]) == first_claim, "candidate restart lost committed name")
         require(remote_request(fixture, host, rename)["host"] == first_claim, "restart lost the idempotent receipt")
         reconnect, current = watch(fixture)
         reconnect.close()

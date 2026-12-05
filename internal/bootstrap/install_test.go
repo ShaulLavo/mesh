@@ -55,7 +55,7 @@ func TestInstallRemoteStreamsBinaryAndReportsUnchanged(t *testing.T) {
 			if !bytes.Contains(script, []byte("systemctl --user")) || !strings.Contains(command, "'"+encodedService+"'") {
 				t.Fatalf("installer command = %q", command)
 			}
-			if !slices.Equal(strings.Fields(command)[9:], []string{shellQuote(selected[0]), shellQuote(selected[1])}) {
+			if !slices.Equal(strings.Fields(command)[11:], []string{shellQuote(selected[0]), shellQuote(selected[1])}) {
 				t.Fatalf("selected installer controller arguments = %q", command)
 			}
 			return []byte("MESH_INSTALL_RESULT=unchanged\n"), nil, nil
@@ -221,7 +221,7 @@ func TestInstallRemoteSkipsUploadWhenHostRunsThisBuild(t *testing.T) {
 		t.Fatalf("installer command still uploads: %q", commands[1])
 	}
 	// The empty first argument is what tells the installer to keep its binary.
-	if !strings.Contains(commands[1], "/bin/sh -s -- '' ") {
+	if !strings.Contains(commands[1], `"$HOME/.local/bin/mesh" install-locked "$HOME/.local/bin/mesh" '' '`+hex.EncodeToString(digest[:])+`' '' `) {
 		t.Fatalf("installer was not told the upload was skipped: %q", commands[1])
 	}
 	if len(reported) != 1 || reported[0].Step != StepInstall {

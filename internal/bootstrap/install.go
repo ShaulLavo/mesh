@@ -47,7 +47,7 @@ func installRemote(ctx context.Context, remote remoteHost, request installReques
 	if err != nil {
 		return false, diagnostic(DiagnosticServiceInstall, fmt.Errorf("render remote Mesh service: %w", err))
 	}
-	remoteBinary, cleanup, err := stageBinary(ctx, remote, request)
+	remoteBinary, matchedDigest, cleanup, err := stageBinary(ctx, remote, request)
 	if err != nil {
 		return false, err
 	}
@@ -55,8 +55,12 @@ func installRemote(ctx context.Context, remote remoteHost, request installReques
 
 	authorizedKey := base64.StdEncoding.EncodeToString([]byte(request.AuthorizedKey))
 	serviceAsset := base64.StdEncoding.EncodeToString([]byte(service))
+	helper := shellQuote(remoteBinary)
+	if remoteBinary == "" {
+		helper = `"$HOME/.local/bin/mesh"`
+	}
 	arguments := []string{
-		"/bin/sh -s --",
+		helper, "install-locked", `"$HOME/.local/bin/mesh"`, "''", shellQuote(matchedDigest),
 		shellQuote(remoteBinary),
 		shellQuote(strconv.Itoa(int(request.DaemonPort))),
 		shellQuote(strconv.Itoa(int(request.SSHPort))),
@@ -98,37 +102,37 @@ func reportInstallerCommandNotices(request installRequest, stderr []byte) {
 // stageBinary uploads the binary unless the host already runs exactly these
 // bytes. It returns the empty path when it skipped, which tells the installer
 // to keep the binary it has and reconcile only the service and the keys.
-func stageBinary(ctx context.Context, remote remoteHost, request installRequest) (string, func(), error) {
-	if remoteBinaryIsCurrent(ctx, remote, request.BinaryPath) {
+func stageBinary(ctx context.Context, remote remoteHost, request installRequest) (string, string, func(), error) {
+	if digest := remoteCurrentDigest(ctx, remote, request.BinaryPath); digest != "" {
 		request.progress(Event{Step: StepInstall, Detail: "binary already current"})
-		return "", func() {}, nil
+		return "", digest, func() {}, nil
 	}
 	stdout, stderr, err := remote.Run(ctx, `umask 077; mktemp "${TMPDIR:-/tmp}/mesh-bootstrap.XXXXXX"`, nil)
 	if err != nil {
-		return "", nil, diagnostic(DiagnosticServiceInstall, remoteCommandError("create remote upload file", err, stdout, stderr))
+		return "", "", nil, diagnostic(DiagnosticServiceInstall, remoteCommandError("create remote upload file", err, stdout, stderr))
 	}
 	remoteBinary := strings.TrimSpace(string(stdout))
 	if err := validateRemoteTemporaryPath(remoteBinary); err != nil {
-		return "", nil, diagnostic(DiagnosticServiceInstall, err)
+		return "", "", nil, diagnostic(DiagnosticServiceInstall, err)
 	}
 	cleanup := func() { cleanupRemoteTemporary(remote, remoteBinary) }
 
 	binary, err := os.Open(request.BinaryPath)
 	if err != nil {
 		cleanup()
-		return "", nil, diagnostic(DiagnosticWrongArch, fmt.Errorf("open Mesh binary %s: %w", request.BinaryPath, err))
+		return "", "", nil, diagnostic(DiagnosticWrongArch, fmt.Errorf("open Mesh binary %s: %w", request.BinaryPath, err))
 	}
 	uploadErr := uploadBinary(ctx, remote, remoteBinary, binary)
 	closeErr := binary.Close()
 	if uploadErr != nil {
 		cleanup()
-		return "", nil, uploadErr
+		return "", "", nil, uploadErr
 	}
 	if closeErr != nil {
 		cleanup()
-		return "", nil, diagnostic(DiagnosticServiceInstall, fmt.Errorf("close Mesh binary %s: %w", request.BinaryPath, closeErr))
+		return "", "", nil, diagnostic(DiagnosticServiceInstall, fmt.Errorf("close Mesh binary %s: %w", request.BinaryPath, closeErr))
 	}
-	return remoteBinary, cleanup, nil
+	return remoteBinary, "", cleanup, nil
 }
 
 // installedBinaryProbe prints the digest of the binary the service runs. It
@@ -142,20 +146,20 @@ elif command -v shasum >/dev/null 2>&1; then
 	shasum -a 256 -- "$binary" | cut -d " " -f 1
 fi`
 
-func remoteBinaryIsCurrent(ctx context.Context, remote remoteHost, localPath string) bool {
+func remoteCurrentDigest(ctx context.Context, remote remoteHost, localPath string) string {
 	stdout, _, err := remote.Run(ctx, installedBinaryProbe, nil)
 	if err != nil {
-		return false
+		return ""
 	}
 	installed := strings.TrimSpace(string(stdout))
 	if len(installed) != hex.EncodedLen(sha256.Size) {
-		return false
+		return ""
 	}
 	staged, err := fileDigest(localPath)
-	if err != nil {
-		return false
+	if err != nil || !strings.EqualFold(installed, staged) {
+		return ""
 	}
-	return strings.EqualFold(installed, staged)
+	return staged
 }
 
 func fileDigest(path string) (string, error) {

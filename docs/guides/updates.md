@@ -1,25 +1,68 @@
 # Update Mesh
 
 The managed Mesh daemon checks GitHub for the latest stable release at startup
-and once an hour. On the machine you want to update, run:
+and once an hour. Run `mesh update` on the machine you want to check now.
+
+The daemon uses its embedded Ed25519 public key to verify the release manifest.
+It checks the downloaded executable against the manifest and confirms the
+candidate can use the existing worker protocol and state schema. The current
+daemon must report ready before Mesh starts a trial.
+
+During the trial, systemd or launchd restarts the daemon. Detached workers
+keep running and clients can reconnect to the same sessions. The update
+commits after the same daemon answers for one minute. The Unix control socket
+must answer, configured Tailnet control and SSH listeners must reply, and
+private HTTPS must answer a bounded local TLS request and pass the Tailscale
+forwarding and certificate checks. On a PROXY listener, Mesh checks that the
+bound socket rejects an invalid forward and asks the same HTTPS server for a
+reply over an in-process connection that has no forwarded identity. Hosts
+serving apps also check the app-domain certificates. This check does not
+connect through Tailscale from another device or check every published app.
+
+Run `mesh inspect HOST --json` to see the trial phase or result under
+`data.host.update`. If the daemon cannot answer, the local record is
+`update/trial.json` under the Mesh state directory
+(`~/.local/state/mesh` by default).
+
+If a same-schema update fails, Mesh restores the previous executable,
+restarts the service, and skips the failed tag on the next check. An update
+that raises the state schema stays installed after a failed trial and needs
+a newer build or manual recovery. The previous executable is kept as
+`mesh.previous` beside the managed binary.
+
+## Recover an interrupted trial
+
+The watchdog survives ordinary daemon exits and restarts. If both watchdog
+processes are lost and the service manager cannot start a daemon, run this
+on the affected host as the service account:
 
 ```sh
-mesh update
+~/.local/bin/mesh.previous update-watch --resume
 ```
 
-The command asks the local daemon to check now. The daemon uses the owner's
-Ed25519 public key in `mesh-update.pub` under the Mesh state directory
-(`~/.local/state/mesh` by default). It verifies the signed release manifest and
-the exact bytes of the binary for its platform before installing it.
+If the service uses a custom state directory, set `MESH_STATE_DIR` to that
+directory for the command. On Linux, use a shell with access to the service
+account's systemd user bus. If the shell has neither `XDG_RUNTIME_DIR` nor
+`DBUS_SESSION_BUS_ADDRESS`, set `XDG_RUNTIME_DIR=/run/user/$(id -u)` before
+running the command. The recovery copy checks the trial record and
+binary digests. For a same-schema failure it restores `mesh.previous` if
+needed, then restarts the service. Leave the trial record in place. The
+terminal result blocks another attempt at the same tag.
 
-Systemd or launchd restarts the daemon after installation. Detached workers
-keep running, and clients can reconnect to their sessions. The previous binary
-remains beside the managed executable as `mesh.previous`. Use it for recovery
-only if it supports the current database schema.
+If the record ends with `restore_restart_failed` or `restored_not_ready`,
+check the daemon log for the service manager or listener failure. Verify that
+`~/.local/bin/mesh version --json` reports the record's `from.digest`, then
+start the restored daemon. On Linux run:
 
-The local dashboard reads its feed settings from `hosts.json`. Private domain
-policy comes from `domains.json`. See the [deployment domain reference](../reference/deployment-domains.md)
-for domain settings.
+```sh
+systemctl --user reset-failed mesh.service
+systemctl --user start mesh.service
+```
 
-Fleet maintainers can follow the [final legacy bridge procedure](../../scripts/fixtures/legacy-bridge/README.md)
-before publishing a signed successor.
+On macOS, use `launchctl kickstart -k gui/$(id -u)/dev.shaulavo.mesh`.
+Use `user/$(id -u)` in place of `gui/$(id -u)` if the service is loaded in the
+user domain.
+
+If the digest does not match, or the record says `after_migration`, do not
+start a guessed binary. Install a compatible release with
+`mesh daemon install` from that release's command.

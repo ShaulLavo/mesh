@@ -19,7 +19,6 @@ import (
 	"github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
-	"github.com/shaul/mesh/internal/updategate"
 )
 
 const (
@@ -85,9 +84,6 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 		// Its ID belongs to this launch now, so it never serves another one;
 		// after a complete handoff this close changes nothing.
 		defer cfg.Standby.Discard()
-	}
-	if err := updategate.Check(filepath.Dir(cfg.SessionsDir)); err != nil {
-		return Launched{}, workerExecutionError("launch.go LaunchDetached", err)
 	}
 	started := false
 	defer func() {

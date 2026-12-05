@@ -192,6 +192,18 @@ func (m *Manager) TLSConfig() *tls.Config {
 	}
 }
 
+// ProbeName returns one configured authority for the local HTTPS handshake.
+func (m *Manager) ProbeName() string {
+	if m == nil || len(m.sans) == 0 {
+		return ""
+	}
+	name, wildcard := strings.CutPrefix(m.sans[0], "*.")
+	if wildcard {
+		return "mesh-ready." + name
+	}
+	return name
+}
+
 // GetCertificate selects a managed certificate strictly for SNIs in the explicit
 // SAN set. Unknown SNIs are rejected without triggering certificate issuance.
 func (m *Manager) GetCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {

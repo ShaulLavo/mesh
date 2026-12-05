@@ -18,7 +18,6 @@ import (
 	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/update/local"
-	"github.com/shaul/mesh/internal/updategate"
 )
 
 // clientServer dispatches frames for each disposable client connection. Its
@@ -219,9 +218,6 @@ func clientErrorCode(err error) string {
 	}
 	if errors.Is(err, errWatchLimit) {
 		return protocol.ErrorCodeWatchLimit
-	}
-	if errors.Is(err, updategate.ErrUpdating) {
-		return "update.in_progress"
 	}
 	if errors.Is(err, recovery.ErrUncertain) {
 		return protocol.ErrorCodeRecoveryUncertain

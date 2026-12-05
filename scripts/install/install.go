@@ -8,6 +8,11 @@ import (
 	"strings"
 )
 
+const (
+	SystemdUnit  = "mesh.service"
+	LaunchdLabel = "dev.shaulavo.mesh"
+)
+
 var (
 	//go:embed linux.sh
 	linux string

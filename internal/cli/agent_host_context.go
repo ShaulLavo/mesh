@@ -65,6 +65,9 @@ func (r agentHostReader) read(ctx context.Context, host HostRecord) agentHostRea
 		observation = hostObservation(*info)
 		result.host.MachineName, result.host.NameShadowed = info.MachineName, machinename.ShadowedByCommand(info.MachineName)
 		result.host.Reachability, result.host.Observed = agentReachable, agentObservation(&observation, at, agentapi.FreshnessLive)
+		if r.full {
+			attachUpdateObservation(&result.host, *info)
+		}
 		result.useful = true
 	}
 	if err != nil {
@@ -219,6 +222,9 @@ func (r agentHostReader) local(ctx context.Context, host HostRecord) agentHostRe
 	}
 	observation := hostObservation(info)
 	result.host.Observed = agentObservation(&observation, r.now().UTC(), agentapi.FreshnessLive)
+	if r.full {
+		attachUpdateObservation(&result.host, info)
+	}
 	result.host.Reachability, result.liveAccess = agentReachable, true
 	return result
 }
@@ -282,6 +288,13 @@ func summarizeAgentProfile(section agentapi.ProfileSection, fleet bool) agentapi
 		section.Profile = &p
 	}
 	return section
+}
+
+func attachUpdateObservation(host *agentapi.HostSummary, info protocol.HostInfo) {
+	host.Update = info.Update
+	if info.Build != nil {
+		host.Observed.Digest = info.Build.Digest
+	}
 }
 
 func hostObservation(info protocol.HostInfo) hostprofile.ContextObservation {

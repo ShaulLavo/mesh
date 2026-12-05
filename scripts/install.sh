@@ -127,6 +127,105 @@ render_service() {
 	fi
 }
 
+[ -n "${HOME:-}" ] || fail "HOME is not set"
+need awk
+need cmp
+need curl
+need grep
+need install
+need sed
+need tar
+if [ "${MESH_INSTALL_YES:-0}" != 1 ]; then
+	need gum
+	case $(gum --version 2>/dev/null) in
+		*v2.* | *" 2."*) ;;
+		*) fail "Gum v2 is required (https://github.com/charmbracelet/gum)" ;;
+	esac
+	if ! gum confirm "Install Mesh and start its user daemon?" </dev/tty; then
+		fail "cancelled"
+	fi
+fi
+
+detect_target
+resolve_version
+binary_dir=${MESH_BIN_DIR:-$HOME/.local/bin}
+if [ "${MESH_SKIP_SERVICE:-0}" != 1 ] && [ "$binary_dir" != "$HOME/.local/bin" ]; then
+	fail 'the Mesh service uses ~/.local/bin/mesh. Set MESH_SKIP_SERVICE=1 to install only a command in MESH_BIN_DIR.'
+fi
+case $binary_dir in
+	/*) ;;
+	*) fail "binary directory must be an absolute path" ;;
+esac
+case $binary_dir in
+	*[!A-Za-z0-9_./-]*) fail "binary directory contains a character unsupported by service files" ;;
+esac
+binary_path=$binary_dir/mesh
+archive_name=mesh_${target_os}_${target_arch}.tar.gz
+work_dir=$(mktemp -d "${TMPDIR:-/tmp}/mesh-install.XXXXXX")
+cleanup() {
+	rm -rf -- "$work_dir"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+archive=$work_dir/$archive_name
+checksums=$work_dir/checksums.txt
+copy_or_download_release
+
+checksum_count=$(awk -v file="$archive_name" '$2 == file { count++ } END { print count + 0 }' "$checksums")
+[ "$checksum_count" -eq 1 ] || fail "checksums.txt does not name exactly one $archive_name"
+archive_checksum=$(awk -v file="$archive_name" '$2 == file { print $1 }' "$checksums")
+[ "${#archive_checksum}" -eq 64 ] || fail "checksums.txt contains an invalid checksum for $archive_name"
+case $archive_checksum in
+	*[!0-9a-fA-F]* | '')
+		fail "checksums.txt contains an invalid checksum for $archive_name"
+		;;
+esac
+verify_checksum "$archive" "$archive_checksum" "$archive_name"
+
+archive_entries=$(tar -tzf "$archive") || fail "cannot read $archive_name"
+[ "$archive_entries" = mesh ] || fail "$archive_name must contain exactly one file named mesh"
+tar -xzf "$archive" -C "$work_dir"
+extracted_binary=$work_dir/mesh
+[ -f "$extracted_binary" ] && [ ! -L "$extracted_binary" ] || fail "$archive_name does not contain a regular mesh binary"
+
+if [ "${MESH_SKIP_SERVICE:-0}" != 1 ]; then
+	if [ "$target_os" = linux ]; then
+		service_asset_name=mesh.service
+	else
+		service_asset_name=dev.shaulavo.mesh.plist
+	fi
+	service_asset=$work_dir/$service_asset_name
+	service_checksums=$work_dir/service-checksums.txt
+	fetch_service_assets "$service_asset_name" "$service_asset" "$service_checksums"
+	service_checksum_count=$(awk -v file="$service_asset_name" '$2 == file { count++ } END { print count + 0 }' "$service_checksums")
+	[ "$service_checksum_count" -eq 1 ] || fail "service checksums do not name exactly one $service_asset_name"
+	service_asset_checksum=$(awk -v file="$service_asset_name" '$2 == file { print $1 }' "$service_checksums")
+	[ "${#service_asset_checksum}" -eq 64 ] || fail "service checksums contain an invalid checksum for $service_asset_name"
+	case $service_asset_checksum in
+		*[!0-9a-fA-F]* | '') fail "service checksums contain an invalid checksum for $service_asset_name" ;;
+	esac
+	verify_checksum "$service_asset" "$service_asset_checksum" "$service_asset_name"
+	rendered_service=$work_dir/rendered-service
+	render_service "$service_asset" "$rendered_service"
+fi
+
+# Pass the verified archive's executable the installer body on stdin so it can
+# keep the kernel lock in the shell through activation.
+"$extracted_binary" install-locked "$binary_path" "" "" \
+	"$binary_dir" "$binary_path" "$extracted_binary" "${rendered_service:-}" "$target_os" "$version" "$target_arch" <<'MESH_INSTALL'
+set -eu
+
+binary_dir=$1 binary_path=$2 extracted_binary=$3 rendered_service=$4 target_os=$5 version=$6 target_arch=$7
+
+fail() {
+	printf 'mesh installer: %s\n' "$1" >&2
+	exit 1
+}
+
+need() {
+	command -v "$1" >/dev/null 2>&1 || fail "$1 is required"
+}
+
 mark_activation_pending() {
 	if [ "$manage_service" -eq 1 ] && [ "$activation_required" -eq 0 ]; then
 		: >"$activation_pending" || fail "cannot mark the service activation pending"
@@ -247,85 +346,6 @@ install_launchd_service() {
 	clear_activation_pending
 }
 
-[ -n "${HOME:-}" ] || fail "HOME is not set"
-need awk
-need cmp
-need curl
-need grep
-need install
-need sed
-need tar
-if [ "${MESH_INSTALL_YES:-0}" != 1 ]; then
-	need gum
-	case $(gum --version 2>/dev/null) in
-		*v2.* | *" 2."*) ;;
-		*) fail "Gum v2 is required (https://github.com/charmbracelet/gum)" ;;
-	esac
-	if ! gum confirm "Install Mesh and start its user daemon?" </dev/tty; then
-		fail "cancelled"
-	fi
-fi
-
-detect_target
-resolve_version
-binary_dir=${MESH_BIN_DIR:-$HOME/.local/bin}
-case $binary_dir in
-	/*) ;;
-	*) fail "binary directory must be an absolute path" ;;
-esac
-case $binary_dir in
-	*[!A-Za-z0-9_./-]*) fail "binary directory contains a character unsupported by service files" ;;
-esac
-binary_path=$binary_dir/mesh
-archive_name=mesh_${target_os}_${target_arch}.tar.gz
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/mesh-install.XXXXXX")
-cleanup() {
-	rm -rf -- "$work_dir"
-}
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
-archive=$work_dir/$archive_name
-checksums=$work_dir/checksums.txt
-copy_or_download_release
-
-checksum_count=$(awk -v file="$archive_name" '$2 == file { count++ } END { print count + 0 }' "$checksums")
-[ "$checksum_count" -eq 1 ] || fail "checksums.txt does not name exactly one $archive_name"
-archive_checksum=$(awk -v file="$archive_name" '$2 == file { print $1 }' "$checksums")
-[ "${#archive_checksum}" -eq 64 ] || fail "checksums.txt contains an invalid checksum for $archive_name"
-case $archive_checksum in
-	*[!0-9a-fA-F]* | '')
-		fail "checksums.txt contains an invalid checksum for $archive_name"
-		;;
-esac
-verify_checksum "$archive" "$archive_checksum" "$archive_name"
-
-archive_entries=$(tar -tzf "$archive") || fail "cannot read $archive_name"
-[ "$archive_entries" = mesh ] || fail "$archive_name must contain exactly one file named mesh"
-tar -xzf "$archive" -C "$work_dir"
-extracted_binary=$work_dir/mesh
-[ -f "$extracted_binary" ] && [ ! -L "$extracted_binary" ] || fail "$archive_name does not contain a regular mesh binary"
-
-if [ "${MESH_SKIP_SERVICE:-0}" != 1 ]; then
-	if [ "$target_os" = linux ]; then
-		service_asset_name=mesh.service
-	else
-		service_asset_name=dev.shaulavo.mesh.plist
-	fi
-	service_asset=$work_dir/$service_asset_name
-	service_checksums=$work_dir/service-checksums.txt
-	fetch_service_assets "$service_asset_name" "$service_asset" "$service_checksums"
-	service_checksum_count=$(awk -v file="$service_asset_name" '$2 == file { count++ } END { print count + 0 }' "$service_checksums")
-	[ "$service_checksum_count" -eq 1 ] || fail "service checksums do not name exactly one $service_asset_name"
-	service_asset_checksum=$(awk -v file="$service_asset_name" '$2 == file { print $1 }' "$service_checksums")
-	[ "${#service_asset_checksum}" -eq 64 ] || fail "service checksums contain an invalid checksum for $service_asset_name"
-	case $service_asset_checksum in
-		*[!0-9a-fA-F]* | '') fail "service checksums contain an invalid checksum for $service_asset_name" ;;
-	esac
-	verify_checksum "$service_asset" "$service_asset_checksum" "$service_asset_name"
-	rendered_service=$work_dir/rendered-service
-	render_service "$service_asset" "$rendered_service"
-fi
-
 activation_required=0
 manage_service=0
 if [ "${MESH_SKIP_SERVICE:-0}" != 1 ]; then
@@ -357,3 +377,4 @@ else
 fi
 "$binary_path" daemon installation-check >&2
 printf 'Mesh %s (%s/%s) %s at %s\n' "$version" "$target_os" "$target_arch" "$result" "$binary_path"
+MESH_INSTALL

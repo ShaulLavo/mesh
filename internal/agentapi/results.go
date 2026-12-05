@@ -1,6 +1,10 @@
 package agentapi
 
-import "time"
+import (
+	"time"
+
+	"github.com/shaul/mesh/internal/release"
+)
 
 type ProfileState string
 type Freshness string
@@ -59,9 +63,12 @@ type HostSummary struct {
 	Observed     *Observed         `json:"observed"`
 	Capabilities *HostCapabilities `json:"capabilities,omitempty"`
 	Declared     Declared          `json:"declared"`
+
+	Update *release.UpdateStatus `json:"update,omitempty"`
 }
 
 type Observed struct {
+	Digest     string    `json:"digest,omitempty"`
 	Version    string    `json:"version"`
 	Platform   string    `json:"platform"`
 	Daemon     string    `json:"daemon"`
