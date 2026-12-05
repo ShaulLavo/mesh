@@ -341,6 +341,13 @@ func TestInlineObservationNeedsACurrentGrant(t *testing.T) {
 	if observed, err := l.withInlineResult(grantCtx, late, created, nil); err != nil || observed.ExecutionWait != "completed" {
 		t.Fatalf("observation past its budget = %+v, %v", observed, err)
 	}
+	// Losing the observation after the wait must keep the accepted receipt.
+	disconnected, disconnect := context.WithCancel(grantCtx)
+	defer disconnect()
+	inlineAfterWait = disconnect
+	if reply, err := l.withInlineResult(disconnected, request, created, nil); err != nil || reply.ExecutionReceipt != created.ExecutionReceipt || reply.ExecutionWait != "" || reply.ExecutionOutput != nil {
+		t.Fatalf("disconnected observation: receipt preserved=%t, wait=%q, pages=%d, error=%v", reply.ExecutionReceipt == created.ExecutionReceipt, reply.ExecutionWait, len(reply.ExecutionOutput), err)
+	}
 	// Revoked while the wait is in flight: the check after the wait stops it.
 	revoked := false
 	inlineAfterWait = func() {
