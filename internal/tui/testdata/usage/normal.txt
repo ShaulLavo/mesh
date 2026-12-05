@@ -4,7 +4,7 @@
 │ ▪▪▪▪▪▪▪▪▪▪▪▪│▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪ ● OK          read 2m │
 │ Weekly  66% used · 34% left · resets 7h            │
 │ ▪│▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪ ● OK          read 2m │
-│ Codex · shaul9191 · Pro · last served   checked 0s │
+│ Codex · shaul9191 · Pro · rotating      checked 0s │
 │ 5-hour  42% used · 58% left · resets 1h 32m        │
 │ ▪▪▪▪▪▪▪▪│▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪▪ ● OK          read 1m │
 │ Weekly  54% used · 46% left · resets 4d 9h         │

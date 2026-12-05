@@ -74,10 +74,10 @@ func TestDashboardUsageParkedWaiting(t *testing.T) {
 			}
 			if test.absent {
 				account.LastSeenAt = nil
-				account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", Status: usageUnknown, Source: "codex-proxy"}}
+				account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", Status: usageUnknown, Source: "codex-native"}}
 			}
 			if test.cooldown {
-				account.Cooldown = &protocol.UsageCooldown{Reason: "unauthorized", ObservedAt: model.now, Source: "codex-proxy"}
+				account.Cooldown = &protocol.UsageCooldown{Reason: "unauthorized", ObservedAt: model.now, Source: "codex-native"}
 			}
 			account = validatedUsageAccount(t, account)
 			before, err := json.Marshal(account)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -14,7 +15,6 @@ import (
 const (
 	SourceClaude = "claude-local"
 	SourceCodex  = "codex-native"
-	SourceProxy  = "codex-proxy"
 
 	resultUnavailable = "unavailable"
 	resultNeedsLogin  = "needs-login"
@@ -55,24 +55,27 @@ type job struct {
 
 // Store has one writer, the daemon holding daemon.lock.
 type Store struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	id        string
-	now       func() time.Time
-	file      string
-	sources   []Source
-	mu        sync.Mutex
-	closed    bool
-	cache     map[string]entry
-	jobs      map[string]*job
-	loadError error
-	workers   sync.WaitGroup
+	ctx        context.Context
+	cancel     context.CancelFunc
+	id         string
+	now        func() time.Time
+	waitBudget time.Duration
+	writeGate  chan struct{}
+	persist    func(map[string]entry) error
+	sources    []Source
+	mu         sync.Mutex
+	closed     bool
+	cache      map[string]entry
+	jobs       map[string]*job
+	loadError  error
+	workers    sync.WaitGroup
 }
 
 func newStore(ctx context.Context, id, file string, sources []Source, now func() time.Time) *Store {
 	lifetime, cancel := context.WithCancel(ctx)
 	cache, err := loadCache(file)
-	return &Store{ctx: lifetime, cancel: cancel, id: id, now: now, file: file,
+	return &Store{ctx: lifetime, cancel: cancel, id: id, now: now, waitBudget: waitTimeout,
+		writeGate: make(chan struct{}, 1), persist: func(entries map[string]entry) error { return writeCache(file, entries) },
 		sources: sources, cache: cache, loadError: err, jobs: make(map[string]*job)}
 }
 
@@ -89,7 +92,7 @@ func (s *Store) Read(ctx context.Context, admit func() error) (protocol.UsageRep
 	if err := ctx.Err(); err != nil {
 		return protocol.UsageReport{}, fmt.Errorf("wait for usage: %w", err)
 	}
-	wait, cancel := context.WithTimeout(ctx, waitTimeout)
+	wait, cancel := context.WithTimeout(ctx, s.waitBudget)
 	defer cancel()
 	jobs := make([]*job, 0, len(s.sources))
 	for _, source := range s.sources {
@@ -112,23 +115,11 @@ func (s *Store) report(jobs []*job) protocol.UsageReport {
 	defer s.mu.Unlock()
 	report := protocol.UsageReport{SchemaVersion: 1, CollectorID: s.id, GeneratedAt: s.now().UTC(),
 		Sources: make([]protocol.UsageSource, 0, len(jobs)), Accounts: []protocol.UsageAccount{}}
-	seen := make(map[string]bool)
 	for _, pending := range jobs {
 		report.Sources = append(report.Sources, pending.view.source)
-		report.Accounts = appendAccounts(report.Accounts, pending.view.accounts, seen)
+		report.Accounts = append(report.Accounts, pending.view.accounts...)
 	}
 	return report
-}
-
-func appendAccounts(target, accounts []protocol.UsageAccount, seen map[string]bool) []protocol.UsageAccount {
-	for _, account := range accounts {
-		if seen[account.ID] {
-			continue
-		}
-		seen[account.ID] = true
-		target = append(target, account)
-	}
-	return target
 }
 
 func (s *Store) start(source Source, admit func() error) *job {
@@ -181,16 +172,13 @@ func (s *Store) collect(source Source, pending *job, admit func() error) sourceV
 	check, stop := context.WithTimeout(s.ctx, time.Second)
 	defer stop()
 	current, err := source.Identity(check)
-	if err != nil || current != identity || !accountsBoundTo(source, identity, accounts) {
+	if err != nil || current != identity || !accountsBoundTo(identity, accounts) {
 		return identityFailure(source, err)
 	}
-	return s.settle(source, prior, accounts, readErr)
+	return s.settle(check, source, prior, accounts, readErr)
 }
 
-func accountsBoundTo(source Source, identity string, accounts []protocol.UsageAccount) bool {
-	if source.ID == SourceProxy {
-		return true
-	}
+func accountsBoundTo(identity string, accounts []protocol.UsageAccount) bool {
 	for _, account := range accounts {
 		if account.ID != identity {
 			return false
@@ -209,8 +197,8 @@ func identityFailure(source Source, err error) sourceView {
 
 func (s *Store) reserve(ctx context.Context, source Source, identity string, pending *job, admit func() error) (entry, string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	prior := s.cache[source.ID]
+	s.mu.Unlock()
 	if prior.Identity != identity {
 		prior.Identity, prior.Accounts, prior.Status = identity, nil, resultUnavailable
 	}
@@ -225,10 +213,12 @@ func (s *Store) reserve(ctx context.Context, source Source, identity string, pen
 	nextAt := now.Add(minInterval)
 	next.Attempt, next.RetryAt = &now, &nextAt
 	next.Status = retainedStatus(prior)
-	if err := s.commit(source.ID, next); err != nil {
+	if err := s.commit(ctx, source.ID, next); err != nil {
 		return prior, "cache-error"
 	}
+	s.mu.Lock()
 	pending.view = makeView(source, entry{Attempt: next.Attempt, RetryAt: next.RetryAt}, "collecting")
+	s.mu.Unlock()
 	return next, ""
 }
 
@@ -239,7 +229,7 @@ func retainedStatus(prior entry) string {
 	return resultUnavailable
 }
 
-func (s *Store) settle(source Source, prior entry, accounts []protocol.UsageAccount, readErr error) sourceView {
+func (s *Store) settle(ctx context.Context, source Source, prior entry, accounts []protocol.UsageAccount, readErr error) sourceView {
 	next := prior
 	if readErr == nil && validAccounts(accounts) {
 		next.Accounts, next.Status = accounts, "available"
@@ -250,25 +240,32 @@ func (s *Store) settle(source Source, prior entry, accounts []protocol.UsageAcco
 			next.Status = resultNeedsLogin
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.commit(source.ID, next); err != nil {
+	if err := s.commit(ctx, source.ID, next); err != nil {
 		return makeView(source, prior, "cache-error")
 	}
 	return makeView(source, next, next.Status)
 }
 
-// commit runs under mu. Uncommitted results cannot become the visible cache.
-func (s *Store) commit(id string, next entry) error {
-	prior, known := s.cache[id]
-	s.cache[id] = next
-	if err := writeCache(s.file, s.cache); err != nil {
-		if known {
-			s.cache[id] = prior
-		} else {
-			delete(s.cache, id)
-		}
+// commit serializes writers without blocking reads of published state.
+func (s *Store) commit(ctx context.Context, id string, next entry) error {
+	select {
+	case s.writeGate <- struct{}{}:
+		defer func() { <-s.writeGate }()
+	case <-ctx.Done():
+		return fmt.Errorf("wait for usage cache writer: %w", ctx.Err())
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("wait for usage cache writer: %w", err)
+	}
+	s.mu.Lock()
+	entries := maps.Clone(s.cache)
+	s.mu.Unlock()
+	entries[id] = next
+	if err := s.persist(entries); err != nil {
 		return err
 	}
+	s.mu.Lock()
+	s.cache = entries
+	s.mu.Unlock()
 	return nil
 }

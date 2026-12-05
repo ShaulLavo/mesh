@@ -413,9 +413,11 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if err != nil {
 		return err
 	}
-	server.usage, server.usageErr = usage.Open(daemonCtx, cfg.ConfigDir, stateDir, meshHost.ID)
-	if server.usage != nil {
-		defer server.usage.Close()
+	quota, usageErr := usage.Open(daemonCtx, cfg.ConfigDir, stateDir, meshHost.ID)
+	server.usageErr = usageErr
+	if quota != nil {
+		server.usage = quota
+		defer quota.Close()
 	}
 	if cfg.FleetShare != nil {
 		server.fleet = cfg.FleetShare

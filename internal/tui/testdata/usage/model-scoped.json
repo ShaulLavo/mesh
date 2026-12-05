@@ -10,11 +10,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:51:07Z",
       "state": "ready",
-      "source": "codex-proxy",
+      "source": "codex-native",
       "routing": {
         "mode": "single",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [
         {

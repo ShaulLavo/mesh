@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -170,13 +171,14 @@ func TestUsageDiscardsObservationFromInterveningLogin(t *testing.T) {
 		rows[0].ID = "account-b"
 		return rows, nil
 	})
-	store := newStore(t.Context(), "collector", filepath.Join(t.TempDir(), "usage.json"), []Source{source}, time.Now)
+	path := filepath.Join(t.TempDir(), "usage.json")
+	store := newStore(t.Context(), "collector", path, []Source{source}, time.Now)
 	t.Cleanup(store.Close)
 	result := readReport(t.Context(), t, store)
 	if len(result.Accounts) != 0 || result.Sources[0].Status != resultUnavailable {
 		t.Fatalf("a B observation reached an A report: %+v", result)
 	}
-	reopened := newStore(t.Context(), "collector", store.file, []Source{source}, time.Now)
+	reopened := newStore(t.Context(), "collector", path, []Source{source}, time.Now)
 	t.Cleanup(reopened.Close)
 	result = readReport(t.Context(), t, reopened)
 	if len(result.Accounts) != 0 || result.Sources[0].AttemptedAt == nil {
@@ -222,5 +224,54 @@ func TestUsageRechecksAdmissionAfterWaitingForSourceIdentity(t *testing.T) {
 	})
 	if err != nil || report.Sources[0].AttemptedAt != nil {
 		t.Fatalf("revocation reserved an attempt: %+v %v", report, err)
+	}
+}
+
+func TestUsageReportDeadlineDoesNotWaitForCacheIO(t *testing.T) {
+	now := time.Now().UTC()
+	next := now.Add(minInterval)
+	file := filepath.Join(t.TempDir(), "usage.json")
+	rows := quotaAccount("Settled Claude")
+	rows[0].Provider, rows[0].Source = "claude", SourceClaude
+	if err := writeCache(file, map[string]entry{
+		SourceClaude: {Identity: rows[0].ID, Attempt: &now, RetryAt: &next, Status: "available", Accounts: rows},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh := testSource(func(context.Context) ([]protocol.UsageAccount, error) {
+		return quotaAccount("New Codex"), nil
+	})
+	warm := testSource(func(context.Context) ([]protocol.UsageAccount, error) {
+		t.Error("warm Claude cache made a new request")
+		return nil, nil
+	})
+	warm.ID, warm.Provider = SourceClaude, "claude"
+	store := newStore(t.Context(), "collector", file, []Source{fresh, warm}, func() time.Time { return now })
+	t.Cleanup(store.Close)
+	store.waitBudget = time.Second
+
+	blocked, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	persist := store.persist
+	var writes sync.Once
+	store.persist = func(entries map[string]entry) error {
+		writes.Do(func() {
+			close(blocked)
+			<-release
+		})
+		return persist(entries)
+	}
+	reported := make(chan protocol.UsageReport, 1)
+	go func() { report, _ := store.Read(t.Context(), nil); reported <- report }()
+	waitTestChannel(t, blocked)
+	select {
+	case report := <-reported:
+		if len(report.Accounts) != 1 || report.Accounts[0].Label != "Settled Claude" ||
+			report.Sources[0].Status != "collecting" || report.Sources[1].Status != "available" {
+			t.Fatalf("blocked writer hid healthy source: %+v", report)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("partial report waited for cache I/O")
 	}
 }

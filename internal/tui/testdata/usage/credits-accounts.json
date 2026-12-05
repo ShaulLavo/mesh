@@ -10,11 +10,10 @@
       "checkedAt": "2026-10-04T15:43:00.000Z",
       "lastSeenAt": "2026-10-04T15:43:00.000Z",
       "state": "disabled",
-      "source": "codex-proxy",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": false,
-        "lastServedAt": null
+        "active": false
       },
       "windows": [
         {
@@ -35,7 +34,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-03T23:18:27.857Z",
-          "source": "codex-proxy"
+          "source": "codex-native"
         },
         {
           "id": "cliproxy-passive-cache:weekly",
@@ -45,7 +44,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-03T23:18:27.857Z",
-          "source": "codex-proxy"
+          "source": "codex-native"
         }
       ],
       "cooldown": null,
@@ -65,8 +64,7 @@
       "source": "claude-local",
       "routing": {
         "mode": "unknown",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [
         {
@@ -110,11 +108,10 @@
       "checkedAt": "2026-10-04T15:43:00.000Z",
       "lastSeenAt": "2026-10-04T15:43:00.000Z",
       "state": "unknown",
-      "source": "codex-proxy",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": true,
-        "lastServedAt": null
+        "active": true
       },
       "windows": [
         {
@@ -125,7 +122,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-04T12:31:59.061Z",
-          "source": "codex-proxy"
+          "source": "codex-native"
         },
         {
           "id": "weekly",
@@ -135,7 +132,7 @@
           "windowMinutes": 10080,
           "status": "unknown",
           "lastSeenAt": "2026-10-04T12:31:59.061Z",
-          "source": "codex-proxy"
+          "source": "codex-native"
         }
       ],
       "cooldown": null,

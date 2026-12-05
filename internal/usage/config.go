@@ -9,14 +9,8 @@ import (
 )
 
 type config struct {
-	ClaudeCache string       `json:"claudeCache"`
-	CodexAuth   string       `json:"codexAuth"`
-	CodexProxy  *proxyConfig `json:"codexProxy"`
-}
-
-type proxyConfig struct {
-	Origin  string `json:"origin"`
-	KeyFile string `json:"keyFile"`
+	ClaudeCache string `json:"claudeCache"`
+	CodexAuth   string `json:"codexAuth"`
 }
 
 // Open loads local configuration. Provider work starts only on demand.
@@ -45,31 +39,24 @@ func loadSources(dir string) ([]Source, error) {
 	}
 	var settings config
 	if decodeExact(data, &settings) != nil || !validConfig(settings) {
-		return nil, errors.New("usage.json needs absolute source paths and a loopback-only Codex proxy origin")
+		return nil, errors.New("usage.json needs absolute Claude and Codex source paths")
 	}
 	return sourcesFor(settings), nil
 }
 
 func validConfig(settings config) bool {
-	if !optionalAbsolute(settings.ClaudeCache) || !optionalAbsolute(settings.CodexAuth) {
-		return false
-	}
-	proxy := settings.CodexProxy
-	return proxy == nil || filepath.IsAbs(proxy.KeyFile) && proxyUsageURL(proxy.Origin) != ""
+	return optionalAbsolute(settings.ClaudeCache) && optionalAbsolute(settings.CodexAuth)
 }
 
 func optionalAbsolute(path string) bool { return path == "" || filepath.IsAbs(path) }
 
 func sourcesFor(settings config) []Source {
-	sources := make([]Source, 0, 3)
+	sources := make([]Source, 0, 2)
 	if settings.ClaudeCache != "" {
 		sources = append(sources, NewClaudeSource(settings.ClaudeCache))
 	}
 	if settings.CodexAuth != "" {
 		sources = append(sources, NewCodexSource(settings.CodexAuth))
-	}
-	if proxy := settings.CodexProxy; proxy != nil {
-		sources = append(sources, NewCodexProxySource(proxy.Origin, proxy.KeyFile))
 	}
 	return sources
 }

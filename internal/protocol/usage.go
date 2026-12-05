@@ -80,9 +80,8 @@ func (credits *UsageCredits) UnmarshalJSON(data []byte) error {
 }
 
 type UsageRouting struct {
-	Mode         string     `json:"mode"`
-	Active       *bool      `json:"active"`
-	LastServedAt *time.Time `json:"lastServedAt"`
+	Mode   string `json:"mode"`
+	Active *bool  `json:"active"`
 }
 
 type UsageWindow struct {
@@ -177,7 +176,7 @@ func validateUsageAccountMetadata(account UsageAccount) error {
 	if !usageOneOf(account.State, "ready", "cooldown", "disabled", "no-data", "unknown") || !usageSource(account.Source) || !usageOneOf(account.Routing.Mode, "single", "rotating", "unknown") || account.Windows == nil {
 		return fmt.Errorf("usage: invalid account state")
 	}
-	if !usageTimestamp(account.CheckedAt) || !usageTimestamp(account.LastSeenAt) || !usageTimestamp(account.Routing.LastServedAt) || !usageTimestamp(account.SubscriptionUntil) {
+	if !usageTimestamp(account.CheckedAt) || !usageTimestamp(account.LastSeenAt) || !usageTimestamp(account.SubscriptionUntil) {
 		return fmt.Errorf("usage: invalid account timestamp")
 	}
 	if !validUsageCredits(account.Credits) || account.ResetCreditsAvailable != nil && *account.ResetCreditsAvailable < 0 {
@@ -219,7 +218,7 @@ func validateUsageCooldown(cooldown UsageCooldown) error {
 }
 
 func usageSource(value string) bool {
-	return usageOneOf(value, "claude-local", "codex-native", "codex-proxy", "antigravity-cli")
+	return usageOneOf(value, "claude-local", "codex-native", "antigravity-cli")
 }
 func usageFinite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
 func usageOneOf(value string, choices ...string) bool {

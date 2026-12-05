@@ -120,9 +120,6 @@ func usageRouting(account protocol.UsageAccount) string {
 	if account.State == "no-data" || account.LastSeenAt == nil {
 		return ""
 	}
-	if account.Routing.LastServedAt != nil {
-		return "last served"
-	}
 	if account.Routing.Mode == usageRotating {
 		return usageRotating
 	}

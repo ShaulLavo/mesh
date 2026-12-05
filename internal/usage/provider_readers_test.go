@@ -8,11 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,7 +139,7 @@ func TestCodexReaderMakesOneFixedOriginRead(t *testing.T) {
 		t.Fatalf("requested provider %d times", calls)
 	}
 	assertNativeCodexQuota(t, rows[0], identity)
-	unchanged, _, err := providerFile(t.Context(), path, true, maxProviderFile)
+	unchanged, err := providerFile(t.Context(), path, true, maxProviderFile)
 	if err != nil || string(unchanged) != auth {
 		t.Fatal("usage changed the login file")
 	}
@@ -232,95 +230,23 @@ func TestCodexReaderPreservesStatusOnlyAndNullableCredits(t *testing.T) {
 	}
 }
 
-func TestProxyReaderReadsOnlyLoopbackQuotaCache(t *testing.T) {
+func TestCodexWarmCacheChecksAccessTokenExpiry(t *testing.T) {
 	now := testProviderTime()
-	const fixture = `{
-		"observed_at":"2026-12-05T11:59:00Z",
-		"files":[
-			{"provider":"claude","id":"unused"},
-			{"provider":"codex","id":"/private/fixture-identity.json","status":"active",
-			 "id_token":{"chatgpt_account_id":"fixture-identity","chatgpt_user_id":"fixture-user","plan_type":"pro"},
-			 "email":"private@example.test","unavailable":true,
-			 "quota":{"observed_at":"2026-12-05T11:50:00Z","signals":{
-				"X-Codex-Primary-Used-Percent":"0","X-Codex-Primary-Window-Minutes":"10080",
-				"X-Codex-Primary-Reset-After-Seconds":"1200","X-Codex-Secondary-Allowed":"false",
-				"X-Codex-Credits-Has-Credits":"false","X-Codex-Credits-Unlimited":"false","X-Codex-Credits-Balance":"0",
-				"Fixture-secret":"/private/path"}},
-			 "model_quotas":{"gpt-5":{"observed_at":"2026-12-05T11:51:00Z","signals":{
-			   "X-Codex-Primary-Used-Percent":"20","X-Codex-Primary-Window-Minutes":"10080"}}},
-			 "cooldowns":[{"scope":"credential","reason":"quota","observed_at":"2026-12-05T11:55:00Z","remaining_seconds":600}]}
-		]}`
-	key := writeProviderFixture(t, "", "fixture-secret\n")
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		calls.Add(1)
-		if req.Method != http.MethodGet || req.URL.RequestURI() != proxyManagementPath || req.Header.Get("Authorization") != "Bearer fixture-secret" {
-			t.Error("unexpected management exchange")
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		_, _ = io.WriteString(w, fixture)
-	}))
-	t.Cleanup(server.Close)
-	source := newCodexProxySource(proxyUsageURL(server.URL), key, nil, func() time.Time { return now })
-	if _, err := source.Identity(t.Context()); err != nil || calls.Load() != 0 {
-		t.Fatalf("proxy identity read made a network request: %v", err)
+	auth, _ := codexAuthFixture("fixture-user", now.Add(time.Minute))
+	calls := 0
+	source := newCodexSource(writeProviderFixture(t, "", auth), providerTransport(func(_ *http.Request) (*http.Response, error) {
+		calls++
+		return providerReply(http.StatusOK, `{"account_id":"fixture-identity","rate_limit":{"primary_window":{"used_percent":22,"limit_window_seconds":18000}}}`), nil
+	}), func() time.Time { return now })
+	store := newStore(t.Context(), "collector", filepath.Join(t.TempDir(), "usage-cache.json"), []Source{source}, func() time.Time { return now })
+	t.Cleanup(store.Close)
+	report := readReport(t.Context(), t, store)
+	if len(report.Accounts) != 1 || report.Sources[0].Status != "available" {
+		t.Fatalf("fixture did not get a reading: %+v", report)
 	}
-	rows, err := source.Read(t.Context())
-	assertProviderRows(t, rows, err)
-	if calls.Load() != 1 {
-		t.Fatal("proxy read did not perform exactly one GET")
-	}
-	assertProxyReading(t, rows[0])
 	now = now.Add(time.Minute)
-	rows, err = source.Read(t.Context())
-	assertProviderRows(t, rows, err)
-	assertProxyReading(t, rows[0])
-}
-
-func assertProxyReading(t *testing.T, row protocol.UsageAccount) {
-	t.Helper()
-	if row.ID != (codexLogin{accountID: "fixture-identity", userID: "fixture-user"}).identity() || row.Native ||
-		row.State != "cooldown" || row.Routing.LastServedAt != nil || row.Routing.Active == nil || *row.Routing.Active ||
-		row.PaidCredits == nil || *row.PaidCredits || row.Cooldown == nil || row.Cooldown.Reason != "quota" ||
-		row.Cooldown.Until.Format(time.RFC3339) != "2026-12-05T12:05:00Z" || len(row.Windows) != 3 {
-		t.Fatal("proxy account lost quota identity or observed routing")
-	}
-	cases := map[string]bool{"weekly": false, "secondary": false, "model": false}
-	for _, window := range row.Windows {
-		switch {
-		case window.ID == "weekly":
-			cases["weekly"] = window.UsedPercent != nil && *window.UsedPercent == 0 &&
-				window.ResetsAt != nil && window.ResetsAt.Format(time.RFC3339) == "2026-12-05T12:10:00Z"
-		case window.ID == "secondary":
-			cases["secondary"] = window.UsedPercent == nil && window.Status == "exhausted"
-		case window.Scope != "":
-			cases["model"] = window.UsedPercent != nil && *window.UsedPercent == 20 && window.ID != "weekly"
-		}
-	}
-	for key, found := range cases {
-		if !found {
-			t.Fatalf("proxy lost %s observation", key)
-		}
-	}
-}
-
-func TestProxyReaderNeverFollowsRedirectOrUsesNonLoopbackOrigin(t *testing.T) {
-	key := writeProviderFixture(t, "", "fixture-secret")
-	var redirected atomic.Int32
-	next := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { redirected.Add(1) }))
-	t.Cleanup(next.Close)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		http.Redirect(w, req, next.URL, http.StatusTemporaryRedirect)
-	}))
-	t.Cleanup(server.Close)
-	if _, err := NewCodexProxySource(server.URL, key).Read(t.Context()); !errors.Is(err, errProviderRequest) || redirected.Load() != 0 {
-		t.Fatalf("proxy GET followed a redirect: %v", err)
-	}
-	for _, origin := range []string{"https://example.test", "http://localhost.example.test", "http://127.0.0.1/unexpected", "http://user@localhost", "http://[::1]?x=1"} {
-		source := NewCodexProxySource(origin, key)
-		if _, err := source.Read(t.Context()); !errors.Is(err, errProviderState) {
-			t.Errorf("invalid management origin did not fail closed: %v", err)
-		}
+	report = readReport(t.Context(), t, store)
+	if len(report.Accounts) != 0 || report.Sources[0].Status != resultNeedsLogin || calls != 1 {
+		t.Fatalf("warm read reused an expired login or called the provider: %+v", report)
 	}
 }

@@ -78,7 +78,7 @@ func TestDashboardUsageHistoricDisabledWindow(t *testing.T) {
 	reset := model.now.Add(94 * time.Hour)
 	used := 100.0
 	account.LastSeenAt = &old
-	account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", UsedPercent: &used, LastSeenAt: &old, ResetsAt: &reset, Status: usageExhausted, Source: "codex-proxy"}}
+	account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", UsedPercent: &used, LastSeenAt: &old, ResetsAt: &reset, Status: usageExhausted, Source: "codex-native"}}
 	account = validatedUsageAccount(t, account)
 	for _, compact := range []bool{false, true} {
 		model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{account}})
@@ -98,7 +98,7 @@ func TestDashboardUsageKnownResetWithoutPercentage(t *testing.T) {
 	model := usageFixture(t, "no-data")
 	account := model.usage.accounts[0].UsageAccount
 	reset := model.now.Add(94 * time.Hour)
-	account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", Status: usageUnknown, ResetsAt: &reset, Source: "codex-proxy"}}
+	account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", Status: usageUnknown, ResetsAt: &reset, Source: "codex-native"}}
 	account = validatedUsageAccount(t, account)
 	for _, compact := range []bool{false, true} {
 		got := ansi.Strip(strings.Join(model.usageAccountWindows(projectUsageAccount(account, true), 50, compact), "\n"))

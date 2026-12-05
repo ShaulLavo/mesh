@@ -43,7 +43,7 @@ func NewClaudeSource(path string) Source {
 
 func readClaudeCache(ctx context.Context, path string) (claudeCache, error) {
 	var cache claudeCache
-	data, _, err := providerFile(ctx, path, false, maxProviderFile)
+	data, err := providerFile(ctx, path, false, maxProviderFile)
 	if err != nil {
 		return cache, err
 	}

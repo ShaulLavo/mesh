@@ -98,7 +98,7 @@ func TestDashboardUsageReviewRegressions(t *testing.T) {
 		a.LastSeenAt = nil
 		a.Routing = protocol.UsageRouting{Mode: "rotating"}
 		a.Windows = []protocol.UsageWindow{}
-		a.Cooldown = &protocol.UsageCooldown{Reason: "unauthorized", ObservedAt: m.now, Source: "codex-proxy"}
+		a.Cooldown = &protocol.UsageCooldown{Reason: "unauthorized", ObservedAt: m.now, Source: "codex-native"}
 		a = validatedUsageAccount(t, a)
 		got := ansi.Strip(m.usageIdentity(projectUsageAccount(a, true), 50, false))
 		t.Log(got)

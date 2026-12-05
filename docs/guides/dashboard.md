@@ -54,10 +54,8 @@ to existing local files.
 ```
 
 Claude uses observations already recorded by its current login. Codex reads
-quota using its existing access token. Mesh never renews it. To include an
-existing Codex proxy's cached quota, add a `codexProxy` object containing its
-loopback `origin` and the absolute `keyFile` path. Restart the collector's
-Mesh daemon after updating `usage.json`.
+quota using its existing access token. Mesh never renews it. Restart the
+collector's Mesh daemon after updating `usage.json`.
 
 A viewer uses its local daemon by default. To read another machine's quota,
 set `usageCollector` in the viewer's `hosts.json` to that adopted machine's

@@ -40,7 +40,7 @@ func newCodexSource(path string, transport http.RoundTripper, now func() time.Ti
 }
 
 func (r codexNativeReader) identity(ctx context.Context) (string, error) {
-	login, err := readCodexLogin(ctx, r.path)
+	login, err := r.localLogin(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -48,12 +48,9 @@ func (r codexNativeReader) identity(ctx context.Context) (string, error) {
 }
 
 func (r codexNativeReader) read(ctx context.Context) ([]protocol.UsageAccount, error) {
-	login, err := readCodexLogin(ctx, r.path)
+	login, err := r.localLogin(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if login.expiresAt != nil && !login.expiresAt.After(r.now()) {
-		return nil, ErrNeedsLogin
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, codexUsageURL, nil)
 	if err != nil {
@@ -77,6 +74,17 @@ func (r codexNativeReader) read(ctx context.Context) ([]protocol.UsageAccount, e
 	return []protocol.UsageAccount{account}, nil
 }
 
+func (r codexNativeReader) localLogin(ctx context.Context) (codexLogin, error) {
+	login, err := readCodexLogin(ctx, r.path)
+	if err != nil {
+		return codexLogin{}, err
+	}
+	if login.expiresAt != nil && !login.expiresAt.After(r.now()) {
+		return codexLogin{}, ErrNeedsLogin
+	}
+	return login, nil
+}
+
 func readCodexLogin(ctx context.Context, path string) (codexLogin, error) {
 	var config struct {
 		Mode   string `json:"auth_mode"`
@@ -85,7 +93,7 @@ func readCodexLogin(ctx context.Context, path string) (codexLogin, error) {
 			AccountID   string `json:"account_id"`
 		} `json:"tokens"`
 	}
-	data, _, err := providerFile(ctx, path, true, maxProviderFile)
+	data, err := providerFile(ctx, path, true, maxProviderFile)
 	if err != nil {
 		return codexLogin{}, err
 	}

@@ -49,35 +49,35 @@ var (
 	errProviderIdentity = errors.New("provider account changed")
 )
 
-func providerFile(ctx context.Context, path string, private bool, maximum int64) ([]byte, os.FileInfo, error) {
+func providerFile(ctx context.Context, path string, private bool, maximum int64) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read provider state: %w", err)
+		return nil, fmt.Errorf("read provider state: %w", err)
 	}
 	// Nonblocking open keeps a FIFO or device from holding the daemon's attempt.
 	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- local source path from private daemon configuration.
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, ErrNeedsLogin
+		return nil, ErrNeedsLogin
 	}
 	if err != nil {
-		return nil, nil, errProviderState
+		return nil, errProviderState
 	}
 	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maximum {
-		return nil, nil, errProviderState
+		return nil, errProviderState
 	}
 	owner, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || int(owner.Uid) != os.Geteuid() || private && info.Mode().Perm()&0o077 != 0 {
-		return nil, nil, errProviderState
+		return nil, errProviderState
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maximum+1))
 	if err != nil || int64(len(data)) > maximum {
-		return nil, nil, errProviderState
+		return nil, errProviderState
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read provider state: %w", err)
+		return nil, fmt.Errorf("read provider state: %w", err)
 	}
-	return data, info, nil
+	return data, nil
 }
 
 func decodeProviderJSON(data []byte, dst any) error {

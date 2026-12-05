@@ -19,7 +19,6 @@ import (
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/update/local"
 	"github.com/shaul/mesh/internal/updategate"
-	"github.com/shaul/mesh/internal/usage"
 )
 
 // clientServer dispatches frames for each disposable client connection. Its
@@ -39,7 +38,7 @@ type clientServer struct {
 	files        controlHandler
 	fleetProfile controlHandler
 	dispatcher   *controlDispatcher
-	usage        *usage.Store
+	usage        usageReader
 	usageErr     error
 }
 

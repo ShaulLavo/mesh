@@ -193,11 +193,7 @@ func UsageSourceNotice(source protocol.UsageSource) string {
 	if status == "" {
 		return ""
 	}
-	label := source.Provider
-	if source.ID == "codex-proxy" {
-		label = "codex proxy"
-	}
-	return label + " · " + status
+	return source.Provider + " · " + status
 }
 
 func usageSourceStatusText(status string) string {
