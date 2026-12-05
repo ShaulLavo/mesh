@@ -12,6 +12,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/shaul/mesh/internal/updategate"
 )
 
 // The pre-policy releases served this namespace. It is used only when an
@@ -26,6 +29,82 @@ func InitializeDeployment(path, stateDir string, deploymentRequested bool) error
 	}
 	_, _ = ConsumerCatalogToken(stateDir)
 	return nil
+}
+
+// InitializeDaemonDeployment is the daemon's startup. The operator edits
+// domains.json and restarts the daemon, so it publishes an edited policy before
+// pinning its catalog generation.
+func InitializeDaemonDeployment(path, stateDir string, deploymentRequested bool) error {
+	if err := initializeDeploymentPolicy(path, stateDir, deploymentRequested, true); err != nil {
+		return err
+	}
+	if err := publishEditedPolicy(path, stateDir); err != nil {
+		return err
+	}
+	_, _ = ConsumerCatalogToken(stateDir)
+	return nil
+}
+
+// editedPolicyWait bounds how long startup waits for a catalog writer, such as
+// an open picker saving a snapshot, before reporting the edit as unpublished.
+var editedPolicyWait = 15 * time.Second
+
+// The operator may edit domains.json between runs. Without a new generation the
+// catalog keeps the old digest, and every later command rejects its service rows
+// as belonging to a changed policy. Consumers settle the pending generation.
+func publishEditedPolicy(path, stateDir string) error {
+	policy := Current()
+	if policy.Primary == "" {
+		return nil
+	}
+	// An inferred policy that was never saved is not an edit.
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("publish edited domain policy: %w", err)
+	}
+	// An unreadable catalog is reported by the consumers that need it.
+	if published, err := ReadCatalogPolicy(stateDir); err == nil && published.Digest != policy.Digest() {
+		return prepareCatalogGeneration(path, stateDir, policy)
+	}
+	return nil
+}
+
+func prepareCatalogGeneration(path, stateDir string, policy Policy) error {
+	ctx, cancel := context.WithTimeout(context.Background(), editedPolicyWait)
+	defer cancel()
+	for {
+		err := WithCatalogGate(ctx, stateDir, func(gate *CatalogGate) error { return prepareSavedPolicy(gate, path, stateDir, policy) })
+		if !errors.Is(err, ErrPolicyLockBusy) || ctx.Err() != nil {
+			if err != nil {
+				return fmt.Errorf("publish edited domain policy: %w", err)
+			}
+			return nil
+		}
+	}
+}
+
+// Only the policy still saved is published, and never once an update owns the
+// state directory. A process that loaded an older file keeps its stale token and
+// reports the change instead of fencing the newer one.
+func prepareSavedPolicy(gate *CatalogGate, path, stateDir string, policy Policy) error {
+	err := updategate.Check(stateDir)
+	if errors.Is(err, updategate.ErrUpdating) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read update activation fence: %w", err)
+	}
+	saved, present, err := loadPolicyFile(path)
+	if err != nil {
+		return err
+	}
+	if !present || saved.Digest() != policy.Digest() {
+		return nil
+	}
+	return gate.Prepare(policy.Digest(), nil)
 }
 
 // InitializeReadOnlyDeployment infers legacy names without changing any files.

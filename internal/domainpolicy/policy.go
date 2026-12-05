@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/shaul/mesh/internal/hostprofile"
 )
 
@@ -103,19 +105,48 @@ func validateDomain(domain string) error {
 // Initialize runs before command construction and before any listener starts.
 // Missing policy leaves native sessions usable without enabling deployment names.
 func Initialize(path string) error {
-	file, err := os.Open(path) //nolint:gosec // this boundary reads the operator-selected naming configuration
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("domain policy: open: %w", err)
-	}
-	defer file.Close() //nolint:errcheck // parsing decides the result
-	policy, err := Parse(file)
-	if err != nil {
+	policy, present, err := loadPolicyFile(path)
+	if err != nil || !present {
 		return err
 	}
 	return installPolicy(policy)
+}
+
+// loadPolicyFile is the one reader for the operator's domains.json, so startup,
+// publication and settlement accept exactly the same files. It opens the path
+// as given, so the kernel resolves it and only search permission is needed.
+func loadPolicyFile(path string) (Policy, bool, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	return readPolicyFD(fd, path, err)
+}
+
+// loadPolicyAt reads name through the directory handle that settlement syncs.
+func loadPolicyAt(dir *os.File, name string) (Policy, bool, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	return readPolicyFD(fd, name, err)
+}
+
+// readPolicyFD never blocks: catalog settlement reads while holding the
+// catalog lock, so a FIFO or device in place of the file is rejected, not read.
+// Permissions are the operator's choice, as at startup.
+func readPolicyFD(fd int, name string, openErr error) (Policy, bool, error) {
+	if errors.Is(openErr, unix.ENOENT) {
+		return Policy{}, false, nil
+	}
+	if openErr != nil {
+		return Policy{}, false, fmt.Errorf("domain policy: open: %w", openErr)
+	}
+	file := os.NewFile(uintptr(fd), name)
+	defer file.Close() //nolint:errcheck // parsing decides the result
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return Policy{}, false, fmt.Errorf("domain policy: inspect: %w", err)
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		return Policy{}, false, errors.New("domain policy: not a regular file")
+	}
+	policy, err := Parse(file)
+	return policy, err == nil, err
 }
 
 func installPolicy(policy Policy) error {

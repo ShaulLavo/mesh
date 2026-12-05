@@ -16,7 +16,16 @@ Otherwise Mesh uses `$XDG_CONFIG_HOME/mesh` or `~/.config/mesh`.
 
 The primary domain supplies new app URLs. Aliases accept existing app and
 management URLs during domain overlap. Configuration is immutable during a
-process lifetime; restart each affected process after changing it.
+process lifetime; restart each affected process after changing it. The daemon
+opens a new service-catalog generation for an edited file when it starts, so
+restart it after an edit; until then, commands that read the service catalog
+report the change.
+
+Before removing a domain, move everything that still uses it: private service
+hosts (`mesh serve --private-host`), temporary apps, and the `sans` and
+`privateNames` in `tls.json`. A stored service whose host leaves the policy
+stops the daemon from starting. `legacyCertificateDomain` must name an accepted
+domain; changing it does not move certificates, which follow the configured SANs.
 
 Use canonical lowercase DNS names. Mesh accepts at most eight domains and rejects
 duplicates, parent/child overlaps, IP addresses, unknown JSON fields, and files
