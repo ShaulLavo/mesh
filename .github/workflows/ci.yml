@@ -256,18 +256,15 @@ jobs:
         env:
           NAMING_PROOF_PLATFORM: ${{ matrix.platform }}
         run: scripts/prove-machine-naming.sh "$RUNNER_TEMP/machine-naming"
-      - name: Verify signed successor restart and worker continuity
+      - name: Verify signed successor trial and worker continuity
         id: installed_proof
         if: github.event_name == 'pull_request' && needs.changes.outputs.installed == 'true'
         env:
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
-          root=$(mktemp -d "$RUNNER_TEMP/mesh-signed-update.XXXXXX")
-          trap 'rm -rf -- "$root"' EXIT
-          go build -tags mesh_integration -ldflags '-X github.com/shaul/mesh/internal/release.Version=v0.0.1' -o "$root/bridge" ./cmd/mesh
-          go build -tags mesh_integration -ldflags '-X github.com/shaul/mesh/internal/release.Version=v0.0.2' -o "$root/successor" ./cmd/mesh
+          set -o pipefail
           mkdir -p "$RUNNER_TEMP/installed-pr"
-          python3 -B scripts/prove-signed-successor.py "$root/bridge" "$root/successor" | tee "$RUNNER_TEMP/installed-pr/signed-successor.log"
+          python3 -B scripts/prove-signed-successor.py | tee "$RUNNER_TEMP/installed-pr/signed-successor.log"
       - name: Upload native fixture evidence
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()

@@ -40,7 +40,9 @@ func readBuildMetadata() Build {
 		StateVersion:   CurrentStateVersion,
 		WorkerProtocol: CurrentWorkerProtocol,
 		UpdateProtocol: CurrentUpdateProtocol,
+		UpdateKey:      UpdateKeyFingerprint(),
 	}
+	configureFixtureBuild(&build)
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		build.Modified = true

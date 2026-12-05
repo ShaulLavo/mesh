@@ -36,6 +36,7 @@ check_source_contract() {
   contains .goreleaser.yaml 'version: 2'
   contains .goreleaser.yaml 'name_template: "mesh_{{ .Os }}_{{ .Arch }}"'
   contains .goreleaser.yaml '-X github.com/shaul/mesh/internal/release.Version={{ .Tag }}'
+  contains .goreleaser.yaml '-X github.com/shaul/mesh/internal/release.UpdateKey={{ index .Env "MESH_UPDATE_PUBLIC_KEY" }}'
   contains .goreleaser.yaml 'https://github.com/ShaulLavo/mesh/releases/download/{{ .Tag }}/{{ .ArtifactName }}'
   contains .goreleaser.yaml 'owner: ShaulLavo'
   contains .goreleaser.yaml 'name: mesh'

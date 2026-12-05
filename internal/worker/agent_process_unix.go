@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"net"
 
+	"github.com/shaul/mesh/internal/sockdiag"
+
 	"golang.org/x/sys/unix"
 )
 
 func (w *Worker) validateAgentCaller(conn net.Conn, pid int) error {
-	peerPID, err := agentPeerPID(conn)
+	peerPID, err := sockdiag.UnixPeerPID(conn)
 	if err != nil || pid <= 0 || peerPID != pid {
 		return fmt.Errorf("worker: agent helper does not match the local socket peer")
 	}
@@ -29,27 +31,9 @@ func (w *Worker) validateAgentCaller(conn net.Conn, pid int) error {
 }
 
 func validateAgentHookCaller(conn net.Conn, agentPID int) error {
-	peerPID, err := agentPeerPID(conn)
+	peerPID, err := sockdiag.UnixPeerPID(conn)
 	if err != nil || !hookFromAgent(peerPID, agentPID, readAncestorProcess) {
 		return fmt.Errorf("worker: hook does not come from the registered agent process")
 	}
 	return nil
-}
-
-func agentPeerPID(conn net.Conn) (int, error) {
-	local, ok := conn.(*net.UnixConn)
-	if !ok {
-		return 0, fmt.Errorf("agent registration requires a Unix socket")
-	}
-	raw, err := local.SyscallConn()
-	if err != nil {
-		return 0, err
-	}
-	var pid int
-	var peerErr error
-	err = raw.Control(func(fd uintptr) { pid, peerErr = socketPeerPID(int(fd)) })
-	if err != nil {
-		return 0, err
-	}
-	return pid, peerErr
 }

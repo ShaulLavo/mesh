@@ -22,7 +22,7 @@ type InstallSource struct {
 
 func (s InstallSource) Fetch(ctx context.Context, platform release.Platform, destination string) error {
 	if len(s.PublicKey) != ed25519.PublicKeySize {
-		return errors.New("install the owner's mesh-update.pub or supply a local Mesh binary")
+		return errors.New("this Mesh build has no release update key; run mesh add from a release or supply a local Mesh binary")
 	}
 	if !isStableTag(s.Tag) {
 		return errors.New("installer downloads require a stable Mesh version")

@@ -1,12 +1,11 @@
 package local
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +17,7 @@ import (
 	"testing"
 
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/updategate"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 const (
@@ -41,9 +40,10 @@ type updateFixture struct {
 
 func newUpdateFixture(t *testing.T) *updateFixture {
 	t.Helper()
-	dir := t.TempDir()
+	dir := testenv.SocketTempDir(t)
 	platform := release.CurrentPlatform()
-	u := New(dir, filepath.Join(dir, "mesh"), release.Build{Version: currentTag, Platform: platform})
+	u := New(dir, filepath.Join(dir, "mesh"), release.Build{Version: currentTag, Platform: platform,
+		Digest: fmt.Sprintf("%x", sha256.Sum256([]byte(oldBinary))), StateVersion: 19, WorkerProtocol: 1}, func() bool { return true })
 	if err := os.WriteFile(u.executable, []byte(oldBinary), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -54,9 +54,19 @@ func newUpdateFixture(t *testing.T) *updateFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, publicKeyFile), []byte(base64.StdEncoding.EncodeToString(pub)+"\n"), 0600); err != nil {
-		t.Fatal(err)
+	u.key = pub
+	u.launch = func(_ context.Context, record trialRecord, _ *os.File) (*os.File, error) {
+		record.WatcherPID = 1
+		if err := writeTrial(dir, record); err != nil {
+			return nil, err
+		}
+		return os.Open(os.DevNull)
 	}
+	t.Cleanup(func() {
+		if u.handoff != nil {
+			_ = u.handoff.Close()
+		}
+	})
 	f := &updateFixture{u: u, tag: nextTag, private: private}
 	f.setBinary(nextTag)
 	server := httptest.NewServer(http.HandlerFunc(f.serve))
@@ -66,6 +76,10 @@ func newUpdateFixture(t *testing.T) *updateFixture {
 }
 
 func (f *updateFixture) setBinary(reportedTag string) {
+	f.setCompatibility(reportedTag, f.u.build.StateVersion, f.u.build.WorkerProtocol)
+}
+
+func (f *updateFixture) setCompatibility(reportedTag string, schema, worker int) {
 	platform := f.u.build.Platform
 	f.binary = fmt.Sprintf(`#!/bin/sh
 set -eu
@@ -76,8 +90,8 @@ if command -v sha256sum >/dev/null; then
 else
   sha=$(shasum -a 256 "$0")
 fi
-printf '{"version":"%s","platform":{"os":"%s","arch":"%s"},"digest":"%%s","releaseChannel":"future"}\n' "${sha%%%% *}"
-`, reportedTag, platform.OS, platform.Arch)
+printf '{"version":"%s","platform":{"os":"%s","arch":"%s"},"digest":"%%s","stateVersion":%d,"workerProtocol":%d,"releaseChannel":"future"}\n' "${sha%%%% *}"
+`, reportedTag, platform.OS, platform.Arch, schema, worker)
 	sum := sha256.Sum256([]byte(f.binary))
 	f.manifest = Manifest{Project: Project, Tag: f.tag}
 	for platform, filename := range assetNames {
@@ -166,6 +180,8 @@ func TestRejectsInvalidUpdateBeforeInstalling(t *testing.T) {
 		{"too many bytes", func(f *updateFixture) { f.binary += "x" }, "size differs"},
 		{"different bytes", func(f *updateFixture) { f.binary = "x" + f.binary[1:] }, "executable differs"},
 		{"wrong probe", func(f *updateFixture) { f.setBinary("v0.1.8") }, "different release identity"},
+		{"worker protocol change", func(f *updateFixture) { f.setCompatibility(nextTag, 19, 2) }, "changes the worker protocol"},
+		{"state downgrade", func(f *updateFixture) { f.setCompatibility(nextTag, 18, 1) }, "downgrade the state schema"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpdateFixture(t)
@@ -230,32 +246,6 @@ func TestOfflineBridgeFetchesOnlyTheLatestSignedSuccessor(t *testing.T) {
 	}
 	if got := f.paths(); len(got) != 4 || got[0] != "/latest" || !strings.HasPrefix(got[3], "/v0.1.12/") {
 		t.Fatalf("offline bridge requested intermediate releases: %v", got)
-	}
-}
-
-func TestUpdateWaitsForBridgeActivation(t *testing.T) {
-	f := newUpdateFixture(t)
-	gate := updategate.Path(f.u.stateDir)
-	if err := os.MkdirAll(filepath.Dir(gate), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(gate, []byte("bridge-fixture"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.u.CanRequest(); !errors.Is(err, updategate.ErrUpdating) {
-		t.Fatalf("manual check during activation: %v", err)
-	}
-	if installed, err := f.u.Check(t.Context()); installed || err != nil {
-		t.Fatalf("poll during activation: installed=%v, err=%v", installed, err)
-	}
-	if requests := f.paths(); len(requests) != 0 {
-		t.Fatalf("poll contacted release origin while the helper owned activation: %v", requests)
-	}
-	if err := os.Remove(gate); err != nil {
-		t.Fatal(err)
-	}
-	if installed, err := f.u.Check(t.Context()); !installed || err != nil {
-		t.Fatalf("poll after bridge settlement: installed=%v, err=%v", installed, err)
 	}
 }
 

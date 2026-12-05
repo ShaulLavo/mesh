@@ -24,7 +24,6 @@ import (
 	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/socketclose"
 	terminalstate "github.com/shaul/mesh/internal/terminal"
-	"github.com/shaul/mesh/internal/updategate"
 	"path/filepath"
 )
 
@@ -513,9 +512,6 @@ func (a *attachment) close() {
 func buildPointer() *release.Build { build := release.Current(); return &build }
 
 func Run(cfg Config) (int, error) {
-	if err := updategate.Check(filepath.Dir(filepath.Dir(cfg.Dir))); err != nil {
-		return 0, err
-	}
 	if len(cfg.Command) == 0 {
 		return 0, errors.New("worker: no command")
 	}

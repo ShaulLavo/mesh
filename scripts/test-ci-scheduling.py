@@ -61,6 +61,21 @@ def check_phase(ci, name, command):
     return phase
 
 
+def check_native_signed_trial(ci):
+    native = workflow_job(ci, "native")
+    _, found, rest = native.partition("      - name: Verify signed successor trial and worker continuity\n")
+    assert found, "missing native signed successor proof"
+    proof = rest.split("\n      - ", 1)[0]
+    assert "github.event_name == 'pull_request' && needs.changes.outputs.installed == 'true'" in proof
+    assert "set -o pipefail" in proof and "continue-on-error" not in proof
+    assert "python3 -B scripts/prove-signed-successor.py | tee " in proof
+    assert "--case" not in proof, "installed PR CI must run the complete trial matrix"
+    for platform in ("linux/amd64", "linux/arm64", "darwin/arm64"):
+        assert f"platform: {platform}" in native
+    assert "INSTALLED_PROOF: ${{ steps.installed_proof.outcome }}" in native
+    assert 'require_steps success INSTALLED_GO INSTALLED_PROOF' in native
+
+
 def check_release_cadence(ci, release):
     assert "\n  publish:\n" not in ci and "uses: ./.github/workflows/release.yml" not in ci, \
         "CI must not trigger release publication on every push to main"
@@ -418,6 +433,7 @@ def main():
     check_mutations(ci, release)
     check_mac_routing(workflows)
     reject_mac_routing(workflows)
+    check_native_signed_trial(workflows["ci.yml"])
     check_release_probes(workflows)
     reject_release_probe_mutations(workflows)
     sources = mktemp_sources()

@@ -94,7 +94,8 @@ func (a *application) installLocalDaemon(cmd *cobra.Command, yes bool, daemonPor
 	}
 	defer os.Remove(staged) //nolint:errcheck // the installer removes it on success
 
-	run := exec.CommandContext(cmd.Context(), "/bin/sh", "-s", "--", //nolint:gosec // embedded installer script; variable values are positional arguments
+	run := exec.CommandContext(cmd.Context(), staged, "install-locked", //nolint:gosec // staged copy of this executable runs the embedded installer
+		filepath.Join(homeOrTilde(), ".local", "bin", "mesh"), stateDir, "",
 		staged,
 		strconv.Itoa(int(daemonPort)),
 		strconv.Itoa(int(sshPort)),

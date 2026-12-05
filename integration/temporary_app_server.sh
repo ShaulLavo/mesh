@@ -112,6 +112,14 @@ grep -Eq 'temporary app|overlaps' "$TEST_ROOT/source-alias.out" || fail "ordinar
 
 app_curl --fail "$APP_ENDPOINT/" >"$TEST_ROOT/index.html" || fail 'private HTML'
 grep -Eq 'APP_LABELLED_WORKER' "$TEST_ROOT/index.html" || fail 'server HTML missing'
+PYTHONPATH="$REPO_ROOT/integration/helpers" python3 - "$ORIGIN_STATE/daemon.sock" <<'PYAPP' || fail 'private HTTPS/app readiness'
+import sys
+from mesh_control import round_trip
+
+reply = round_trip(sys.argv[1], {"type": "host.info", "requestId": "private-app-ready"})
+if reply["host"].get("ready") is not True:
+    raise SystemExit("host.info did not report readiness with a serving HTTPS app")
+PYAPP
 if grep -Eq '/.mesh-app/' "$TEST_ROOT/index.html"; then fail 'Mesh injected a widget into app HTML'; fi
 app_curl --fail "$APP_ENDPOINT/api" >"$TEST_ROOT/api.json" || fail 'private API'
 app_curl --fail "$APP_ENDPOINT/mesh" >"$TEST_ROOT/mesh.json" || fail 'whole-host /mesh API'

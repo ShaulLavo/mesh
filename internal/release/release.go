@@ -37,6 +37,8 @@ type Build struct {
 	StateVersion   int      `json:"stateVersion"`
 	WorkerProtocol int      `json:"workerProtocol"`
 	UpdateProtocol int      `json:"updateProtocol"`
+	// UpdateKey is the fingerprint of the embedded release key.
+	UpdateKey string `json:"updateKey,omitempty"`
 }
 
 // CompareVersions compares two stable Mesh release tags.

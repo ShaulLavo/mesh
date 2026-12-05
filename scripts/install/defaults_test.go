@@ -16,6 +16,7 @@ import (
 const installFixtureBinary = `#!/bin/sh
 set -eu
 case "$*" in
+  'install-locked '*) shift 4; exec /bin/sh -s -- "$@" ;;
   'device approve '*) printf '{"changed":false}\n' ;;
   'daemon prepare-updates '*|'daemon installation-check '*)
     printf 'retired helper command: %s\n' "$*" >> "$INSTALL_LOG"

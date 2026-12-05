@@ -17,13 +17,29 @@ import (
 	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/updategate"
 )
 
 const mcpCommandName = "mcp"
 
 func main() {
-	clientMain()
+	if len(os.Args) > 1 && runInternalUpdate(os.Args[1], os.Args[2:]) {
+		return
+	}
+	if !updateFixture(os.Args[1:]) {
+		clientMain()
+	}
+}
+
+func runInternalUpdate(command string, args []string) bool {
+	switch command {
+	case "update-watch":
+		finishAgentCommand(command, updateWatch(args))
+	case "install-locked":
+		finishAgentCommand(command, installLocked(args))
+	default:
+		return false
+	}
+	return true
 }
 
 func clientMain() {
@@ -191,15 +207,6 @@ func initializeDeployment(args []string) error {
 
 func initializeInteractiveDeployment(args []string, path, state string) error {
 	requested := deploymentRequested(args)
-	if err := updategate.Check(state); err != nil {
-		if !errors.Is(err, updategate.ErrUpdating) {
-			return fmt.Errorf("read deployment activation fence: %w", err)
-		}
-		if err := domainpolicy.InitializeReadOnlyDeployment(path, state); err != nil {
-			return fmt.Errorf("initialize deployment policy during bridge activation: %w", err)
-		}
-		return nil
-	}
 	var policyErr error
 	switch {
 	case entryCommand(args) == "daemon":
