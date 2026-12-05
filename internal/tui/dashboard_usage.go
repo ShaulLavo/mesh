@@ -186,13 +186,20 @@ func usageEmptySummary(account protocol.UsageAccount, credits string, width int)
 	return summary + " · " + credits
 }
 
+func usageWindowLabelWidth(window protocol.UsageWindow) int {
+	if window.Source == "antigravity-cli" {
+		return 16
+	}
+	return 7
+}
+
 func (m dashboardModel) usageWindowLines(window protocol.UsageWindow, width int, showAge bool) []string {
 	if !usageWindowHasReading(window) {
 		waiting := "Waiting for normal traffic"
 		if showAge {
 			waiting = dashboardAlign(waiting, " "+m.usageWindowAge(window), width)
 		}
-		return []string{dashboardFit(window.Label, 7) + " No data yet", waiting}
+		return []string{dashboardFit(window.Label, usageWindowLabelWidth(window)) + " No data yet", waiting}
 	}
 	used, left := "—", "—"
 	if window.UsedPercent != nil {
@@ -202,7 +209,7 @@ func (m dashboardModel) usageWindowLines(window protocol.UsageWindow, width int,
 	if window.ResetsAt != nil {
 		reset = dashboardDuration(window.ResetsAt.Sub(m.now))
 	}
-	facts := fmt.Sprintf("%s %s used · %s left · resets %s", dashboardFit(window.Label, 7), used, left, reset)
+	facts := fmt.Sprintf("%s %s used · %s left · resets %s", dashboardFit(window.Label, usageWindowLabelWidth(window)), used, left, reset)
 	facts = ansi.Truncate(facts, width, "…")
 	word, role := m.usageWindowStatus(window, false)
 	meter := ansi.Truncate(m.usageMeter(window, role), max(0, width-ansi.StringWidth(word)-3), "")
@@ -288,7 +295,7 @@ func (m dashboardModel) usageMeter(window protocol.UsageWindow, role dashboardSt
 
 func (m dashboardModel) usagePace(window protocol.UsageWindow) int {
 	word, _ := usageStatus(window)
-	if window.HistoricSource() || window.Status == usageUnknown || word == usageExhausted || word == usageUnknown || window.LastSeenAt == nil || m.now.Sub(*window.LastSeenAt) >= protocol.StaleUsageAfter || window.WindowMinutes == nil || window.ResetsAt == nil || !window.ResetsAt.After(m.now) {
+	if window.HistoricAt(m.now) || window.Status == usageUnknown || word == usageExhausted || word == usageUnknown || window.WindowMinutes == nil || window.ResetsAt == nil || !window.ResetsAt.After(m.now) {
 		return -1
 	}
 	remaining := window.ResetsAt.Sub(m.now).Minutes() / *window.WindowMinutes
@@ -297,7 +304,7 @@ func (m dashboardModel) usagePace(window protocol.UsageWindow) int {
 
 func (m dashboardModel) usageCompactWindow(window protocol.UsageWindow, width int, showAge bool) string {
 	if !usageWindowHasReading(window) {
-		text := dashboardFit(window.Label, 7) + " No data yet"
+		text := dashboardFit(window.Label, usageWindowLabelWidth(window)) + " No data yet"
 		if showAge {
 			text = dashboardAlign(text, " "+m.usageWindowAge(window), width)
 		}
@@ -409,7 +416,7 @@ func (m dashboardModel) usageReadingHistoric(window protocol.UsageWindow) bool {
 }
 
 func (m dashboardModel) usageWindowAge(window protocol.UsageWindow) string {
-	if window.HistoricSource() {
+	if window.Stale || window.HistoricSource() {
 		if window.LastSeenAt == nil {
 			return "stale · age unknown"
 		}

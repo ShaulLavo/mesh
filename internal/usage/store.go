@@ -16,6 +16,7 @@ const (
 	SourceClaude = "claude-local"
 	SourceCodex  = "codex-native"
 
+	resultAvailable   = "available"
 	resultUnavailable = "unavailable"
 	resultNeedsLogin  = "needs-login"
 
@@ -30,13 +31,16 @@ var errAdmissionChanged = errors.New("usage admission changed while waiting for 
 
 // Source reads quota and checks its account binding without using a quota endpoint for identity.
 type Source struct {
-	ID       string
-	Provider string
-	Identity func(context.Context) (string, error)
-	Read     func(context.Context) ([]protocol.UsageAccount, error)
+	ID          string
+	Provider    string
+	Identity    func(context.Context) (string, error)
+	Read        func(context.Context) ([]protocol.UsageAccount, error)
+	GuardedRead func(context.Context, func(launchIdentity) error) ([]protocol.UsageAccount, error)
 }
 
 type entry struct {
+	Floor    *probeFloor             `json:"floor,omitempty"`
+	Probe    *probeMarker            `json:"probe,omitempty"`
 	Identity string                  `json:"identity"`
 	Attempt  *time.Time              `json:"attempt"`
 	RetryAt  *time.Time              `json:"retryAt"`
@@ -57,26 +61,29 @@ type job struct {
 
 // Store has one writer, the daemon holding daemon.lock.
 type Store struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	id         string
-	now        func() time.Time
-	waitBudget time.Duration
-	writeGate  chan struct{}
-	persist    func(map[string]entry) error
-	sources    []Source
-	mu         sync.Mutex
-	closed     bool
-	cache      map[string]entry
-	jobs       map[string]*job
-	loadError  error
-	workers    sync.WaitGroup
+	ctx         context.Context
+	cancel      context.CancelFunc
+	id          string
+	now         func() time.Time
+	waitBudget  time.Duration
+	bootID      string
+	bootElapsed func() (time.Duration, error)
+	rearming    bool
+	writeGate   chan struct{}
+	persist     func(map[string]entry) error
+	sources     []Source
+	mu          sync.Mutex
+	closed      bool
+	cache       map[string]entry
+	jobs        map[string]*job
+	loadError   error
+	workers     sync.WaitGroup
 }
 
 func newStore(ctx context.Context, id, file string, sources []Source, now func() time.Time) *Store {
 	lifetime, cancel := context.WithCancel(ctx)
 	cache, err := loadCache(file)
-	return &Store{ctx: lifetime, cancel: cancel, id: id, now: now, waitBudget: waitTimeout,
+	return &Store{ctx: lifetime, cancel: cancel, id: id, now: now, waitBudget: waitTimeout, bootElapsed: antigravityBootElapsed,
 		writeGate: make(chan struct{}, 1), persist: func(entries map[string]entry) error { return writeCache(file, entries) },
 		sources: sources, cache: cache, loadError: err, jobs: make(map[string]*job)}
 }
@@ -164,7 +171,9 @@ func readSourceView(ctx context.Context, source Source, pending *job) sourceView
 func (s *Store) start(source Source, admit func() error) *job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if running := s.jobs[source.ID]; running != nil {
+	cached := s.cache[source.ID]
+	if running := s.jobs[source.ID]; running != nil &&
+		(cached.Probe == nil || cached.Probe.State != resultNeedsLogin) {
 		return running
 	}
 	pending := &job{done: make(chan struct{})}
@@ -173,8 +182,8 @@ func (s *Store) start(source Source, admit func() error) *job {
 		close(pending.done)
 		return pending
 	}
-	if cached := s.cache[source.ID]; cached.RetryAt != nil && s.now().Before(*cached.RetryAt) {
-		pending.view = makeView(source, cached, cached.Status)
+	if status, settled := s.cacheStatus(source, cached); settled {
+		pending.view = s.cachedView(source, cached, status)
 		close(pending.done)
 		return pending
 	}
@@ -202,6 +211,9 @@ func makeView(source Source, cached entry, status string) sourceView {
 func (s *Store) collect(source Source, admit func() error) sourceView {
 	ctx, cancel := context.WithTimeout(s.ctx, collectTimeout)
 	defer cancel()
+	if source.GuardedRead != nil {
+		return s.collectProbe(ctx, source, admit)
+	}
 	identity, err := source.Identity(ctx)
 	if err != nil || identity == "" {
 		return makeView(source, entry{}, identityFailureStatus(err))
@@ -276,7 +288,7 @@ func retainedStatus(prior entry) string {
 func (s *Store) settle(ctx context.Context, source Source, prior entry, accounts []protocol.UsageAccount, readErr error) sourceView {
 	next := prior
 	if readErr == nil && validAccounts(accounts) {
-		next.Accounts, next.Status = accounts, "available"
+		next.Accounts, next.Status = accounts, resultAvailable
 	} else {
 		nextAt := prior.Attempt.Add(failureInterval)
 		next.RetryAt = &nextAt
@@ -312,7 +324,7 @@ func (s *Store) commit(ctx context.Context, id string, next entry, admit func() 
 		return err
 	}
 	s.mu.Lock()
-	s.cache = entries
+	s.cache[id] = next
 	s.mu.Unlock()
 	return nil
 }

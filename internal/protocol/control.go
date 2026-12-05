@@ -409,7 +409,7 @@ func DecodeControl(payload []byte) (Control, error) {
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return c, fmt.Errorf("protocol: decode control: %w", err)
 	}
-	if c.Type == TypeFleetProfileSync || c.Type == TypeUpdateCheck || c.Type == TypeUsageRead {
+	if c.Type == TypeFleetProfileSync || c.Type == TypeUpdateCheck || c.Type == TypeUsageRead || c.Type == TypeUsageRearm {
 		if err := validateSignalPayload(c.Type, payload); err != nil {
 			return c, err
 		}

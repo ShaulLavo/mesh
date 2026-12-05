@@ -24,15 +24,16 @@ func drainStarting() {
 // cleanup is the run's single event loop. The deadline and cancellation stay
 // live until the group is cleaned up, not only until the leader exits: a
 // descendant holding a pipe after the leader is gone still meets the
-// deadline. Once an escalation starts it always runs its full grace before
-// SIGKILL, because closed pipes and an exited leader say nothing about
-// members that redirected their output.
+// deadline. Ordinary escalation gives the group its full grace, because
+// closed pipes and an exited leader say nothing about members that redirected
+// their output.
 type cleanup struct {
 	group    int
 	streams  []*stream
 	exited   <-chan error
 	deadline <-chan time.Time
 	cancel   <-chan struct{}
+	stopNow  <-chan struct{}
 	graceC   <-chan time.Time
 	drained  <-chan struct{}
 	// stopDrain ends the drain of a cancelled run, but only once SIGKILL has
@@ -57,6 +58,8 @@ func (c *cleanup) run() {
 			c.onDeadline()
 		case <-c.cancel:
 			c.onCancel()
+		case <-c.stopNow:
+			c.onStopNow()
 		case <-c.graceC:
 			c.onGraceEnd()
 		case <-c.drained:
@@ -69,7 +72,7 @@ func (c *cleanup) finished() bool {
 	return c.leaderGone && c.drainDone && (!c.escalated || c.killed)
 }
 
-// stopDue handles a deadline or cancellation that is already due when the
+// stopDue handles a deadline or stop that is already due when the
 // run would otherwise finish, so one that coincides with the end of the
 // drain is still reported. It reports whether it found one.
 func (c *cleanup) stopDue() bool {
@@ -79,6 +82,9 @@ func (c *cleanup) stopDue() bool {
 		return true
 	case <-c.cancel:
 		c.onCancel()
+		return true
+	case <-c.stopNow:
+		c.onStopNow()
 		return true
 	default:
 		return false
@@ -104,6 +110,13 @@ func (c *cleanup) onGraceEnd() {
 	if c.cancelled {
 		c.releaseDrain()
 	}
+}
+
+func (c *cleanup) onStopNow() {
+	c.stopNow, c.graceC = nil, nil
+	c.stopGrace()
+	c.kill()
+	c.releaseDrain()
 }
 
 // kill sends SIGKILL to the group and hands the pipes back to the drain.
@@ -141,7 +154,7 @@ func (c *cleanup) leaderExited(err error) {
 // escalate sends first to the group once and starts the grace. The gate
 // takes the pipes before the signal goes out.
 func (c *cleanup) escalate(first syscall.Signal) {
-	if c.escalated {
+	if c.escalated || c.killed {
 		return
 	}
 	c.escalated = true

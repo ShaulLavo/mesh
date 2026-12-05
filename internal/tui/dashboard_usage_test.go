@@ -476,3 +476,26 @@ func TestDashboardUsageCompactFactsStayVisible(t *testing.T) {
 		t.Fatal("compact reset explanation lost", footer)
 	}
 }
+
+func TestDashboardShowsAllAntigravityBucketsAndAuthStop(t *testing.T) {
+	model := usageFixture(t, "normal")
+	accounts := []protocol.UsageAccount{model.usage.accounts[0].UsageAccount, model.usage.accounts[1].UsageAccount}
+	now := model.now
+	used := 30.0
+	antigravity := protocol.UsageAccount{ID: "antigravity-cli", Provider: "antigravity",
+		Label: "Local CLI", Plan: "Unknown", State: "ready", Source: "antigravity-cli"}
+	for _, id := range []string{"gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"} {
+		antigravity.Windows = append(antigravity.Windows, protocol.UsageWindow{ID: id, Source: "antigravity-cli", Status: "allowed",
+			UsedPercent: &used, LastSeenAt: &now, Stale: true})
+	}
+	model.usage = projectDashboardUsage(&protocol.UsageReport{
+		Accounts: append(accounts, antigravity),
+		Sources:  []protocol.UsageSource{{ID: "antigravity-cli", Provider: "antigravity", Status: "needs-login"}},
+	})
+	panel := strings.Join(model.usagePanel(54, 17, false), "\n")
+	for _, text := range []string{"5h Gemini", "Week Gemini", "5h third-party", "Week third-party", "Needs login", "stale"} {
+		if !strings.Contains(panel, text) {
+			t.Fatalf("wall panel dropped %q:\n%s", text, panel)
+		}
+	}
+}

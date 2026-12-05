@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -106,7 +107,48 @@ func (a *application) usageCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Print the versioned usage report as JSON")
+	cmd.AddCommand(usageRearmCommand())
 	return cmd
+}
+
+func usageRearmCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:     "rearm-antigravity",
+		Short:   "Rearm Antigravity collection on this machine",
+		Long:    "Clear a collection stop through the local daemon after signing in outside Mesh. The last attempt still sets the minimum wait.",
+		Example: "  mesh usage rearm-antigravity",
+		Args:    cobra.NoArgs,
+		RunE:    rearmAntigravity,
+	}
+}
+
+func rearmAntigravity(cmd *cobra.Command, _ []string) error {
+	state, err := paths.StateDirPath()
+	if err != nil {
+		return fmt.Errorf("locate Mesh daemon: %w", err)
+	}
+	id, err := newDaemonRequestID()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), usageReadTimeout)
+	defer cancel()
+	response, err := daemonControlRequest(ctx, filepath.Join(state, "daemon.sock"),
+		protocol.Control{Type: protocol.TypeUsageRearm, RequestID: id})
+	if err != nil {
+		return err
+	}
+	switch response.Type {
+	case protocol.TypeError:
+		return daemonResponseError("rearm Antigravity", response.Message, response.ErrorCode)
+	case protocol.TypeOK:
+		if _, err := fmt.Fprintln(cmd.OutOrStdout(), "Antigravity collection rearmed."); err != nil {
+			return fmt.Errorf("print rearm result: %w", err)
+		}
+		return nil
+	default:
+		return errors.New("Mesh daemon returned an unexpected rearm response")
+	}
 }
 
 func (a *application) runProviderUsage(cmd *cobra.Command, asJSON bool) error {

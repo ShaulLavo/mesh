@@ -59,18 +59,48 @@ func projectDashboardUsage(snapshot *protocol.UsageReport) dashboardUsage {
 func projectUsageAccount(account protocol.UsageAccount, first bool) dashboardUsageAccount {
 	result := dashboardUsageAccount{UsageAccount: account, first: first}
 	result.Windows = nil
+	limit := 2
+	if account.Provider == "antigravity" {
+		limit = 4
+	}
 	for _, window := range account.Windows {
-		if !usageWindowHasReading(window) || window.Scope != "" || !usageAccountWindow(window.ID) {
+		label := dashboardUsageWindowLabel(account, window)
+		if label == "" || !usageWindowHasReading(window) {
 			continue
 		}
-		if len(result.Windows) == 2 {
+		if len(result.Windows) == limit {
 			result.extraWindows++
 			continue
 		}
-		window.Label = usageWindowLabel(window.ID)
+		window.Label = label
 		result.Windows = append(result.Windows, window)
 	}
 	return result
+}
+
+func dashboardUsageWindowLabel(account protocol.UsageAccount, window protocol.UsageWindow) string {
+	if account.Provider == "antigravity" {
+		return antigravityWindowLabel(window.ID)
+	}
+	if window.Scope == "" && usageAccountWindow(window.ID) {
+		return usageWindowLabel(window.ID)
+	}
+	return ""
+}
+
+func antigravityWindowLabel(id string) string {
+	switch id {
+	case "gemini-5h":
+		return "5h Gemini"
+	case "gemini-weekly":
+		return "Week Gemini"
+	case "3p-5h":
+		return "5h third-party"
+	case "3p-weekly":
+		return "Week third-party"
+	default:
+		return ""
+	}
 }
 
 func dashboardUsageTitle(value string) string {

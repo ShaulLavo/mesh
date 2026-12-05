@@ -413,7 +413,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	if err != nil {
 		return err
 	}
-	quota, usageErr := usage.Open(daemonCtx, cfg.ConfigDir, stateDir, meshHost.ID)
+	quota, usageErr := usage.Open(daemonCtx, cfg.ConfigDir, stateDir, meshHost.ID, opts.bootID())
 	server.usageErr = usageErr
 	if quota != nil {
 		server.usage = quota

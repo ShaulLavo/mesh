@@ -41,6 +41,7 @@ func monotonic() int64 { return int64(time.Since(epoch)) }
 type stream struct {
 	file     *os.File
 	limit    int
+	observe  func([]byte)
 	kept     []byte
 	total    int64
 	reason   string
@@ -49,8 +50,8 @@ type stream struct {
 	cutOnce  sync.Once
 }
 
-func newStream(file *os.File, limit int) *stream {
-	s := &stream{file: file, limit: limit, done: make(chan struct{})}
+func newStream(file *os.File, limit int, observe func([]byte)) *stream {
+	s := &stream{file: file, limit: limit, observe: observe, done: make(chan struct{})}
 	s.lastRead.Store(monotonic())
 	return s
 }
@@ -75,6 +76,9 @@ func (s *stream) read() {
 }
 
 func (s *stream) keep(p []byte) {
+	if s.observe != nil {
+		s.observe(p)
+	}
 	s.total += int64(len(p))
 	room := s.limit - len(s.kept)
 	if room <= 0 {
@@ -172,6 +176,9 @@ func (g *cutGate) kill() { g.killOnce.Do(func() { close(g.killed) }) }
 // awaitQuiet reports whether the stream ended by itself before it was
 // silent for drainSilence, the total drain ended, or the run was cancelled.
 func (s *stream) awaitQuiet(hard, stop <-chan struct{}, start int64) bool {
+	if s.observe != nil {
+		return s.awaitObservedEnd(hard, stop)
+	}
 	for {
 		wait := drainSilence - s.silentFor(start)
 		if wait <= 0 {
@@ -190,6 +197,19 @@ func (s *stream) awaitQuiet(hard, stop <-chan struct{}, start int64) bool {
 			return ended(s.done)
 		case <-timer.C:
 		}
+	}
+}
+
+// An idle reader can still have buffered auth evidence to inspect after
+// the leader exits. Observed streams use the hard drain bound, not silence.
+func (s *stream) awaitObservedEnd(hard, stop <-chan struct{}) bool {
+	select {
+	case <-s.done:
+		return true
+	case <-hard:
+		return ended(s.done)
+	case <-stop:
+		return ended(s.done)
 	}
 }
 
