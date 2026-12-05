@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/transport"
 )
 
 func checkTrialHealth(state string, r trialRecord, timing trialTiming) string {
@@ -48,8 +49,8 @@ func sampleHealth(state, digest string) (int, bool) {
 		return 0, false
 	}
 	defer connection.Close() //nolint:errcheck // probe only
-	pid := unixPeerPID(connection.(*net.UnixConn))
-	if pid <= 0 || connection.SetDeadline(time.Now().Add(time.Second)) != nil {
+	pid, peerErr := transport.UnixPeerPID(connection)
+	if peerErr != nil || pid <= 0 || connection.SetDeadline(time.Now().Add(time.Second)) != nil {
 		return 0, false
 	}
 	request, err := (protocol.Control{Type: protocol.TypeHostInfo, RequestID: "update-watch"}).Encode()

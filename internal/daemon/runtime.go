@@ -480,6 +480,8 @@ func listenTailnet(addrs []netip.Addr, port uint16, listen func(string, string) 
 	return listeners, listenErrors
 }
 
+const browserControlRefusal = "browser control connections are forbidden"
+
 type webSocketServer struct {
 	*http.Server
 }
@@ -495,7 +497,7 @@ func newWebSocketServer(ctx context.Context, cfg listenerConfig, connections *co
 		r, observedDone := transporttrace.Request(r)
 		defer observedDone()
 		if r.Header.Get("Origin") != "" {
-			http.Error(w, "browser control connections are forbidden", http.StatusForbidden)
+			http.Error(w, browserControlRefusal, http.StatusForbidden)
 			return
 		}
 		id, err := connections.reserve()

@@ -54,6 +54,7 @@ func newUpdateFixture(t *testing.T) *updateFixture {
 		t.Fatal(err)
 	}
 	u.key = pub
+	u.ready = func() bool { return true }
 	u.launch = func(_ context.Context, record trialRecord, _ *os.File) (*os.File, error) {
 		record.WatcherPID = 1
 		if err := writeTrial(dir, record); err != nil {

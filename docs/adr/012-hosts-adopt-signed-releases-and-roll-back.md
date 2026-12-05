@@ -21,18 +21,24 @@ executable.
 
 The previous executable supervises one trial recorded in
 `update/trial.json`. The installed digest tells a recovering watcher which
-image survived an interruption. The trial commits when one daemon PID
-answers on the expected digest with every configured listener ready for one
-minute. For a same-schema failure, the watcher copies the previous
+image survived an interruption. An unready baseline cannot start a trial.
+The trial commits when one daemon PID answers for one minute on the expected
+digest with its configured listeners ready. Unix control, Tailnet control, and
+SSH must reply. Private HTTPS requires the origin bind, a verified private
+forwarding configuration, and live certificates. App hosts also require app
+domain certificates. A local check does not measure a remote Tailnet client's
+route or a published app's backend. For a same-schema failure, the watcher copies the previous
 executable back, restarts the service through its native manager and waits
-for the old daemon to answer. The failed tag is excluded from subsequent
-checks. The same worker processes survive either restart.
+for the old daemon to answer. If restoration cannot get the old daemon ready
+within its own deadline, the watcher records failure and releases the lock.
+The failed tag is excluded from subsequent checks. The same worker processes survive either restart.
 
 An update that raises the schema can fail its health check, but its binary
 stays installed. The old executable may not understand the migrated state.
 Worker protocol changes require manual installation. Key rotation, fleet
 sequencing, and a host reboot combined with an unstartable daemon are out of
-scope.
+scope. Losing both watchdog processes while no daemon can start also
+requires manual recovery.
 
 ## Prior art
 
@@ -47,7 +53,10 @@ keeps its existing signed staging path and uses systemd or launchd to restart.
 
 Service managers continue to own daemon lifetime. The watcher owns the
 trial and uses the Unix control socket to verify the daemon's actual
-readiness. A second, short-lived process can relaunch the watcher if it dies
-after the service manager has stopped retrying. Host inspection shows the
-latest trial status. The release path can remain independent of individual
-host state.
+readiness. Linux leaves the detached watchdog processes alive with
+`KillMode=process`. macOS does so with `AbandonProcessGroup`. The supervisor
+can relaunch a lost watcher and clear a systemd start limit during rollback.
+The daemon can rearm a trial on startup. This works on the retained bridge
+unit and does not depend on a pre-start hook. A start limit prevents systemd
+from running such a hook in the first place. Host inspection shows the
+latest trial status.

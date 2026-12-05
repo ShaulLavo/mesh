@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -45,5 +47,26 @@ func TestReadinessCountsConfiguredPortsEvenWithoutDiscoveredAddresses(t *testing
 	unix()
 	if r.ready() {
 		t.Fatal("Unix control alone cannot satisfy configured Tailnet and SSH ports")
+	}
+}
+
+func TestControlReadinessRequiresAnAnswerFromTheControlRoute(t *testing.T) {
+	server := httptest.NewServer(newWebSocketServer(t.Context(), listenerConfig{webSocketPath: "/mesh"}, nil).Handler)
+	defer server.Close()
+	if !respondsOnControl(t.Context(), server.URL+"/mesh") {
+		t.Fatal("the actual control HTTP handler did not satisfy its readiness probe")
+	}
+	if respondsOnControl(t.Context(), server.URL+"/other") {
+		t.Fatal("a reply from another HTTP route satisfied the control probe")
+	}
+
+	idle := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer idle.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), listenerProbeBudget)
+	defer cancel()
+	if respondsOnControl(ctx, idle.URL+"/mesh") {
+		t.Fatal("the bound but nonresponsive HTTP endpoint satisfied readiness")
 	}
 }

@@ -548,6 +548,15 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 			cancelDaemon()
 		})
 	}()
+	readiness.addNetworkProbes(listener)
+	if cfg.HTTPSPort != 0 {
+		readiness.probes = append(readiness.probes, func(ctx context.Context) bool {
+			return tlsRuntime.WaitLiveCertificatesReady(ctx) == nil
+		})
+	}
+	if appCtrl.checkServing != nil {
+		readiness.probes = append(readiness.probes, func(context.Context) bool { return appCtrl.checkServing() == nil })
+	}
 	listener.readiness = readiness
 	listener.ready = func(readyCtx context.Context) error {
 		servePort := cfg.HTTPSPort

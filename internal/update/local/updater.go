@@ -3,7 +3,6 @@ package local
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -41,6 +39,7 @@ type Updater struct {
 	mu      sync.Mutex
 	handoff *os.File
 	launch  func(context.Context, trialRecord, *os.File) (*os.File, error)
+	ready   func() bool
 }
 
 // ManagedExecutable identifies the running command in the installer-owned directory.
@@ -94,11 +93,14 @@ func New(stateDir, executable string, build release.Build) *Updater {
 		u.key, u.keyErr = TrustedKey()
 	}
 	u.launch = u.armWatcher
+	u.ready = func() bool { return readyPID(u.stateDir, u.build.Digest) == os.Getpid() }
 	configureFixtureSource(u)
 	return u
 }
 
-func (u *Updater) Resume() error { return Resume(u.stateDir, u.executable) }
+var errBaselineUnready = errors.New("the running Mesh daemon is not ready; restore its configured listeners before updating")
+
+func (u *Updater) Resume() error { return Resume(u.stateDir, u.executable, false) }
 
 func (u *Updater) Status() *release.UpdateStatus { return Status(u.stateDir) }
 
@@ -111,10 +113,16 @@ func (u *Updater) CanRequest() error {
 		return errors.New("only stable Mesh release builds carry the update key; install a release to update")
 	}
 	record, err := readTrial(u.stateDir)
-	if err == nil && record.Phase != "" {
+	if err != nil {
+		return err
+	}
+	if record.Phase != "" {
 		return errUpdateBusy
 	}
-	return err
+	if !u.ready() {
+		return errBaselineUnready
+	}
+	return nil
 }
 
 // Request schedules the same check as polling. The local control can reply
@@ -127,24 +135,33 @@ func (u *Updater) Request() {
 }
 
 func (u *Updater) Run(ctx context.Context, report func(error), restart func()) {
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
+	timer := time.NewTimer(pollInterval)
+	defer timer.Stop()
 	for ctx.Err() == nil {
 		installed, err := u.Check(ctx)
-		if err != nil && ctx.Err() == nil {
-			report(err)
-		}
+		delay := nextPoll(ctx, report, err)
 		if installed {
 			restart()
 			return
 		}
+		timer.Reset(delay)
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		case <-u.requests:
 		}
 	}
+}
+
+func nextPoll(ctx context.Context, report func(error), err error) time.Duration {
+	if errors.Is(err, errBaselineUnready) {
+		return 30 * time.Second
+	}
+	if err != nil && ctx.Err() == nil {
+		report(err)
+	}
+	return pollInterval
 }
 
 // Check reports whether the managed binary was replaced. Once it is replaced,
@@ -166,9 +183,16 @@ func (u *Updater) Check(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer lock.Close() //nolint:errcheck // the watcher keeps its own descriptor after handoff
+	return u.checkLocked(ctx, lock)
+}
+
+func (u *Updater) checkLocked(ctx context.Context, lock *os.File) (bool, error) {
 	record, err := readTrial(u.stateDir)
 	if err != nil || record.Phase != "" {
 		return false, err
+	}
+	if !u.ready() {
+		return false, errBaselineUnready
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkBudget)
 	defer cancel()
@@ -202,19 +226,11 @@ func TrustedKey() (ed25519.PublicKey, error) {
 	if release.UpdateKey == "" {
 		return nil, nil
 	}
-	key, err := ParsePublicKey(release.UpdateKey)
+	key, err := release.ParseUpdatePublicKey(release.UpdateKey)
 	if err != nil {
 		return nil, fmt.Errorf("embedded update key: %w", err)
 	}
 	return key, nil
-}
-
-func ParsePublicKey(value string) (ed25519.PublicKey, error) {
-	key, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(value))
-	if err != nil || len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("the update key must be one base64 Ed25519 public key")
-	}
-	return ed25519.PublicKey(key), nil
 }
 
 type latestRelease struct {

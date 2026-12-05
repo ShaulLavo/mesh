@@ -5,12 +5,17 @@ and once an hour. Run `mesh update` on the machine you want to check now.
 
 The daemon uses its embedded Ed25519 public key to verify the release manifest.
 It checks the downloaded executable against the manifest and confirms the
-candidate can use the existing worker protocol and state schema.
+candidate can use the existing worker protocol and state schema. The current
+daemon must report ready before Mesh starts a trial.
 
 During the trial, systemd or launchd restarts the daemon. Detached workers
 keep running and clients can reconnect to the same sessions. The update
-commits after the new daemon answers with all configured listeners ready
-for one minute.
+commits after the same daemon answers for one minute. The Unix control socket
+must answer, configured Tailnet control and SSH listeners must reply, and
+configured private HTTPS must bind, pass the Tailscale forwarding checks, and
+have live certificates. Hosts serving apps also check the app-domain
+certificates. This local check does not connect through Tailscale from another
+device or check every published app.
 
 Run `mesh inspect HOST --json` to see the trial phase or result under
 `data.host.update`. If the daemon cannot answer, the local record is
@@ -22,3 +27,37 @@ restarts the service, and skips the failed tag on the next check. An update
 that raises the state schema stays installed after a failed trial and needs
 a newer build or manual recovery. The previous executable is kept as
 `mesh.previous` beside the managed binary.
+
+## Recover an interrupted trial
+
+The watchdog survives ordinary daemon exits and restarts. If both watchdog
+processes are lost and the service manager cannot start a daemon, run this
+on the affected host as the service account:
+
+```sh
+~/.local/bin/mesh.previous update-watch --resume
+```
+
+If the service uses a custom state directory, set `MESH_STATE_DIR` to that
+directory for the command. The recovery copy checks the trial record and
+binary digests. For a same-schema failure it restores `mesh.previous` if
+needed, then restarts the service. Leave the trial record in place. The
+terminal result blocks another attempt at the same tag.
+
+If the record ends with `restore_restart_failed` or `restored_not_ready`,
+check the daemon log for the service manager or listener failure. Verify that
+`~/.local/bin/mesh version --json` reports the record's `from.digest`, then
+start the restored daemon. On Linux run:
+
+```sh
+systemctl --user reset-failed mesh.service
+systemctl --user start mesh.service
+```
+
+On macOS, use `launchctl kickstart -k gui/$(id -u)/dev.shaulavo.mesh`.
+Use `user/$(id -u)` in place of `gui/$(id -u)` if the service is loaded in the
+user domain.
+
+If the digest does not match, or the record says `after_migration`, do not
+start a guessed binary. Install a compatible release with
+`mesh daemon install` from that release's command.

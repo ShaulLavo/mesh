@@ -88,6 +88,9 @@ func (u *Updater) activate(ctx context.Context, lock *os.File, stage string, rec
 	if err == nil {
 		err = ctx.Err()
 	}
+	if err == nil && !u.ready() {
+		err = errBaselineUnready
+	}
 	if err == nil {
 		err = os.Rename(stage, u.executable)
 	}

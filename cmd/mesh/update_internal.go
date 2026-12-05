@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/update/local"
@@ -28,14 +29,17 @@ func resumeUpdateWatch() error {
 	if err != nil {
 		return fmt.Errorf("locate Mesh executable: %w", err)
 	}
-	managed, err := local.ManagedExecutable(executable)
+	if filepath.Base(executable) != "mesh.previous" {
+		return errors.New("resume an interrupted trial with ~/.local/bin/mesh.previous update-watch --resume")
+	}
+	managed, err := local.ManagedExecutable(filepath.Join(filepath.Dir(executable), "mesh"))
 	if err != nil {
 		return fmt.Errorf("locate managed Mesh executable: %w", err)
 	}
 	if managed == "" {
-		return nil
+		return errors.New("no managed executable beside the recovery copy")
 	}
-	if err := local.Resume(state, managed); err != nil {
+	if err := local.Resume(state, managed, true); err != nil {
 		return fmt.Errorf("resume Mesh update watcher: %w", err)
 	}
 	return nil

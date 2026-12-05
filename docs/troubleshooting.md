@@ -48,11 +48,9 @@ launchctl print "gui/$(id -u)/dev.shaulavo.mesh"       # macOS
 
 ## The Linux installer stops with `gum is required` or `Gum v2 is required`
 
-`scripts/install.sh` asks for confirmation through [gum](https://github.com/charmbracelet/gum) v2. Install gum, or skip the prompt:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/ShaulLavo/mesh/main/scripts/install.sh | MESH_INSTALL_YES=1 sh
-```
+The [Linux quick start](../README.md#quick-start) asks for confirmation through
+[gum](https://github.com/charmbracelet/gum) v2. Install gum or set
+`MESH_INSTALL_YES=1` before `sh` on the last line of the install command.
 
 If it stops with `cannot enable user lingering`, run the `loginctl enable-linger USER` command that the message prints. The daemon is a user service and needs lingering to run when you are logged out.
 

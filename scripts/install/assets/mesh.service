@@ -5,7 +5,6 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStartPre=@MESH_BINARY@ update-watch --resume
 ExecStart=@MESH_BINARY@ daemon --tailnet-port=@MESH_PORT@ --ssh-port=@MESH_SSH_PORT@ --websocket-path=@MESH_WEBSOCKET_PATH@
 Restart=on-failure
 RestartSec=2

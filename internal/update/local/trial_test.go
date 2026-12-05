@@ -2,11 +2,13 @@ package local
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/release"
 )
 
@@ -105,4 +107,72 @@ func TestInstalledDigestMustMatchTheUpdatingImage(t *testing.T) {
 	}
 	assertAbsent(t, trialPath(f.u.stateDir))
 	assertAbsent(t, f.u.executable+".previous")
+}
+
+func TestUnreadyUnixDaemonDoesNotPollOrStage(t *testing.T) {
+	f := newUpdateFixture(t)
+	serveFixtureHealth(t, f.u.stateDir, f.u.build, false)
+	f.u.ready = func() bool { return readyPID(f.u.stateDir, f.u.build.Digest) == os.Getpid() }
+	if err := f.u.CanRequest(); !errors.Is(err, errBaselineUnready) {
+		t.Fatalf("unready local control accepted an update request: %v", err)
+	}
+	if installed, err := f.u.Check(t.Context()); installed || !errors.Is(err, errBaselineUnready) || len(f.paths()) != 0 {
+		t.Fatalf("unready baseline: installed=%v err=%v requests=%v", installed, err, f.paths())
+	}
+	assertAbsent(t, trialPath(f.u.stateDir))
+}
+
+func TestExpiredRestorationRecordsFailureWhenOriginalUnixDaemonIsUnready(t *testing.T) {
+	f := newUpdateFixture(t)
+	record := fixtureTrial(t, f.u, rollingBack)
+	record.Deadline = time.Now().Add(-time.Minute)
+	serveFixtureHealth(t, f.u.stateDir, f.u.build, false)
+	if err := restartRestored(f.u.stateDir, record); err != nil {
+		t.Fatal(err)
+	}
+	status := Status(f.u.stateDir)
+	if status == nil || status.Result != failed || status.Reason != "restored_not_ready" || status.Phase != "" {
+		t.Fatalf("restoration result = %+v", status)
+	}
+	assertBinary(t, f.u.executable, oldBinary)
+}
+
+func serveFixtureHealth(t *testing.T, state string, build release.Build, ready bool) {
+	t.Helper()
+	listener, err := net.Listen("unix", filepath.Join(state, "daemon.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			replyFixtureHealth(t, conn, build, ready)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+	})
+}
+
+func replyFixtureHealth(t *testing.T, conn net.Conn, build release.Build, ready bool) {
+	t.Helper()
+	defer conn.Close() //nolint:errcheck // fixture connection
+	if _, err := protocol.NewReader(conn).ReadFrame(); err != nil {
+		t.Error(err)
+		return
+	}
+	frame, err := (protocol.Control{Type: protocol.TypeHostInfoResult, Host: &protocol.HostInfo{Build: &build, Ready: &ready}}).Encode()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	if err := protocol.NewWriter(conn).WriteControl(frame); err != nil {
+		t.Error(err)
+	}
 }

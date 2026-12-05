@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	installscript "github.com/shaul/mesh/scripts/install"
 )
 
 const watchCommand = "update-watch"
@@ -31,25 +33,41 @@ func updateTiming() trialTiming {
 
 // Resume starts the previous image when an active record has lost its watcher.
 // Flock, not a PID existence test, identifies the owner even after PID reuse.
-func Resume(state, executable string) error {
+func Resume(state, executable string, manual bool) error {
 	record, err := readTrial(state)
-	if err != nil || record.Phase == "" {
+	if err != nil {
 		return err
 	}
+	if record.Phase == "" {
+		if manual {
+			return errors.New("no active Mesh update trial to resume")
+		}
+		return nil
+	}
 	lock, err := lockExecutable(executable)
-	if errors.Is(err, errUpdateBusy) {
+	if errors.Is(err, errUpdateBusy) && !manual {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
 	defer lock.Close() //nolint:errcheck // closing our copy leaves the watcher holding the lock
-	record, err = readTrial(state)
+	return resumeLocked(state, executable, lock, manual)
+}
+
+func resumeLocked(state, executable string, lock *os.File, manual bool) error {
+	record, err := readTrial(state)
 	if err != nil || record.Phase == "" {
 		return err
 	}
 	if err := verifyPrevious(executable, record); err != nil {
 		return err
+	}
+	if manual && record.Phase == rollingBack {
+		record.Deadline = time.Now().Add(updateTiming().deadline)
+		if err := writeTrial(state, record); err != nil {
+			return err
+		}
 	}
 	process, err := startWatcher(state, executable, lock, nil)
 	if err != nil {
@@ -214,6 +232,7 @@ func assessTrial(state, executable string, r trialRecord) error {
 		return finishTrial(state, r, failed, "after_migration")
 	}
 	r.Phase, r.Reason = rollingBack, reason
+	r.Deadline = time.Now().Add(updateTiming().deadline)
 	if err := writeTrial(state, r); err != nil {
 		return err
 	}
@@ -227,12 +246,13 @@ func finishTrial(state string, r trialRecord, result, reason string) error {
 
 func restoreTrial(state, executable string, r trialRecord, installed string) error {
 	if installed != r.From.Digest {
+		fixtureWatchPoint(state, "rolling-back")
 		if err := restorePrevious(executable, r); err != nil {
-			return err
+			return errors.Join(err, finishTrial(state, r, failed, "restore_failed"))
 		}
 	}
 	if err := syncParent(executable); err != nil {
-		return err
+		return errors.Join(err, finishTrial(state, r, failed, "restore_failed"))
 	}
 	fixtureWatchPoint(state, "restored")
 	return restartRestored(state, r)
@@ -264,25 +284,27 @@ func restartRestored(state string, r trialRecord) error {
 	if readyPID(state, r.From.Digest) != 0 {
 		return finishTrial(state, r, rolledBack, r.Reason)
 	}
-	if err := restartService(); err != nil {
-		return err
+	if !time.Now().Before(r.Deadline) {
+		return finishTrial(state, r, failed, "restored_not_ready")
+	}
+	if err := restartService(r.Deadline); err != nil {
+		return errors.Join(err, finishTrial(state, r, failed, "restore_restart_failed"))
 	}
 	timing := updateTiming()
-	until := time.Now().Add(timing.deadline)
-	for time.Now().Before(until) {
+	for time.Now().Before(r.Deadline) {
 		if readyPID(state, r.From.Digest) != 0 {
 			return finishTrial(state, r, rolledBack, r.Reason)
 		}
 		time.Sleep(timing.sample)
 	}
-	return errors.New("restored Mesh daemon did not become ready")
+	return finishTrial(state, r, failed, "restored_not_ready")
 }
 
-func restartService() error {
-	unit := "mesh.service"
-	target := "dev.shaulavo.mesh"
+func restartService(deadline time.Time) error {
+	unit := installscript.SystemdUnit
+	target := installscript.LaunchdLabel
 	configureFixtureService(&unit, &target)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), min(time.Until(deadline), 30*time.Second))
 	defer cancel()
 	if runtime.GOOS == linuxPlatform {
 		if err := managerCommand(ctx, "systemctl", "--user", "reset-failed", unit); err != nil {

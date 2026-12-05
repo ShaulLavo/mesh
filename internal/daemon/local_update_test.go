@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/shaul/mesh/internal/protocol"
@@ -34,8 +35,7 @@ func TestLocalUpdateRequiresOwnerSocketAndConfiguredInstallation(t *testing.T) {
 	release.UpdateKey = base64.StdEncoding.EncodeToString(public)
 	t.Cleanup(func() { release.UpdateKey = restore })
 	updater = local.New(root, filepath.Join(root, "mesh"), release.Build{Version: "v0.1.1"})
-	response, err := updateCheckResponse(owner, updater, request)
-	if err != nil || response.Type != protocol.TypeUpdateScheduled || response.RequestID != request.RequestID {
-		t.Fatalf("owner update check: %+v %v", response, err)
+	if _, err := updateCheckResponse(owner, updater, request); err == nil || !strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("owner update check accepted without a ready daemon: %v", err)
 	}
 }

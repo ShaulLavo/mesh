@@ -149,6 +149,9 @@ fi
 detect_target
 resolve_version
 binary_dir=${MESH_BIN_DIR:-$HOME/.local/bin}
+if [ "${MESH_SKIP_SERVICE:-0}" != 1 ] && [ "$binary_dir" != "$HOME/.local/bin" ]; then
+	fail 'the Mesh service uses ~/.local/bin/mesh. Set MESH_SKIP_SERVICE=1 to install only a command in MESH_BIN_DIR.'
+fi
 case $binary_dir in
 	/*) ;;
 	*) fail "binary directory must be an absolute path" ;;
