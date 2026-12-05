@@ -12,12 +12,12 @@ During the trial, systemd or launchd restarts the daemon. Detached workers
 keep running and clients can reconnect to the same sessions. The update
 commits after the same daemon answers for one minute. The Unix control socket
 must answer, configured Tailnet control and SSH listeners must reply, and
-private HTTPS must answer a bounded local TLS request and pass the Tailscale
-forwarding and certificate checks. On a PROXY listener, Mesh checks that the
-bound socket rejects an invalid forward and asks the same HTTPS server for a
-reply over an in-process connection that has no forwarded identity. Hosts
-serving apps also check the app-domain certificates. This check does not
-connect through Tailscale from another device or check every published app.
+private HTTPS must answer a bounded local request and pass the Tailscale
+forwarding and certificate checks. On a PROXY listener, the probe uses its
+actual loopback address through the normal forwarder verification and expects
+the private route to refuse that source. Hosts serving apps also check the
+app-domain certificates. The probe does not connect through Tailscale from
+another device or check every published app.
 
 Run `mesh inspect HOST --json` to see the trial phase or result under
 `data.host.update`. If the daemon cannot answer, the local record is
@@ -63,6 +63,25 @@ On macOS, use `launchctl kickstart -k gui/$(id -u)/dev.shaulavo.mesh`.
 Use `user/$(id -u)` in place of `gui/$(id -u)` if the service is loaded in the
 user domain.
 
-If the digest does not match, or the record says `after_migration`, do not
-start a guessed binary. Install a compatible release with
-`mesh daemon install` from that release's command.
+If the digest does not match, or the record says `after_migration`, install
+a compatible release with `mesh daemon install` from that release's command.
+
+## Publishing a release
+
+The owner starts the Release workflow from the Actions tab after CI on
+`main` passes. The workflow reserves the next patch release as a draft and
+checks its binaries on Linux amd64, Linux arm64 and macOS arm64. It then signs
+the update manifest, publishes the release as latest and updates the Homebrew
+Cask PR.
+
+Check `dry_run` to stop after the binary checks. A later dispatch for the same
+commit reuses its draft. Rerunning the publish job checks the draft again
+before signing. If the release is already published, the job updates the Cask
+from the latest release.
+
+The publish job signs with the `MESH_UPDATE_SIGNING_KEY` secret of the
+`mesh-release` environment:
+
+```sh
+gh secret set MESH_UPDATE_SIGNING_KEY --env mesh-release -R ShaulLavo/mesh < ~/.config/mesh/mesh-update.key
+```

@@ -24,17 +24,17 @@ The previous executable supervises one trial recorded in
 image survived an interruption. An unready baseline cannot start a trial.
 The trial commits when one daemon PID answers for one minute on the expected
 digest with its configured listeners ready. Unix control, Tailnet control, and
-SSH must reply. Private HTTPS requires the bound socket to handle ingress
-and the same HTTPS server to return a local TLS/HTTP reply. Mesh does not
-relax PROXY verification to run that check. A proxied listener proves socket
-liveness by refusing invalid metadata, then the server replies on an
-in-process connection with no forwarded identity. App hosts also require
-app-domain certificates. These checks do not measure a remote Tailnet
-client's route or a published app's backend. For a same-schema failure, the watcher copies the previous
-executable back, restarts the service through its native manager and waits
-for the old daemon to answer. If restoration cannot get the old daemon ready
-within its own deadline, the watcher records failure and releases the lock.
-The failed tag is excluded from subsequent checks. The same worker processes survive either restart.
+SSH must reply. The private HTTPS probe uses the bound loopback listener and
+expects the normal refusal of that source. With PROXY enabled, it reports its
+actual loopback address and passes the existing forwarder verification. App
+hosts also require app-domain certificates. These checks do not measure a
+remote Tailnet client's route or a published app's backend.
+
+For a same-schema failure, the watcher copies the previous executable back,
+restarts the service through its native manager and waits for the old daemon
+to answer. If the restored daemon cannot get ready by the deadline, the
+watcher records failure and releases the lock. The failed tag is excluded
+from subsequent checks. The same worker processes survive either restart.
 
 An update that raises the schema can fail its health check, but its binary
 stays installed. The old executable may not understand the migrated state.

@@ -39,12 +39,6 @@ def workflow_job(source, name):
     return match.group(1)
 
 
-def workflow_step(source, name):
-    match = re.search(rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - name:|\Z)", source, re.M | re.S)
-    assert match, f"missing CI step {name}"
-    return match.group(1)
-
-
 def command_status(command, environment, pipefail=True):
     args = ["bash", "-e"]
     if pipefail:
@@ -69,7 +63,9 @@ def check_phase(ci, name, command):
 
 def check_native_signed_trial(ci):
     native = workflow_job(ci, "native")
-    proof = workflow_step(native, "Verify signed successor trial and worker continuity").split("\n      - ", 1)[0]
+    _, found, rest = native.partition("      - name: Verify signed successor trial and worker continuity\n")
+    assert found, "missing native signed successor proof"
+    proof = rest.split("\n      - ", 1)[0]
     assert "github.event_name == 'pull_request' && needs.changes.outputs.installed == 'true'" in proof
     assert "set -o pipefail" in proof and "continue-on-error" not in proof
     assert "python3 -B scripts/prove-signed-successor.py | tee " in proof
@@ -88,18 +84,24 @@ def check_release_cadence(ci, release):
     assert [a or b or c for a, b, c in events] == ["workflow_dispatch"], \
         "release.yml must trigger only on workflow_dispatch; releases happen only when the owner asks"
     assert "cron:" not in triggers, "release.yml must not carry a cron schedule"
-    assert "\nconcurrency:\n  group: mesh-stable-publication\n  queue: max\n" in release, \
-        "release.yml must queue publications so a second manual release cannot cancel a queued one"
-    reserve = workflow_job(release, "reserve")
-    assert re.findall(r"^    if: (.+)$", reserve, re.M) == [RESERVE_GUARD], \
-        "release reservation must run only on refs/heads/main"
-    assert "ref: ${{ env.MESH_LEGACY_TOOL_SHA }}" in reserve, \
-        "release reservation must execute from the pinned legacy tooling"
-    assert "WORKFLOW_SHA: ${{ github.sha }}" in reserve
-    assert "SOURCE_SHA: ${{ github.sha }}" in reserve
-    for name in ("publish", "publication-native", "finalize"):
-        assert "github.ref == 'refs/heads/main'" in workflow_job(release, name), \
-            f"{name} must remain restricted to refs/heads/main"
+    assert "\nconcurrency:\n  group: mesh-release\n  queue: max\n\n" in release, \
+        "release.yml must serialize releases without replacing pending dispatches"
+    build = workflow_job(release, "build")
+    assert re.findall(r"^    if: (.+)$", build, re.M) == [RESERVE_GUARD], \
+        "release reservation must run only on refs/heads/main for the owner"
+    assert "          SOURCE: ${{ github.sha }}\n" in build, "the release source must be the dispatched main commit"
+    publish = workflow_job(release, "publish")
+    assert "    needs: [build, probe]\n" in publish, "publication must wait for every probe"
+    assert "!cancelled() && !inputs.dry_run &&" in publish, "cancelled and dry runs cannot publish"
+    assert RESERVE_GUARD in publish, "rerunning just publication must still require the owner on main"
+    assert "needs.build.result == 'success' &&" in publish, "a failed build cannot publish"
+    assert "(needs.build.outputs.state == 'draft' && needs.probe.result == 'success')" in publish
+    assert "needs.build.outputs.state == 'published' ||" in publish, "published runs may only reconcile the Cask"
+    assert "if: needs.build.outputs.state == 'draft'\n        env:\n          GH_TOKEN:" in publish
+    assert "GORELEASER_CURRENT_TAG: ${{ steps.reserve.outputs.tag }}" in build, \
+        "GoReleaser must build the reserved tag even when the commit has other tags"
+    assert "    environment: mesh-release\n" in publish, "only the release environment holds the signing key"
+    assert "secrets." not in release.replace(publish, ""), "only the publish job may read secrets"
 
 
 def check_schedule(ci, release):
@@ -139,11 +141,16 @@ def check_mutations(ci, release):
         release.replace("  workflow_dispatch:\n", "  'schedule':\n    - 'cron': '0 2,10,18 * * *'\n  workflow_dispatch:\n", 1),
         release.replace("  workflow_dispatch:\n", "  \"schedule\":\n    - cron: '0 2,10,18 * * *'\n  workflow_dispatch:\n", 1),
         release.replace("  workflow_dispatch:\n", "  repository_dispatch:\n  workflow_dispatch:\n", 1),
-        release.replace("  queue: max\n", "  cancel-in-progress: false\n", 1),
+        release.replace("  queue: max\n", "  queue: single\n", 1),
+        release.replace("  queue: max\n", "  queue: max\n  cancel-in-progress: true\n", 1),
         release.replace(f"    if: {RESERVE_GUARD}\n", "", 1),
         release.replace(" && github.actor == 'ShaulLavo'", "", 1),
-        release.replace("SOURCE_SHA: ${{ github.sha }}", "SOURCE_SHA: ${{ inputs.source_sha }}", 1),
-        release.replace("          ref: ${{ env.MESH_LEGACY_TOOL_SHA }}\n", "          ref: ${{ inputs.source_sha }}\n", 1),
+        release.replace(f"      {RESERVE_GUARD} &&", "      true &&", 1),
+        release.replace("SOURCE: ${{ github.sha }}", "SOURCE: ${{ inputs.source }}", 1),
+        release.replace("!inputs.dry_run &&", "", 1),
+        release.replace("    needs: [build, probe]\n", "    needs: build\n", 1),
+        release.replace("needs.probe.result == 'success'", "needs.probe.result != 'cancelled'", 1),
+        release.replace("    environment: mesh-release\n", "", 1),
     )
     for mutated in release_mutations:
         assert mutated != release, "negative control did not change release workflow"
@@ -272,10 +279,9 @@ def check_mac_routing(workflows):
     for name, jobs in MAC_JOBS.items():
         for job in jobs:
             check_mac_job(workflows[name], job, MAC_ROUTE, MAIN_PUSH)
-    for job in ("prepare", "prove"):
-        section = workflow_job(workflows["update-proofs.yml"], job)
-        assert re.findall(r"^    runs-on: (.+)$", section, re.M) == ["${{ matrix.runner }}"], \
-            f"update-proofs {job} must use GitHub-hosted capacity"
+    probe = workflow_job(workflows["release.yml"], "probe")
+    assert re.findall(r"^    runs-on: (.+)$", probe, re.MULTILINE) == ["${{ matrix.runner }}"], \
+        "release probes must use GitHub-hosted capacity"
     for name, source in workflows.items():
         routes = [line for line in source.splitlines() if "runs-on:" in line and "self-hosted" in line]
         assert all(line == "    runs-on: " + MAC_ROUTE for line in routes), \
@@ -291,7 +297,6 @@ def reject_mac_routing(workflows):
         ("ci.yml", lambda text: text.replace("&& 85 ||", "&& 40 ||", 1)),
         ("ci.yml", lambda text: text.replace(INSTALLED_TIMEOUT, "", 1)),
         ("ci.yml", lambda text: text.replace("cache: " + MAC_GO_CACHE, "cache: true", 1)),
-        ("update-proofs.yml", lambda text: text.replace("    runs-on: ${{ matrix.runner }}", "    runs-on: " + MAC_ROUTE, 1)),
         ("release.yml", lambda text: text.replace("    runs-on: ${{ matrix.runner }}", "    runs-on: " + MAC_ROUTE, 1)),
     )
     for name, mutate in mutations:
@@ -357,41 +362,36 @@ def reject_concurrency(ci):
         raise AssertionError("an unsafe CI concurrency was accepted")
 
 
-PROVE_MATRIX_STEP = '          matrix=$(python3 scripts/prepare-release-baselines.py --prove-matrix "$shards" "$DRAFT")\n'
+RELEASE_PROBES = (("mesh-linux-amd64", "ubuntu-24.04"), ("mesh-linux-arm64", "ubuntu-24.04-arm"),
+                  ("mesh-darwin-arm64", "macos-15"))
 
 
-def check_release_proof_matrix(workflows):
-    """The release path still proves every selected shard, including Darwin."""
-    proofs, release = workflows["update-proofs.yml"], workflows["release.yml"]
-    policy = workflow_job(proofs, "policy")
-    assert "      prove: ${{ steps.select.outputs.prove }}\n" in policy
-    assert PROVE_MATRIX_STEP in policy and "          DRAFT: ${{ inputs.draft }}\n" in policy, "the proof matrix must follow the draft input"
-    prove = workflow_job(proofs, "prove")
-    assert "      matrix: ${{ fromJSON(needs.policy.outputs.prove) }}\n" in prove
-    assert re.findall(r"^    name: (.+)$", prove, re.M) == ["prove (${{ matrix.platform }}, ${{ matrix.shard }})"]
-    reader = workflow_step(workflow_job(proofs, "reader"), "Decode generated assets with the unchanged published executable").split("\n      - ", 1)[0]
-    assert "if: steps.proof-uploads.outcome == 'success' && inputs.draft\n" in reader, "require the release batches before the reader"
-    caller = workflow_job(release, "prove-transition")
-    assert "    uses: ./.github/workflows/update-proofs.yml\n" in caller and "      draft: true\n" in caller, \
-        "the release path must require its complete proof batches"
-    assert "uses: ./.github/workflows/update-proofs.yml" not in workflows["ci.yml"], "PRs must not run the release proof matrix"
+def check_release_probes(workflows):
+    """The release probes the draft binary natively on every published platform."""
+    release = workflows["release.yml"]
+    probe = workflow_job(release, "probe")
+    legs = re.findall(r"^          - asset: (.+)\n            runner: (.+)$", probe, re.MULTILINE)
+    assert tuple(legs) == RELEASE_PROBES, f"release probes cover {legs}"
+    assert "if: github.triggering_actor == 'ShaulLavo' && needs.build.outputs.state == 'draft'" in probe
+    assert "      fail-fast: false\n" in probe
+    assert 'scripts/release.sh probe "$TAG" "$SOURCE" "$MANIFEST_SHA256" "$ASSET"' in probe
+    assert "scripts/release.sh probe" not in workflows["ci.yml"], "PRs must not probe release drafts"
 
 
-def reject_release_proof_mutations(workflows):
+def reject_release_probe_mutations(workflows):
+    release = workflows["release.yml"]
     mutations = (
-        ("release.yml", lambda text: text.replace("      draft: true\n", "      draft: false\n", 1)),
-        ("update-proofs.yml", lambda text: text.replace("name: Decode generated assets with the unchanged published executable\n        if: steps.proof-uploads.outcome == 'success' && inputs.draft", "name: Decode generated assets with the unchanged published executable", 1)),
-        ("update-proofs.yml", lambda text: text.replace('"$shards" "$DRAFT"', '"$shards" false', 1)),
-        ("update-proofs.yml", lambda text: text.replace("fromJSON(needs.policy.outputs.prove)", "fromJSON(needs.policy.outputs.shards)", 1)),
+        release.replace("          - asset: mesh-darwin-arm64\n            runner: macos-15\n", "", 1),
+        release.replace("            runner: ubuntu-24.04-arm\n", "            runner: ubuntu-24.04\n", 1),
+        release.replace("      fail-fast: false\n", "", 1),
     )
-    for name, mutate in mutations:
-        mutated = dict(workflows, **{name: mutate(workflows[name])})
-        assert mutated[name] != workflows[name], f"Darwin smoke mutation did not apply to {name}"
+    for mutated in mutations:
+        assert mutated != release, "release probe mutation did not apply"
         try:
-            check_release_proof_matrix(mutated)
+            check_release_probes(dict(workflows, **{"release.yml": mutated}))
         except AssertionError:
             continue
-        raise AssertionError(f"Darwin smoke wiring accepted a mutation of {name}")
+        raise AssertionError("release probe wiring accepted a mutation")
 
 
 # macOS mktemp replaces only trailing X's: /tmp/ms-XXXXXX.noindex is one fixed
@@ -414,8 +414,8 @@ def check_mktemp_templates(sources):
 
 
 def reject_mktemp_templates(sources):
-    name = ".github/workflows/update-proofs.yml"
-    mutated = sources[name].replace('$(mktemp -u /tmp/ms-XXXXXX).noindex && mkdir -m 700 "$scratch"', "$(mktemp -d /tmp/ms-XXXXXX.noindex)", 1)
+    name = "scripts/release.sh"
+    mutated = sources[name].replace("/mesh-release.XXXXXX\"", "/mesh-release.XXXXXX.noindex\"", 1)
     assert mutated != sources[name], "mktemp mutation did not apply"
     try:
         check_mktemp_templates(dict(sources, **{name: mutated}))
@@ -434,8 +434,8 @@ def main():
     check_mac_routing(workflows)
     reject_mac_routing(workflows)
     check_native_signed_trial(workflows["ci.yml"])
-    check_release_proof_matrix(workflows)
-    reject_release_proof_mutations(workflows)
+    check_release_probes(workflows)
+    reject_release_probe_mutations(workflows)
     sources = mktemp_sources()
     check_mktemp_templates(sources)
     reject_mktemp_templates(sources)
@@ -443,7 +443,7 @@ def main():
     check_apt_workflows(workflows, action)
     reject_apt_mutations(workflows, action)
     check_apt_install((ROOT / ".github/actions/apt-packages/install.sh").read_text())
-    print("PASS independent tests, blocking aggregates, decoupled batched release cadence, failure/cancel/PR refusal, guarded exclusive and shared Mac routing, all Darwin proof shards on release, hosted PR Mac legs, offline apt cache, one never-cancelled main CI group and mutation controls")
+    print("PASS independent tests, blocking aggregates, decoupled batched release cadence, failure/cancel/PR refusal, guarded exclusive and shared Mac routing, native draft probes on every release platform, hosted PR Mac legs, offline apt cache, one never-cancelled main CI group and mutation controls")
 
 
 if __name__ == "__main__":
