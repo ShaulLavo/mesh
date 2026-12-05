@@ -563,7 +563,13 @@ def running_build(proof, digest_value, ready):
 
 def assert_installers_locked(proof, old, source):
     expected = old["digest"]
-    env = proof.environment
+    blocked_tools = proof.root / "installer-tools"
+    blocked_tools.mkdir()
+    for name in ("systemctl", "loginctl", "launchctl"):
+        tool = blocked_tools / name
+        tool.write_text("#!/bin/sh\nprintf 'installer reached service manager\\n' >&2\nexit 99\n")
+        tool.chmod(0o700)
+    env = proof.environment | {"PATH": f"{blocked_tools}:{proof.environment['PATH']}"}
     command = [str(proof.binary), "install-locked", str(proof.binary), str(proof.state), expected, ""]
     script = ASSETS.parent / ("linux.sh" if proof.unit.linux else "darwin.sh")
     blocked = subprocess.run(command, env=env, input=script.read_text(), capture_output=True, text=True,
