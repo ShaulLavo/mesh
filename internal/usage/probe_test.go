@@ -23,6 +23,11 @@ func testProbeQuota() []protocol.UsageAccount {
 		Routing: protocol.UsageRouting{Mode: "single"}, Windows: []protocol.UsageWindow{}}}
 }
 
+func setProbeTestBoot(store *Store, bootID string) {
+	store.bootID = bootID
+	store.bootElapsed = func() (time.Duration, error) { return time.Hour, nil }
+}
+
 func TestAntigravityFloorUsesLaunchTimeAfterDelayedWrite(t *testing.T) {
 	start := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 	var clock atomic.Int64
@@ -70,29 +75,31 @@ func TestAntigravityFailedLaunchWriteKeepsDurablePause(t *testing.T) {
 	})
 	store := newStore(t.Context(), "collector", file, []Source{source}, func() time.Time { return now })
 	t.Cleanup(store.Close)
-	store.bootID = "boot-a"
+	setProbeTestBoot(store, "boot-a")
 	persist := store.persist
+	var rejectedWrites atomic.Int32
 	store.persist = func(entries map[string]entry) error {
 		if marker := entries[SourceAntigravity].Probe; marker != nil && marker.PID != 0 {
+			rejectedWrites.Add(1)
 			return errors.New("fixture stopped storing launch identity")
 		}
 		return persist(entries)
 	}
 	report := readReport(t.Context(), t, store)
-	if len(report.Accounts) != 0 || report.Sources[0].Status != resultPaused || report.Sources[0].AttemptedAt != nil {
+	if len(report.Accounts) != 0 || report.Sources[0].Status != resultPaused || report.Sources[0].AttemptedAt != nil || rejectedWrites.Load() != 1 {
 		t.Fatalf("uncommitted launch produced quota: %+v", report)
 	}
 	now = now.Add(time.Hour)
 	reloaded := newStore(t.Context(), "collector", file, []Source{source}, func() time.Time { return now })
 	t.Cleanup(reloaded.Close)
-	reloaded.bootID = "boot-a"
+	setProbeTestBoot(reloaded, "boot-a")
 	if err := reloaded.RearmAntigravity(t.Context()); err == nil {
 		t.Fatal("same-boot rearm accepted a missing prior process identity")
 	}
 	if report := readReport(t.Context(), t, reloaded); report.Sources[0].Status != resultPaused {
 		t.Fatalf("restart lost unresolved launch: %+v", report)
 	}
-	reloaded.bootID = "boot-b"
+	setProbeTestBoot(reloaded, "boot-b")
 	if err := reloaded.RearmAntigravity(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +122,7 @@ func TestAntigravityAuthLatchSurvivesReadsAndRearmKeepsFloor(t *testing.T) {
 	})
 	store := newMemoryStore(t.Context(), []Source{source}, func() time.Time { return now })
 	t.Cleanup(store.Close)
-	store.bootID = "boot-a"
+	setProbeTestBoot(store, "boot-a")
 	account := testProbeQuota()
 	observed := now.Add(-time.Minute)
 	used := 30.0
@@ -156,10 +163,17 @@ func assertKnownAuthAfterCacheFailure(t *testing.T, failure string) {
 	})
 	store := newMemoryStore(t.Context(), []Source{source}, time.Now)
 	t.Cleanup(store.Close)
-	store.bootID = "boot-a"
+	setProbeTestBoot(store, "boot-a")
 	var saved entry
+	var launchWrites, stopWrites atomic.Int32
 	store.persist = func(entries map[string]entry) error {
 		entry := entries[SourceAntigravity]
+		if entry.Probe.PID != 0 && entry.Probe.State == probeUnsettled {
+			launchWrites.Add(1)
+		}
+		if entry.Probe.State == resultNeedsLogin {
+			stopWrites.Add(1)
+		}
 		switch {
 		case failure == "launch" && entry.Probe.PID != 0 && entry.Probe.State == probeUnsettled:
 			return errors.New("fixture launch record rejected")
@@ -175,8 +189,9 @@ func assertKnownAuthAfterCacheFailure(t *testing.T, failure string) {
 			t.Fatalf("writer failure erased known auth evidence: %+v", report)
 		}
 	}
-	if launches.Load() != 1 {
-		t.Fatal("auth stop failed to block further provider calls")
+	if launches.Load() != 1 || launchWrites.Load() != 1 || stopWrites.Load() != 1 {
+		t.Fatalf("fixture missed the failing write or relaunched: launches=%d launchWrites=%d stopWrites=%d",
+			launches.Load(), launchWrites.Load(), stopWrites.Load())
 	}
 	want := resultNeedsLogin
 	if failure == "settlement" {
