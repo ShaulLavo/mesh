@@ -2,10 +2,9 @@
 
 package local
 
-import "time"
-
 func configureFixtureSource(*Updater) {}
 
-func configureFixtureTiming(*trialTiming)            {}
-func configureFixtureService(*string, *string)       {}
-func fixtureWatchPoint(string, string) time.Duration { return 0 }
+func configureFixtureTiming(*trialTiming)                {}
+func configureFixtureService(*string, *string)           {}
+func fixtureWatchPoint(string, string)                   {}
+func fixtureTrialHealthPoint(string, *trialRecord) error { return nil }

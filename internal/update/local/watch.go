@@ -225,12 +225,8 @@ func assessTrial(state, executable string, r trialRecord) error {
 	if err := writeTrial(state, r); err != nil {
 		return err
 	}
-	if paused := fixtureWatchPoint(state, "trial-health"); paused > 0 {
-		// Trial sampling has not started during the fixture's deliberate stop.
-		r.Deadline = r.Deadline.Add(paused)
-		if err := writeTrial(state, r); err != nil {
-			return err
-		}
+	if err := fixtureTrialHealthPoint(state, &r); err != nil {
+		return err
 	}
 	reason := checkTrialHealth(state, r, updateTiming())
 	if reason == "" {
