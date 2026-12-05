@@ -316,3 +316,21 @@ func TestURLAndTimeoutValidation(t *testing.T) {
 func feedSnapshot(f *Fetcher) Result {
 	return f.cache.read().result()
 }
+
+func TestCacheWriteFailureDoesNotPublishUncommittedReading(t *testing.T) {
+	f, _, calls := newTestFetcher(t, fixture(t))
+	if err := os.MkdirAll(f.cache.path(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	result := f.Refresh(t.Context())
+	if result.CacheErr == nil || result.Failing || result.Snapshot != nil || !result.NextFetchAt.IsZero() {
+		t.Fatalf("cache failure became a committed feed outcome: %+v", result)
+	}
+	if err := os.Remove(f.cache.path()); err != nil {
+		t.Fatal(err)
+	}
+	result = f.Refresh(t.Context())
+	if result.Err != nil || result.CacheErr != nil || result.Snapshot == nil || calls.Load() != 2 {
+		t.Fatalf("recovery did not fetch and commit: %+v", result)
+	}
+}

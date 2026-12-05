@@ -31,12 +31,13 @@ def feed_server():
     class Feed(BaseHTTPRequestHandler):
         def do_GET(self):
             with counter_lock:
-                counts[self.path] = counts.get(self.path, 0) + 1
+                count = counts.get(self.path, 0) + 1
+                counts[self.path] = count
             if self.path == "/a":
                 fetching.set()
                 if not release.wait(DASHBOARD_HANG_SECONDS):
                     return
-            if self.path == "/pending":
+            if self.path == "/pending" and count == 1:
                 switching.set()
                 hold.wait(DASHBOARD_HANG_SECONDS)
                 return
@@ -134,6 +135,11 @@ def renderer_controls(device, feed, screen):
     require(switching.wait(DASHBOARD_HANG_SECONDS), "dashboard did not start the replacement request")
     set_feed(device, url + "/b")
     displayed(terminal, screen, "Fixture Beta", "Fixture Alpha")
+    set_feed(device, url + "/pending")
+    recovered = read_usage(device)
+    require(recovered["sources"][0]["status"] == "available" and counts["/pending"] == 2,
+            "cancelling the dashboard poisoned the shared feed cache")
+    set_feed(device, url + "/b")
     path = device.config / "hosts.json"
     valid = path.read_bytes()
     path.write_text('{"version":1,"hosts":[],"unexpected":true}')

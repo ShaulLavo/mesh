@@ -57,7 +57,10 @@ func (f *Fetcher) refreshLocked(ctx context.Context, last cachedFeed) Result {
 	defer cancel()
 	lock, err := f.cache.lock(wait)
 	if err != nil {
-		return failedResult(last, err)
+		if ctx.Err() != nil {
+			return failedResult(last, ctx.Err())
+		}
+		return cacheFailure(last, err)
 	}
 	defer func() { _ = lock.Close() }()
 	entry := f.cache.read()
@@ -65,19 +68,29 @@ func (f *Fetcher) refreshLocked(ctx context.Context, last cachedFeed) Result {
 		return entry.result()
 	}
 	snapshot, fetchErr := f.readSnapshot(ctx)
-	entry.AttemptedAt = f.now().UTC()
-	entry.Failed = fetchErr != nil
-	if fetchErr == nil {
-		entry.Snapshot = snapshot
-		entry.Revision = snapshotRevision(snapshot)
-	}
-	if err := f.cache.write(entry); err != nil {
+	if err := ctx.Err(); err != nil {
 		return failedResult(entry, err)
 	}
-	if fetchErr != nil {
-		return failedResult(entry, fetchErr)
+	next := entry
+	next.AttemptedAt = f.now().UTC()
+	next.Failed = fetchErr != nil
+	if fetchErr == nil {
+		next.Snapshot = snapshot
+		next.Revision = snapshotRevision(snapshot)
 	}
-	return entry.result()
+	if err := f.cache.write(next); err != nil {
+		return cacheFailure(entry, err)
+	}
+	if fetchErr != nil {
+		return failedResult(next, fetchErr)
+	}
+	return next.result()
+}
+
+func cacheFailure(entry cachedFeed, err error) Result {
+	result := entry.result()
+	result.CacheErr = err
+	return result
 }
 
 func failedResult(entry cachedFeed, err error) Result {
@@ -118,7 +131,17 @@ func (c feedCache) lock(ctx context.Context) (*os.File, error) {
 	if !info.IsDir() || info.Mode().Perm()&0o077 != 0 {
 		return nil, errors.New("usage cache directory needs to be private")
 	}
-	lock, err := os.OpenFile(filepath.Join(c.dir, c.key+".lock"), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0o600)
+	root, err := os.OpenRoot(c.dir)
+	if err != nil {
+		return nil, fmt.Errorf("open usage cache: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	name := c.key + ".lock"
+	flags := os.O_RDWR | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	lock, err := root.OpenFile(name, flags|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		lock, err = root.OpenFile(name, flags, 0)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("open usage cache lock: %w", err)
 	}

@@ -256,7 +256,7 @@ func (m *dashboardModel) applyUsage(message cli.DashboardUsageUpdate) {
 	}
 	m.usageEnabled = message.Enabled || message.State == "invalid"
 	m.usageGeneration, m.usageDigest, m.usageState = message.Generation, message.Digest, message.State
-	m.usageFailing = message.Result.Failing
+	m.usageFailing = message.Result.Failing || message.Result.CacheErr != nil
 	if message.Enabled && message.Result.Snapshot != nil && message.Result.Revision != m.usageRevision {
 		m.usage = projectDashboardUsage(message.Result.Snapshot)
 		m.usageRevision = message.Result.Revision

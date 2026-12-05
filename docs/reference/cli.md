@@ -1308,8 +1308,8 @@ the feed is unavailable. Observation times remain unchanged.
 
 JSON includes schemaVersion, snapshot, and sources. The snapshot is
 null when there is no reading. Source status is available, retained,
-unavailable, or disabled. A configured feed with no snapshot exits
-with failure.
+unavailable, disabled, or cache-error. A configured feed with no snapshot
+exits with failure.
 
 USAGE
 

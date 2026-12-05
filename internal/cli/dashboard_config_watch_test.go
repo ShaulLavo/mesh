@@ -134,3 +134,28 @@ func assertDashboardFetcherJoined(t *testing.T, done <-chan struct{}, name strin
 		t.Error("fetcher did not join", name)
 	}
 }
+
+func TestDashboardUsageSetupErrorKeepsWatchingConfig(t *testing.T) {
+	var value atomic.Pointer[dashboardFeedValue]
+	value.Store(&dashboardFeedValue{Present: true, URL: "http://fixture/usage"})
+	setupErr := errors.New("cache location unavailable")
+	watcher := &dashboardFeedWatcher{
+		read:     func() (dashboardFeedValue, error) { return *value.Load(), nil },
+		fetcher:  func(string) (dashboardFeedRunner, error) { return nil, setupErr },
+		interval: time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	events := make(chan DashboardUsageUpdate, 4)
+	done := make(chan error, 1)
+	go func() { done <- watcher.Run(ctx, func(event DashboardUsageUpdate) { events <- event }) }()
+	nextDashboardEvent(t, events, func(e DashboardUsageUpdate) bool {
+		return e.Enabled && errors.Is(e.Result.CacheErr, setupErr)
+	})
+	value.Store(&dashboardFeedValue{})
+	nextDashboardEvent(t, events, func(e DashboardUsageUpdate) bool { return e.State == dashboardFeedDisabled })
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("dashboard usage watcher stopped early: %v", err)
+	}
+}

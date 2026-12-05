@@ -73,9 +73,7 @@ func (w *dashboardFeedWatcher) Run(ctx context.Context, publish func(DashboardUs
 	defer ticker.Stop()
 	session := dashboardFeedSession{watcher: w, publish: publish, results: make(chan dashboardFeedResult, 1)}
 	defer func() { stopDashboardFeed(session.stop, session.done) }()
-	if err := session.refresh(ctx); err != nil {
-		return err
-	}
+	session.refresh(ctx)
 	for {
 		if err := session.step(ctx, ticker.C); err != nil {
 			return err
@@ -87,17 +85,17 @@ func (s *dashboardFeedSession) step(ctx context.Context, ticks <-chan time.Time)
 	case <-ctx.Done():
 		return fmt.Errorf("dashboard configuration watch: %w", ctx.Err())
 	case <-ticks:
-		return s.refresh(ctx)
+		s.refresh(ctx)
 	case next := <-s.results:
 		s.receive(next)
 	}
 	return nil
 }
 
-func (s *dashboardFeedSession) refresh(ctx context.Context) error {
+func (s *dashboardFeedSession) refresh(ctx context.Context) {
 	next := s.watcher.configuration()
 	if s.current.Generation != 0 && next.Digest == s.current.Digest && next.State == s.current.State {
-		return nil
+		return
 	}
 	stopDashboardFeed(s.stop, s.done)
 	s.stop, s.done = nil, nil
@@ -105,16 +103,17 @@ func (s *dashboardFeedSession) refresh(ctx context.Context) error {
 	s.current = next
 	s.publish(s.current)
 	if !s.current.Enabled {
-		return nil
+		return
 	}
 	fetcher, err := s.watcher.fetcher(next.URL)
 	if err != nil {
-		return fmt.Errorf("dashboard feed setup: %w", err)
+		s.current.Result.CacheErr = err
+		s.publish(s.current)
+		return
 	}
 	run, stop := context.WithCancel(ctx)
 	s.stop, s.done = stop, make(chan struct{})
 	go runDashboardFeed(run, fetcher, s.current.Generation, s.results, s.done)
-	return nil
 }
 func (s *dashboardFeedSession) receive(next dashboardFeedResult) {
 	if next.generation != s.current.Generation {

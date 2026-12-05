@@ -26,6 +26,7 @@ type Result struct {
 	Snapshot    *Snapshot
 	Failing     bool
 	Err         error
+	CacheErr    error
 	AttemptedAt time.Time
 	NextFetchAt time.Time
 	Revision    uint64

@@ -28,6 +28,7 @@ type providerUsageReport struct {
 
 const (
 	usageSourceDisabled    = "disabled"
+	usageSourceCacheError  = "cache-error"
 	usageSourceUnavailable = "unavailable"
 	usageSourceRetained    = "retained"
 )
@@ -43,8 +44,8 @@ func (a *application) usageCommand() *cobra.Command {
 			"the feed is unavailable. Observation times remain unchanged.\n\n" +
 			"JSON includes schemaVersion, snapshot, and sources. The snapshot is\n" +
 			"null when there is no reading. Source status is available, retained,\n" +
-			"unavailable, or disabled. A configured feed with no snapshot exits\n" +
-			"with failure.",
+			"unavailable, disabled, or cache-error. A configured feed with no snapshot\n" +
+			"exits with failure.",
 		Example: "  mesh usage\n  mesh usage --json",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -65,9 +66,11 @@ func runProviderUsage(cmd *cobra.Command, asJSON bool, mask *privacy.Mask) error
 	if value.URL != "" {
 		feed, err := usagefeed.New(usagefeed.Config{URL: value.URL})
 		if err != nil {
-			return fmt.Errorf("open usage feed: %w", err)
+			result.CacheErr = err
 		}
-		result = feed.Refresh(cmd.Context())
+		if feed != nil {
+			result = feed.Refresh(cmd.Context())
+		}
 		status = usageSourceStatus(result)
 	}
 	report := providerUsageReport{SchemaVersion: 1, Snapshot: result.Snapshot, Sources: []providerUsageSource{{
@@ -78,6 +81,9 @@ func runProviderUsage(cmd *cobra.Command, asJSON bool, mask *privacy.Mask) error
 	}
 	if err := writeUsageReport(cmd.OutOrStdout(), report, asJSON); err != nil {
 		return fmt.Errorf("write usage report: %w", err)
+	}
+	if status == usageSourceCacheError && result.Snapshot == nil {
+		return errors.New("no usage snapshot available because the local cache failed")
 	}
 	if status == usageSourceUnavailable {
 		return errors.New("no usage snapshot available from the configured feed")
@@ -106,6 +112,9 @@ func maskUsageWindows(windows []usagefeed.Window, mask *privacy.Mask) {
 }
 
 func usageSourceStatus(result usagefeed.Result) string {
+	if result.CacheErr != nil {
+		return usageSourceCacheError
+	}
 	if !result.Failing {
 		return "available"
 	}
@@ -140,6 +149,11 @@ func usageReportText(report providerUsageReport, now time.Time) string {
 	switch report.Sources[0].Status {
 	case usageSourceDisabled:
 		return "No usage feed configured. Set dashboard.usageFeedURL in Mesh's hosts.json.\n"
+	case usageSourceCacheError:
+		if report.Snapshot == nil {
+			return "Local usage cache unavailable.\n"
+		}
+		text.WriteString("Local usage cache unavailable. Showing the last snapshot.\n")
 	case usageSourceUnavailable:
 		return "Usage feed unavailable.\n"
 	case usageSourceRetained:
