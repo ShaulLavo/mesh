@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
@@ -59,6 +60,9 @@ func (l *lifecycle) withInlineResult(ctx context.Context, request, response prot
 	// expired wait budget must not turn a valid result into an error, and the
 	// pages have their own budget.
 	if err := workerExecutionAdmission(ctx); err != nil {
+		if errors.Is(err, ctx.Err()) {
+			return response, nil
+		}
 		return response, err
 	}
 	if request.OutputBytes == 0 {
