@@ -530,12 +530,13 @@ def run_good(proof, origin, old, new, asset, files, record, first_hop):
                 "systemd did not load the rendered bridge service with its production restart and kill policies")
     terminal = proof.seed()
     record.update(bridge=start, bridgeService=initial, session=proof.session, before=terminal)
+    marker = None if first_hop else proof.pause_at("trial-health")
     origin.publish(new["version"], files)
     record["updateResult"] = proof.update()
     record["successor"] = native_services.wait_for(lambda: proof.updated(new, start["pid"]),
                                                    "native manager did not start the signed successor")
-    if not first_hop:
-        record["result"] = wait_for_commit_with_unix_slot_occupied(proof)
+    if marker is not None:
+        record["result"] = wait_for_commit_with_unix_slot_occupied(proof, marker)
     record["exitStatus"] = proof.unit.exit_status(start["pid"], proof.observed_exit)
     require(record["exitStatus"] == 75, "native manager did not report the dedicated upgrade exit status")
     require(digest(proof.unit.path) == record["renderedUnitSHA256"], "update changed the installed service definition")
@@ -581,17 +582,20 @@ def reserve_ordinary_unix_slot(path):
             connection.close()
 
 
-def wait_for_commit_with_unix_slot_occupied(proof):
+def wait_for_commit_with_unix_slot_occupied(proof, marker):
+    record = await_paused_watcher(proof, "trial")
+    pid = record["watcherPid"]
     path = str(proof.state / "daemon.sock")
     holder = native_services.wait_for(lambda: reserve_ordinary_unix_slot(path), "ordinary Unix slot never became free")
     with holder:
-        require(proof.trial(phase="trial"), "the Unix slot must be occupied while the trial is active")
         capped = proof.control("host.info")
         require(capped["type"] == "error" and "connection cap (1)" in capped.get("message", ""),
                 "fixture did not occupy the sole ordinary Unix connection slot")
         reply = CONTROL.round_trip(path, {"type": "host.info", "requestId": "update-watch"},
                                    timeout=installed_clock.timeout(2))
         require(reply.get("host", {}).get("ready") is True, "the watcher could not observe a full Unix socket")
+        marker.unlink()
+        proof.signal_owned(pid, installed_native.process_stamp(pid), signal.SIGCONT)
         return native_services.wait_for(lambda: proof.trial(result="committed"),
                                         "the trial did not commit while the Unix slot was occupied")
 
@@ -774,11 +778,15 @@ def fixture_pid(proof):
     return int(value) if value else None
 
 
-def paused_rolling_back(proof):
+def await_paused_watcher(proof, phase):
     def paused():
-        r = proof.trial(phase="rolling_back")
+        r = proof.trial(phase=phase)
         return r if r and stopped(r["watcherPid"]) else None
-    record = native_services.wait_for(paused, "watcher did not pause during rollback")
+    return native_services.wait_for(paused, f"watcher did not pause during {phase}")
+
+
+def paused_rolling_back(proof):
+    record = await_paused_watcher(proof, "rolling_back")
     if proof.unit.linux:
         require("Start request repeated too quickly" in unit_journal(proof) and proof.unit.manager.manager_pid() == 0,
                 "systemd did not refuse the candidate at the start limit")
