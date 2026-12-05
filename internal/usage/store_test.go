@@ -40,6 +40,12 @@ func readReport(ctx context.Context, t *testing.T, store *Store) protocol.UsageR
 	return report
 }
 
+func newMemoryStore(ctx context.Context, sources []Source, now func() time.Time) *Store {
+	store := newStore(ctx, "collector", "", sources, now)
+	store.persist = func(map[string]entry) error { return nil }
+	return store
+}
+
 func TestUsageWarmRefreshWaitsForSettledSharedResult(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -56,7 +62,7 @@ func TestUsageWarmRefreshWaitsForSettledSharedResult(t *testing.T) {
 		}
 	})
 	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	store := newStore(t.Context(), "collector", filepath.Join(t.TempDir(), "usage.json"), []Source{source}, func() time.Time { return now })
+	store := newMemoryStore(t.Context(), []Source{source}, func() time.Time { return now })
 	t.Cleanup(store.Close)
 	readReport(t.Context(), t, store)
 	now = now.Add(minInterval)
@@ -99,7 +105,7 @@ func TestUsageRechecksAccountBeforeReturningWarmRows(t *testing.T) {
 		return quotaAccount("Old account"), nil
 	})
 	source.Identity = func(context.Context) (string, error) { return current, nil }
-	store := newStore(t.Context(), "collector", filepath.Join(t.TempDir(), "usage.json"), []Source{source}, time.Now)
+	store := newMemoryStore(t.Context(), []Source{source}, time.Now)
 	t.Cleanup(store.Close)
 	report := readReport(t.Context(), t, store)
 	if len(report.Accounts) != 1 {
@@ -196,7 +202,7 @@ func TestUsageProviderFailureKeepsHealthySource(t *testing.T) {
 		return rows, nil
 	})
 	healthy.ID, healthy.Provider = SourceClaude, "claude"
-	store := newStore(t.Context(), "collector", filepath.Join(t.TempDir(), "usage.json"), []Source{healthy, failed}, time.Now)
+	store := newMemoryStore(t.Context(), []Source{healthy, failed}, time.Now)
 	t.Cleanup(store.Close)
 	result := readReport(t.Context(), t, store)
 	if len(result.Accounts) != 1 || result.Accounts[0].Provider != "claude" || result.Sources[1].Status != resultNeedsLogin {
@@ -214,7 +220,7 @@ func TestUsageRechecksAdmissionAfterWaitingForSourceIdentity(t *testing.T) {
 		revoked.Store(true)
 		return "account-and-user", nil
 	}
-	store := newStore(t.Context(), "collector", filepath.Join(t.TempDir(), "usage.json"), []Source{source}, time.Now)
+	store := newMemoryStore(t.Context(), []Source{source}, time.Now)
 	t.Cleanup(store.Close)
 	report, err := store.Read(t.Context(), func() error {
 		if revoked.Load() {
@@ -230,14 +236,8 @@ func TestUsageRechecksAdmissionAfterWaitingForSourceIdentity(t *testing.T) {
 func TestUsageReportDeadlineDoesNotWaitForCacheIO(t *testing.T) {
 	now := time.Now().UTC()
 	next := now.Add(minInterval)
-	file := filepath.Join(t.TempDir(), "usage.json")
 	rows := quotaAccount("Settled Claude")
 	rows[0].Provider, rows[0].Source = "claude", SourceClaude
-	if err := writeCache(file, map[string]entry{
-		SourceClaude: {Identity: rows[0].ID, Attempt: &now, RetryAt: &next, Status: "available", Accounts: rows},
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	fresh := testSource(func(context.Context) ([]protocol.UsageAccount, error) {
 		return quotaAccount("New Codex"), nil
@@ -247,7 +247,8 @@ func TestUsageReportDeadlineDoesNotWaitForCacheIO(t *testing.T) {
 		return nil, nil
 	})
 	warm.ID, warm.Provider = SourceClaude, "claude"
-	store := newStore(t.Context(), "collector", file, []Source{fresh, warm}, func() time.Time { return now })
+	store := newMemoryStore(t.Context(), []Source{fresh, warm}, func() time.Time { return now })
+	store.cache[SourceClaude] = entry{Identity: rows[0].ID, Attempt: &now, RetryAt: &next, Status: "available", Accounts: rows}
 	t.Cleanup(store.Close)
 	store.waitBudget = time.Second
 
@@ -273,5 +274,87 @@ func TestUsageReportDeadlineDoesNotWaitForCacheIO(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("partial report waited for cache I/O")
+	}
+}
+
+func TestUsageRevocationWhileWaitingForWriterDoesNotReserveFloor(t *testing.T) {
+	source := testSource(func(context.Context) ([]protocol.UsageAccount, error) {
+		t.Error("revoked request called the provider")
+		return nil, nil
+	})
+	file := filepath.Join(t.TempDir(), "usage.json")
+	store := newStore(t.Context(), "collector", file, []Source{source}, time.Now)
+	t.Cleanup(store.Close)
+	store.writeGate <- struct{}{}
+	var revoke atomic.Bool
+	admitted := make(chan struct{})
+	var once sync.Once
+	reported := make(chan protocol.UsageReport, 1)
+	go func() {
+		report, _ := store.Read(t.Context(), func() error {
+			current := !revoke.Load()
+			once.Do(func() { close(admitted) })
+			if !current {
+				return errors.New("revoked")
+			}
+			return nil
+		})
+		reported <- report
+	}()
+	waitTestChannel(t, admitted)
+	revoke.Store(true)
+	<-store.writeGate
+	select {
+	case report := <-reported:
+		if report.Sources[0].AttemptedAt != nil || report.Sources[0].NextAttemptAt != nil {
+			t.Fatalf("revoked request reserved the attempt floor: %+v", report)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("revoked request did not settle")
+	}
+	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("revoked request wrote a durable reservation: %v", err)
+	}
+}
+
+func TestUsageJoinDuringSettlementRechecksLogin(t *testing.T) {
+	var changed atomic.Bool
+	var calls atomic.Int32
+	source := testSource(func(context.Context) ([]protocol.UsageAccount, error) {
+		calls.Add(1)
+		return quotaAccount("Old login"), nil
+	})
+	source.Identity = func(context.Context) (string, error) {
+		if changed.Load() {
+			return "replacement-login", nil
+		}
+		return "account-and-user", nil
+	}
+	store := newMemoryStore(t.Context(), []Source{source}, time.Now)
+	t.Cleanup(store.Close)
+	publish, release := make(chan struct{}), make(chan struct{})
+	settled := sync.OnceFunc(func() { close(release) })
+	defer settled()
+	persist := store.persist
+	store.persist = func(entries map[string]entry) error {
+		if len(entries[SourceCodex].Accounts) != 0 {
+			close(publish)
+			<-release
+		}
+		return persist(entries)
+	}
+	first := store.start(source, nil)
+	waitTestChannel(t, publish)
+	changed.Store(true)
+	second := store.start(source, nil)
+	if second != first {
+		t.Fatal("the later reader did not join the settling job")
+	}
+	settled()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	view := readSourceView(ctx, source, second)
+	if len(view.accounts) != 0 || view.source.Status != resultUnavailable || calls.Load() != 1 {
+		t.Fatalf("reader received old-account quota or refetched: %+v", view)
 	}
 }

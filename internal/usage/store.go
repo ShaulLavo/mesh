@@ -26,6 +26,7 @@ const (
 )
 
 var ErrNeedsLogin = errors.New("usage source needs login")
+var errAdmissionChanged = errors.New("usage admission changed while waiting for the cache writer")
 
 // Source reads quota and checks its account binding without using a quota endpoint for identity.
 type Source struct {
@@ -44,6 +45,7 @@ type entry struct {
 }
 
 type sourceView struct {
+	identity string
 	source   protocol.UsageSource
 	accounts []protocol.UsageAccount
 }
@@ -94,32 +96,58 @@ func (s *Store) Read(ctx context.Context, admit func() error) (protocol.UsageRep
 	}
 	wait, cancel := context.WithTimeout(ctx, s.waitBudget)
 	defer cancel()
-	jobs := make([]*job, 0, len(s.sources))
-	for _, source := range s.sources {
-		jobs = append(jobs, s.start(source, admit)) //nolint:contextcheck // Shared work uses the daemon lifetime, not the requesting viewer.
+	results := make([]chan sourceView, len(s.sources))
+	for i, source := range s.sources {
+		pending := s.start(source, admit) //nolint:contextcheck // Shared work uses the daemon lifetime, not the requesting viewer.
+		results[i] = make(chan sourceView, 1)
+		go func(out chan<- sourceView) {
+			out <- readSourceView(wait, source, pending)
+		}(results[i])
 	}
-	for _, pending := range jobs {
-		select {
-		case <-pending.done:
-		case <-wait.Done():
-		}
+	report := protocol.UsageReport{SchemaVersion: 1, CollectorID: s.id,
+		Sources: make([]protocol.UsageSource, 0, len(results)), Accounts: []protocol.UsageAccount{}}
+	for i, result := range results {
+		view := awaitSourceView(wait, s.sources[i], result)
+		report.Sources = append(report.Sources, view.source)
+		report.Accounts = append(report.Accounts, view.accounts...)
 	}
 	if err := ctx.Err(); err != nil {
 		return protocol.UsageReport{}, fmt.Errorf("wait for usage: %w", err)
 	}
-	return s.report(jobs), nil
+	report.GeneratedAt = s.now().UTC()
+	return report, nil
 }
 
-func (s *Store) report(jobs []*job) protocol.UsageReport {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	report := protocol.UsageReport{SchemaVersion: 1, CollectorID: s.id, GeneratedAt: s.now().UTC(),
-		Sources: make([]protocol.UsageSource, 0, len(jobs)), Accounts: []protocol.UsageAccount{}}
-	for _, pending := range jobs {
-		report.Sources = append(report.Sources, pending.view.source)
-		report.Accounts = append(report.Accounts, pending.view.accounts...)
+func awaitSourceView(ctx context.Context, source Source, result <-chan sourceView) sourceView {
+	select {
+	case view := <-result:
+		return view
+	case <-ctx.Done():
 	}
-	return report
+	select {
+	case view := <-result:
+		return view
+	default:
+		return makeView(source, entry{}, "collecting")
+	}
+}
+
+func readSourceView(ctx context.Context, source Source, pending *job) sourceView {
+	select {
+	case <-pending.done:
+	case <-ctx.Done():
+		return makeView(source, entry{}, "collecting")
+	}
+	view := pending.view
+	if view.identity == "" {
+		return view
+	}
+	identity, err := source.Identity(ctx)
+	if err != nil || identity != view.identity {
+		view.source.Status = identityFailureStatus(err)
+		view.accounts = nil
+	}
+	return view
 }
 
 func (s *Store) start(source Source, admit func() error) *job {
@@ -128,15 +156,20 @@ func (s *Store) start(source Source, admit func() error) *job {
 	if running := s.jobs[source.ID]; running != nil {
 		return running
 	}
-	pending := &job{done: make(chan struct{}), view: makeView(source, entry{}, "collecting")}
+	pending := &job{done: make(chan struct{})}
 	if s.closed || s.ctx.Err() != nil || s.loadError != nil {
 		pending.view = makeView(source, entry{}, "cache-error")
 		close(pending.done)
 		return pending
 	}
+	if cached := s.cache[source.ID]; cached.RetryAt != nil && s.now().Before(*cached.RetryAt) {
+		pending.view = makeView(source, cached, cached.Status)
+		close(pending.done)
+		return pending
+	}
 	s.jobs[source.ID] = pending
 	s.workers.Go(func() {
-		view := s.collect(source, pending, admit)
+		view := s.collect(source, admit)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		pending.view = view
@@ -148,20 +181,21 @@ func (s *Store) start(source Source, admit func() error) *job {
 
 func makeView(source Source, cached entry, status string) sourceView {
 	return sourceView{
+		identity: cached.Identity,
 		source: protocol.UsageSource{ID: source.ID, Provider: source.Provider, Status: status,
 			AttemptedAt: cached.Attempt, NextAttemptAt: cached.RetryAt},
 		accounts: cached.Accounts,
 	}
 }
 
-func (s *Store) collect(source Source, pending *job, admit func() error) sourceView {
+func (s *Store) collect(source Source, admit func() error) sourceView {
 	ctx, cancel := context.WithTimeout(s.ctx, collectTimeout)
 	defer cancel()
 	identity, err := source.Identity(ctx)
 	if err != nil || identity == "" {
-		return identityFailure(source, err)
+		return makeView(source, entry{}, identityFailureStatus(err))
 	}
-	prior, decision := s.reserve(ctx, source, identity, pending, admit)
+	prior, decision := s.reserve(ctx, source, identity, admit)
 	if decision != "" {
 		return makeView(source, prior, decision)
 	}
@@ -173,9 +207,9 @@ func (s *Store) collect(source Source, pending *job, admit func() error) sourceV
 	defer stop()
 	current, err := source.Identity(check)
 	if err != nil || current != identity || !accountsBoundTo(identity, accounts) {
-		return identityFailure(source, err)
+		return makeView(source, entry{}, identityFailureStatus(err))
 	}
-	return s.settle(check, source, prior, accounts, readErr)
+	return s.settle(s.ctx, source, prior, accounts, readErr)
 }
 
 func accountsBoundTo(identity string, accounts []protocol.UsageAccount) bool {
@@ -187,15 +221,14 @@ func accountsBoundTo(identity string, accounts []protocol.UsageAccount) bool {
 	return true
 }
 
-func identityFailure(source Source, err error) sourceView {
-	status := resultUnavailable
+func identityFailureStatus(err error) string {
 	if errors.Is(err, ErrNeedsLogin) {
-		status = resultNeedsLogin
+		return resultNeedsLogin
 	}
-	return makeView(source, entry{}, status)
+	return resultUnavailable
 }
 
-func (s *Store) reserve(ctx context.Context, source Source, identity string, pending *job, admit func() error) (entry, string) {
+func (s *Store) reserve(ctx context.Context, source Source, identity string, admit func() error) (entry, string) {
 	s.mu.Lock()
 	prior := s.cache[source.ID]
 	s.mu.Unlock()
@@ -213,12 +246,12 @@ func (s *Store) reserve(ctx context.Context, source Source, identity string, pen
 	nextAt := now.Add(minInterval)
 	next.Attempt, next.RetryAt = &now, &nextAt
 	next.Status = retainedStatus(prior)
-	if err := s.commit(ctx, source.ID, next); err != nil {
+	if err := s.commit(ctx, source.ID, next, admit); err != nil {
+		if errors.Is(err, errAdmissionChanged) {
+			return prior, retainedStatus(prior)
+		}
 		return prior, "cache-error"
 	}
-	s.mu.Lock()
-	pending.view = makeView(source, entry{Attempt: next.Attempt, RetryAt: next.RetryAt}, "collecting")
-	s.mu.Unlock()
 	return next, ""
 }
 
@@ -240,14 +273,14 @@ func (s *Store) settle(ctx context.Context, source Source, prior entry, accounts
 			next.Status = resultNeedsLogin
 		}
 	}
-	if err := s.commit(ctx, source.ID, next); err != nil {
+	if err := s.commit(ctx, source.ID, next, nil); err != nil {
 		return makeView(source, prior, "cache-error")
 	}
 	return makeView(source, next, next.Status)
 }
 
 // commit serializes writers without blocking reads of published state.
-func (s *Store) commit(ctx context.Context, id string, next entry) error {
+func (s *Store) commit(ctx context.Context, id string, next entry, admit func() error) error {
 	select {
 	case s.writeGate <- struct{}{}:
 		defer func() { <-s.writeGate }()
@@ -261,6 +294,9 @@ func (s *Store) commit(ctx context.Context, id string, next entry) error {
 	entries := maps.Clone(s.cache)
 	s.mu.Unlock()
 	entries[id] = next
+	if admit != nil && admit() != nil {
+		return errAdmissionChanged
+	}
 	if err := s.persist(entries); err != nil {
 		return err
 	}

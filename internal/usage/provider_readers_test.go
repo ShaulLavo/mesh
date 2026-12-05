@@ -238,7 +238,7 @@ func TestCodexWarmCacheChecksAccessTokenExpiry(t *testing.T) {
 		calls++
 		return providerReply(http.StatusOK, `{"account_id":"fixture-identity","rate_limit":{"primary_window":{"used_percent":22,"limit_window_seconds":18000}}}`), nil
 	}), func() time.Time { return now })
-	store := newStore(t.Context(), "collector", filepath.Join(t.TempDir(), "usage-cache.json"), []Source{source}, func() time.Time { return now })
+	store := newMemoryStore(t.Context(), []Source{source}, func() time.Time { return now })
 	t.Cleanup(store.Close)
 	report := readReport(t.Context(), t, store)
 	if len(report.Accounts) != 1 || report.Sources[0].Status != "available" {
