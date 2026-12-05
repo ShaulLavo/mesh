@@ -4,29 +4,36 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/cli"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 const dashboardUsageCapacity = 12
 
 type dashboardUsage struct {
 	accounts []dashboardUsageAccount
+	notices  []string
 	total    int
 }
 
 type dashboardUsageAccount struct {
-	usagefeed.Account
+	protocol.UsageAccount
 	first        bool
 	extraWindows int
 }
 
 type dashboardUsageGroup struct {
-	accounts []usagefeed.Account
+	accounts []protocol.UsageAccount
 }
 
 // Group and bound once on publication; clock frames never visit hidden observations.
-func projectDashboardUsage(snapshot *usagefeed.Snapshot) dashboardUsage {
+func projectDashboardUsage(snapshot *protocol.UsageReport) dashboardUsage {
 	result := dashboardUsage{total: len(snapshot.Accounts)}
+	for _, source := range snapshot.Sources {
+		if notice := cli.UsageSourceNotice(source); notice != "" {
+			result.notices = append(result.notices, dashboardUsageTitle(notice))
+		}
+	}
 	groups := []dashboardUsageGroup{}
 	positions := make(map[string]int)
 	for _, account := range snapshot.Accounts {
@@ -49,11 +56,11 @@ func projectDashboardUsage(snapshot *usagefeed.Snapshot) dashboardUsage {
 	return result
 }
 
-func projectUsageAccount(account usagefeed.Account, first bool) dashboardUsageAccount {
-	result := dashboardUsageAccount{Account: account, first: first}
+func projectUsageAccount(account protocol.UsageAccount, first bool) dashboardUsageAccount {
+	result := dashboardUsageAccount{UsageAccount: account, first: first}
 	result.Windows = nil
 	for _, window := range account.Windows {
-		if !usageWindowHasReading(window) || !usageAccountWindow(window.ID) {
+		if !usageWindowHasReading(window) || window.Scope != "" || !usageAccountWindow(window.ID) {
 			continue
 		}
 		if len(result.Windows) == 2 {

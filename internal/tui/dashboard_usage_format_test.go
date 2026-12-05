@@ -1,10 +1,8 @@
 package tui
 
 import (
-	"bytes"
+	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"testing"
@@ -12,24 +10,24 @@ import (
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 func TestDashboardUsageWholeCredits(t *testing.T) {
 	for _, test := range []struct {
 		name    string
-		credits *usagefeed.Credits
+		credits *protocol.UsageCredits
 		want    string
 	}{
 		{"absent", nil, ""},
-		{"zero", &usagefeed.Credits{}, "Credits 0"},
-		{"fraction below one", &usagefeed.Credits{Balance: 0.4}, "Credits 0.40"},
-		{"fraction", &usagefeed.Credits{Balance: 62113.897503}, "Credits 62,113.90"},
-		{"round down", &usagefeed.Credits{Balance: 12.4}, "Credits 12.40"},
-		{"half credit", &usagefeed.Credits{Balance: 12.5}, "Credits 12.50"},
-		{"group carry", &usagefeed.Credits{Balance: 999.5}, "Credits 999.50"},
-		{"million", &usagefeed.Credits{Balance: 1234567.8}, "Credits 1,234,567.80"},
-		{"unlimited", &usagefeed.Credits{Unlimited: true}, "Credits unlimited"},
+		{"zero", &protocol.UsageCredits{}, "Credits 0"},
+		{"fraction below one", &protocol.UsageCredits{Balance: 0.4}, "Credits 0.40"},
+		{"fraction", &protocol.UsageCredits{Balance: 62113.897503}, "Credits 62,113.90"},
+		{"round down", &protocol.UsageCredits{Balance: 12.4}, "Credits 12.40"},
+		{"half credit", &protocol.UsageCredits{Balance: 12.5}, "Credits 12.50"},
+		{"group carry", &protocol.UsageCredits{Balance: 999.5}, "Credits 999.50"},
+		{"million", &protocol.UsageCredits{Balance: 1234567.8}, "Credits 1,234,567.80"},
+		{"unlimited", &protocol.UsageCredits{Unlimited: true}, "Credits unlimited"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := usageCredits(test.credits); got != test.want {
@@ -98,7 +96,7 @@ func TestDashboardUsageMetadataSpacing(t *testing.T) {
 	model.profile = colorprofile.TrueColor
 	seen := model.now.Add(-3 * time.Minute)
 	for _, label := range []string{"Account", "利用者", "\x1b[1mAccount\x1b[0m"} {
-		account := dashboardUsageAccount{Account: usagefeed.Account{Provider: "codex", Label: label, Plan: "pro", LastSeenAt: &seen, CheckedAt: &seen}, first: true, extraWindows: 1}
+		account := dashboardUsageAccount{UsageAccount: protocol.UsageAccount{Provider: "codex", Label: label, Plan: "pro", LastSeenAt: &seen, CheckedAt: &seen}, first: true, extraWindows: 1}
 		identity := "Codex · " + ansi.Strip(label) + " · Pro · +1 window"
 		age := "checked 3m"
 		for _, compact := range []bool{false, true} {
@@ -119,7 +117,7 @@ func TestDashboardUsageMetadataSpacing(t *testing.T) {
 
 func TestDashboardUsageWindowMetadataSpacing(t *testing.T) {
 	model := usageFixture(t, "normal")
-	window := usagefeed.Window{Label: "Session", Status: usageUnknown, Source: "passive-header"}
+	window := protocol.UsageWindow{Label: "Session", Status: usageUnknown, Source: "claude-local"}
 	for _, compact := range []bool{false, true} {
 		line := model.usageCompactWindow(window, 36, true)
 		if !compact {
@@ -144,13 +142,7 @@ func TestDashboardUsageWindowMetadataSpacing(t *testing.T) {
 	}
 }
 
-type usageFormatTransport struct{ body []byte }
-
-func (transport usageFormatTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(transport.body)), Header: make(http.Header)}, nil
-}
-
-func TestDashboardUsageFregatV1Format(t *testing.T) {
+func TestDashboardUsageReportFormat(t *testing.T) {
 	if *usageEvidenceDirectory != "" {
 		if err := os.MkdirAll(*usageEvidenceDirectory, 0o700); err != nil {
 			t.Fatal(err)
@@ -158,22 +150,21 @@ func TestDashboardUsageFregatV1Format(t *testing.T) {
 	}
 	for _, name := range []string{"fresh", "aged"} {
 		t.Run(name, func(t *testing.T) {
-			body, err := os.ReadFile("testdata/usage/fregat-v1-" + name + ".json") //nolint:gosec // name selects a checked-in fixture from the fixed list
+			body, err := os.ReadFile("testdata/usage/collector-" + name + ".json") //nolint:gosec // name selects a checked-in fixture from the fixed list
 			if err != nil {
 				t.Fatal(err)
 			}
-			feed, err := usagefeed.New(usagefeed.Config{URL: "https://feed.example.test/v1.json", Client: &http.Client{Transport: usageFormatTransport{body}}})
-			if err != nil {
+			var report protocol.UsageReport
+			if err := json.Unmarshal(body, &report); err != nil {
 				t.Fatal(err)
 			}
-			result := feed.Refresh(t.Context())
-			if result.Err != nil || result.Failing || result.Snapshot == nil {
-				t.Fatalf("v1 producer fixture rejected: %v", result.Err)
+			if err := report.Validate(); err != nil {
+				t.Fatalf("collector fixture rejected: %v", err)
 			}
 			model := dashboardUsageFleetFixture()
-			model.now = result.Snapshot.GeneratedAt
+			model.now = report.GeneratedAt
 			model.usageEnabled = true
-			model.usage = projectDashboardUsage(result.Snapshot)
+			model.usage = projectDashboardUsage(&report)
 			wantAccounts := map[string]int{"fresh": 5, "aged": 2}[name]
 			if model.usage.total != wantAccounts || *model.usage.accounts[0].Windows[0].UsedPercent != 5 {
 				t.Fatal("producer fixture projection changed")
@@ -191,17 +182,17 @@ func TestDashboardUsageFregatV1Format(t *testing.T) {
 				}
 				assertFits(t, model.render(), model.width, model.height)
 				if *usageEvidenceDirectory != "" {
-					writeUsageEvidence(t, fmt.Sprintf("fregat-v1-%s-compact-%v", name, compact), model)
+					writeUsageEvidence(t, fmt.Sprintf("collector-%s-compact-%v", name, compact), model)
 				}
 			}
 			if *usageEvidenceDirectory != "" {
 				seen := model.now.Add(-3 * time.Minute)
-				account := dashboardUsageAccount{Account: usagefeed.Account{Provider: "codex", Label: "Fixture", Plan: "pro", LastSeenAt: &seen, CheckedAt: &seen}, first: true, extraWindows: 1}
+				account := dashboardUsageAccount{UsageAccount: protocol.UsageAccount{Provider: "codex", Label: "Fixture", Plan: "pro", LastSeenAt: &seen, CheckedAt: &seen}, first: true, extraWindows: 1}
 				frame := model.usageIdentity(account, 41, false) + "\n" + model.usageIdentity(account, 42, false)
 				writeFrameEvidence(t, "metadata-spacing", frame, 42, 2, model.palette)
 			}
-			model.usage.accounts[0].Credits = &usagefeed.Credits{Balance: 62113.897503}
-			model.usage.accounts[1].Credits = &usagefeed.Credits{}
+			model.usage.accounts[0].Credits = &protocol.UsageCredits{Balance: 62113.897503}
+			model.usage.accounts[1].Credits = &protocol.UsageCredits{}
 			for _, compact := range []bool{false, true} {
 				model.width, model.height = 160, 45
 				if compact {
@@ -212,7 +203,7 @@ func TestDashboardUsageFregatV1Format(t *testing.T) {
 					t.Errorf("producer credit presentation: compact=%v\n%s", compact, panel)
 				}
 				if *usageEvidenceDirectory != "" {
-					writeUsageEvidence(t, fmt.Sprintf("fregat-v1-%s-credits-compact-%v", name, compact), model)
+					writeUsageEvidence(t, fmt.Sprintf("collector-%s-credits-compact-%v", name, compact), model)
 				}
 			}
 		})

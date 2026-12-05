@@ -97,6 +97,7 @@ func TestControlDispatcherSeparatesUnaryAndStreamRoutesWithoutOverlap(t *testing
 	wantUnary := []string{
 		protocol.TypeCopyRequest,
 		protocol.TypeHostMetrics,
+		protocol.TypeUsageRead,
 		protocol.TypeCreate, protocol.TypeList, protocol.TypeHostRename, protocol.TypeHostInfo,
 		protocol.TypeLogs, protocol.TypeRemove, protocol.TypeInspect, protocol.TypeSignal,
 		protocol.TypeKill, protocol.TypeHibernate, protocol.TypeRecover, protocol.TypeRecoveryRead,

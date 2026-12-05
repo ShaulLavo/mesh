@@ -117,10 +117,6 @@ type dashboardModel struct {
 	palette           dashboardPalette
 	usageEnabled      bool
 	usageFailing      bool
-	usageRevision     uint64
-	usageGeneration   uint64
-	usageDigest       string
-	usageState        string
 	usage             dashboardUsage
 	ctx               context.Context
 	inspect           cli.PickerInspectFunc
@@ -248,28 +244,28 @@ func watchDashboardConfig(ctx context.Context, input cli.DashboardInput, program
 }
 
 func (m *dashboardModel) applyUsage(message cli.DashboardUsageUpdate) {
-	if message.Generation < m.usageGeneration {
+	m.usageFailing = message.Err != nil
+	if message.Err != nil {
+		m.usageEnabled = true
 		return
 	}
-	if message.Generation != m.usageGeneration {
-		m.usage, m.usageRevision = dashboardUsage{}, 0
+	if message.Report == nil {
+		return
 	}
-	m.usageEnabled = message.Enabled || message.State == "invalid"
-	m.usageGeneration, m.usageDigest, m.usageState = message.Generation, message.Digest, message.State
-	m.usageFailing = message.Result.Failing
-	if message.Enabled && message.Result.Snapshot != nil && message.Result.Revision != m.usageRevision {
-		m.usage = projectDashboardUsage(message.Result.Snapshot)
-		m.usageRevision = message.Result.Revision
+	m.usage = projectDashboardUsage(message.Report)
+	m.usageEnabled = m.usage.total > 0
+	for _, source := range message.Report.Sources {
+		if source.Status != "disabled" {
+			m.usageEnabled = true
+			break
+		}
 	}
 }
 
 func watchDashboardUsage(ctx context.Context, input cli.DashboardInput, program *tea.Program) {
-	err := input.UsageWatch(ctx, func(result cli.DashboardUsageUpdate) {
+	input.UsageWatch(ctx, func(result cli.DashboardUsageUpdate) {
 		if ctx.Err() == nil {
 			program.Send(dashboardUsageMsg(result))
 		}
 	})
-	if err != nil && ctx.Err() == nil {
-		program.Send(dashboardDoneMsg{err: err})
-	}
 }

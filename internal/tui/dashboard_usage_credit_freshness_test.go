@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 func TestDashboardUsageCreditFreshness(t *testing.T) {
@@ -34,14 +34,14 @@ func TestDashboardUsageCreditFreshness(t *testing.T) {
 
 func TestDashboardUsageKnownCreditPrecision(t *testing.T) {
 	for _, item := range []struct {
-		credits *usagefeed.Credits
+		credits *protocol.UsageCredits
 		want    string
 	}{
-		{nil, ""}, {&usagefeed.Credits{}, "Credits 0"},
-		{&usagefeed.Credits{Balance: 0.004}, "Credits <0.01"},
-		{&usagefeed.Credits{Balance: 54708.8922325}, "Credits 54,708.89"},
-		{&usagefeed.Credits{Balance: 12.4}, "Credits 12.40"},
-		{&usagefeed.Credits{Unlimited: true}, "Credits unlimited"},
+		{nil, ""}, {&protocol.UsageCredits{}, "Credits 0"},
+		{&protocol.UsageCredits{Balance: 0.004}, "Credits <0.01"},
+		{&protocol.UsageCredits{Balance: 54708.8922325}, "Credits 54,708.89"},
+		{&protocol.UsageCredits{Balance: 12.4}, "Credits 12.40"},
+		{&protocol.UsageCredits{Unlimited: true}, "Credits unlimited"},
 	} {
 		if got := usageCredits(item.credits); got != item.want {
 			t.Errorf("credit balance %q, want %q", got, item.want)
@@ -52,8 +52,8 @@ func TestDashboardUsageKnownCreditPrecision(t *testing.T) {
 func TestDashboardUsageThreeAccountsWithFullQuotasAndCredits(t *testing.T) {
 	model := usageFixture(t, "normal")
 	model.width, model.height = 172, 46
-	model.usage.accounts[1].Credits = &usagefeed.Credits{Balance: 54708.8922325}
-	model.usage.accounts[2].Credits = &usagefeed.Credits{}
+	model.usage.accounts[1].Credits = &protocol.UsageCredits{Balance: 54708.8922325}
+	model.usage.accounts[2].Credits = &protocol.UsageCredits{}
 	frame := model.render()
 	assertFits(t, frame, model.width, model.height)
 	if *usageEvidenceDirectory != "" {

@@ -6,8 +6,8 @@ import (
 
 	"github.com/shaul/mesh/internal/hostmetrics"
 	"github.com/shaul/mesh/internal/privacy"
+	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/usagefeed"
 )
 
 type DashboardFunc func(context.Context, DashboardInput) error
@@ -24,7 +24,7 @@ type DashboardInput struct {
 	Wall        bool
 	Theme       string
 	Watch       DashboardWatch
-	UsageWatch  func(context.Context, func(DashboardUsageUpdate)) error
+	UsageWatch  func(context.Context, func(DashboardUsageUpdate))
 	Inspect     PickerInspectFunc
 }
 
@@ -116,12 +116,8 @@ func (h DashboardHost) Label() string {
 	return HostLabel(HostRecord{ID: h.ID, MachineName: h.MachineName, NameConflict: h.NameConflict, NamePriority: h.NamePriority, NameSuffix: h.NameSuffix})
 }
 
-// DashboardUsageUpdate carries one configuration generation through the renderer.
+// DashboardUsageUpdate reports the result of one read from the selected collector.
 type DashboardUsageUpdate struct {
-	Generation uint64
-	Enabled    bool
-	State      string
-	Digest     string
-	URL        string
-	Result     usagefeed.Result
+	Report *protocol.UsageReport
+	Err    error
 }

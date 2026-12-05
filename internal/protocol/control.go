@@ -268,6 +268,7 @@ type Control struct {
 	Type                 string                `json:"type"`
 	RequestID            string                `json:"requestId,omitempty"`
 	SessionID            string                `json:"sessionId,omitempty"`
+	Usage                *UsageReport          `json:"usage,omitempty"`
 	Watch                *StateWatch           `json:"watch,omitempty"`
 	StateSnapshot        *StateSnapshot        `json:"stateSnapshot,omitempty"`
 	StateEvent           *StateEvent           `json:"stateEvent,omitempty"`
@@ -408,7 +409,7 @@ func DecodeControl(payload []byte) (Control, error) {
 	if err := json.Unmarshal(payload, &c); err != nil {
 		return c, fmt.Errorf("protocol: decode control: %w", err)
 	}
-	if c.Type == TypeFleetProfileSync || c.Type == TypeUpdateCheck {
+	if c.Type == TypeFleetProfileSync || c.Type == TypeUpdateCheck || c.Type == TypeUsageRead {
 		if err := validateSignalPayload(c.Type, payload); err != nil {
 			return c, err
 		}

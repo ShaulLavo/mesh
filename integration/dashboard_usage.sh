@@ -3,11 +3,11 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/isolate.sh" || exit 1
 set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 if [[ -z ${MESH:-} ]]; then
-  scratch="$XDG_CACHE_HOME/dashboard-configuration-bin"
+  scratch="$XDG_CACHE_HOME/dashboard-usage-bin"
   mkdir -m 700 "$scratch"
   MESH="$scratch/mesh"
   (cd "$repo_root" && go build -o "$MESH" ./cmd/mesh)
 fi
-screen="$XDG_CACHE_HOME/configuration-screen"
+screen="$XDG_CACHE_HOME/usage-screen"
 (cd "$repo_root" && go build -o "$screen" ./integration/helpers/dashboard-screen)
-exec python3 "$repo_root/integration/helpers/dashboard_configuration.py" "$MESH" "$screen"
+exec python3 "$repo_root/integration/helpers/dashboard_usage.py" "$MESH" "$screen"

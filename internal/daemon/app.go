@@ -27,6 +27,7 @@ import (
 	"github.com/shaul/mesh/internal/sshd"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/tailnet"
+	"github.com/shaul/mesh/internal/usage"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -411,6 +412,12 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	server, err := newClientServer(lifecycle, connector, serviceControl)
 	if err != nil {
 		return err
+	}
+	quota, usageErr := usage.Open(daemonCtx, cfg.ConfigDir, stateDir, meshHost.ID)
+	server.usageErr = usageErr
+	if quota != nil {
+		server.usage = quota
+		defer quota.Close()
 	}
 	if cfg.FleetShare != nil {
 		server.fleet = cfg.FleetShare

@@ -10,11 +10,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:51:07Z",
       "state": "ready",
-      "source": "passive-header",
+      "source": "claude-local",
       "routing": {
         "mode": "single",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [
         {
@@ -25,7 +24,7 @@
           "windowMinutes": 300,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:51:07Z",
-          "source": "passive-header"
+          "source": "claude-local"
         },
         {
           "id": "weekly",
@@ -35,7 +34,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:51:07Z",
-          "source": "passive-header"
+          "source": "claude-local"
         }
       ],
       "cooldown": null
@@ -48,11 +47,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:52:07Z",
       "state": "ready",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": "2026-10-02T18:52:07Z"
+        "active": null
       },
       "windows": [
         {
@@ -63,7 +61,7 @@
           "windowMinutes": 300,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         },
         {
           "id": "weekly",
@@ -73,7 +71,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         }
       ],
       "cooldown": null
@@ -86,11 +84,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:35:07Z",
       "state": "cooldown",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [
         {
@@ -101,7 +98,7 @@
           "windowMinutes": 300,
           "status": "exhausted",
           "lastSeenAt": "2026-10-02T18:35:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         },
         {
           "id": "weekly",
@@ -111,14 +108,14 @@
           "windowMinutes": 10080,
           "status": "warning",
           "lastSeenAt": "2026-10-02T18:35:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         }
       ],
       "cooldown": {
         "reason": "quota",
         "until": "2026-10-02T19:31:07Z",
         "observedAt": "2026-10-02T18:35:07Z",
-        "source": "proxy-state"
+        "source": "codex-native"
       }
     },
     {
@@ -129,11 +126,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:52:07Z",
       "state": "ready",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [
         {
@@ -144,7 +140,7 @@
           "windowMinutes": 300,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         },
         {
           "id": "weekly",
@@ -154,7 +150,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         }
       ],
       "cooldown": null
@@ -167,11 +163,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:52:07Z",
       "state": "ready",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [
         {
@@ -182,7 +177,7 @@
           "windowMinutes": 300,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         },
         {
           "id": "weekly",
@@ -192,7 +187,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         }
       ],
       "cooldown": null
@@ -205,11 +200,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-02T18:52:07Z",
       "state": "ready",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [
         {
@@ -220,7 +214,7 @@
           "windowMinutes": 300,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         },
         {
           "id": "weekly",
@@ -230,7 +224,7 @@
           "windowMinutes": 10080,
           "status": "allowed",
           "lastSeenAt": "2026-10-02T18:52:07Z",
-          "source": "proxy-state"
+          "source": "codex-native"
         }
       ],
       "cooldown": null

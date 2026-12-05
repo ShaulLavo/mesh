@@ -10,11 +10,10 @@
       "checkedAt": null,
       "lastSeenAt": null,
       "state": "no-data",
-      "source": "passive-header",
+      "source": "claude-local",
       "routing": {
         "mode": "single",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [],
       "cooldown": null
@@ -27,11 +26,10 @@
       "checkedAt": null,
       "lastSeenAt": null,
       "state": "no-data",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [],
       "cooldown": null
@@ -44,11 +42,10 @@
       "checkedAt": null,
       "lastSeenAt": null,
       "state": "no-data",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [],
       "cooldown": null

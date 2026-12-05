@@ -38,6 +38,8 @@ type clientServer struct {
 	files        controlHandler
 	fleetProfile controlHandler
 	dispatcher   *controlDispatcher
+	usage        usageReader
+	usageErr     error
 }
 
 type controlHandler interface {

@@ -8,18 +8,17 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 const (
-	usageStaleAfter = 15 * time.Minute
-	usageUnknown    = "unknown"
-	usageExhausted  = "exhausted"
-	usageCooldown   = "cooldown"
-	usageDisabled   = "disabled"
-	usageWaiting    = "Waiting"
-	usageRotating   = "rotating"
-	usageReading    = "reading"
+	usageUnknown   = "unknown"
+	usageExhausted = "exhausted"
+	usageCooldown  = "cooldown"
+	usageDisabled  = "disabled"
+	usageWaiting   = "Waiting"
+	usageRotating  = "rotating"
+	usageReading   = "reading"
 )
 
 func (m dashboardModel) usagePanel(width, budget int, compact bool) []string {
@@ -34,7 +33,7 @@ func (m dashboardModel) usagePanel(width, budget int, compact bool) []string {
 		body = append(body, m.usageAccountWindows(account, width-4, windowCompact)...)
 	}
 
-	label := fmt.Sprintf("AI plans · %d accounts · passive", m.usage.total)
+	label := fmt.Sprintf("AI plans · %d accounts", m.usage.total)
 	if compact {
 		label = fmt.Sprintf("AI plans · %d · used/left", m.usage.total)
 	}
@@ -48,19 +47,30 @@ func (m dashboardModel) usagePanel(width, budget int, compact bool) []string {
 		}
 	}
 	if m.usageFailing {
-		label = "AI plans · feed unavailable"
-		if visible < m.usage.total {
-			label += fmt.Sprintf(" · %d omitted", m.usage.total-visible)
-			if compact {
-				label = fmt.Sprintf("AI plans · unavailable · %d omitted", m.usage.total-visible)
-			}
-		}
+		label = usageNoticeLabel("collector unavailable", m.usage.total-visible)
+	}
+	if !m.usageFailing && len(m.usage.notices) > 0 {
+		label = usageNoticeLabel(m.usage.notices[0], m.usage.total-visible)
 	}
 	if m.usage.total == 0 {
-		body = append(body, "No data yet", "Waiting for feed observations")
+		body = usageEmptyPanelBody(m.usageFailing)
 	}
 	body = body[:min(len(body), budget-2)]
 	return m.panel(m.paint(dashboardTitleStyle).Render(label), body, width)
+}
+
+func usageNoticeLabel(notice string, omitted int) string {
+	if omitted > 0 {
+		return fmt.Sprintf("AI plans · %s · %d omitted", notice, omitted)
+	}
+	return "AI plans · " + notice
+}
+
+func usageEmptyPanelBody(failing bool) []string {
+	if failing {
+		return []string{"No data yet", "Check the selected Mesh daemon"}
+	}
+	return []string{"No data yet", "Waiting for quota observations"}
 }
 
 func (m dashboardModel) usageIdentity(account dashboardUsageAccount, width int, compact bool) string {
@@ -69,7 +79,7 @@ func (m dashboardModel) usageIdentity(account dashboardUsageAccount, width int, 
 		prefix = m.paint(dashboardTitleStyle).Render(dashboardUsageTitle(account.Provider)) + " · "
 	}
 	identity := prefix + account.Label + " · " + usagePlan(account.Plan)
-	badge := usageRouting(account.Account)
+	badge := usageRouting(account.UsageAccount)
 	if badge != "" && badge != usageWaiting && !compact {
 		identity += " · " + badge
 	}
@@ -100,7 +110,7 @@ func (m dashboardModel) usageIdentity(account dashboardUsageAccount, width int, 
 	return dashboardAlign(identity, " "+age, width)
 }
 
-func usageRouting(account usagefeed.Account) string {
+func usageRouting(account protocol.UsageAccount) string {
 	if account.State == usageDisabled && account.Routing.Mode == usageRotating && account.Routing.Active != nil && !*account.Routing.Active && account.Cooldown == nil {
 		return usageWaiting
 	}
@@ -109,9 +119,6 @@ func usageRouting(account usagefeed.Account) string {
 	}
 	if account.State == "no-data" || account.LastSeenAt == nil {
 		return ""
-	}
-	if account.Routing.LastServedAt != nil {
-		return "last served"
 	}
 	if account.Routing.Mode == usageRotating {
 		return usageRotating
@@ -124,7 +131,7 @@ func usageAge(now time.Time, seen *time.Time) string {
 		return "read —"
 	}
 	prefix := "read "
-	if now.Sub(*seen) >= usageStaleAfter {
+	if now.Sub(*seen) >= protocol.StaleUsageAfter {
 		prefix = "stale "
 	}
 	return prefix + dashboardAge(now, *seen)
@@ -145,7 +152,7 @@ func (m dashboardModel) usageAccountWindows(account dashboardUsageAccount, width
 	}
 	credits := usageCredits(account.Credits)
 	if len(result) == 0 {
-		return []string{usageEmptySummary(account.Account, credits, width)}
+		return []string{usageEmptySummary(account.UsageAccount, credits, width)}
 	}
 	if credits != "" {
 		result = append([]string{credits}, result...)
@@ -154,7 +161,7 @@ func (m dashboardModel) usageAccountWindows(account dashboardUsageAccount, width
 	return result
 }
 
-func usageEmptySummary(account usagefeed.Account, credits string, width int) string {
+func usageEmptySummary(account protocol.UsageAccount, credits string, width int) string {
 	badge := usageRouting(account)
 	summary := "No quota reading · waits for traffic"
 	if badge == usageDisabled {
@@ -179,7 +186,7 @@ func usageEmptySummary(account usagefeed.Account, credits string, width int) str
 	return summary + " · " + credits
 }
 
-func (m dashboardModel) usageWindowLines(window usagefeed.Window, width int, showAge bool) []string {
+func (m dashboardModel) usageWindowLines(window protocol.UsageWindow, width int, showAge bool) []string {
 	if !usageWindowHasReading(window) {
 		waiting := "Waiting for normal traffic"
 		if showAge {
@@ -217,7 +224,7 @@ func (m dashboardModel) usageWindowLines(window usagefeed.Window, width int, sho
 	return []string{facts, status}
 }
 
-func (m dashboardModel) usageWindowStatus(window usagefeed.Window, compact bool) (string, dashboardStyle) {
+func (m dashboardModel) usageWindowStatus(window protocol.UsageWindow, compact bool) (string, dashboardStyle) {
 	word, role := usageStatus(window)
 	if word != usageUnknown && (word != "OK" || !m.usageReadingHistoric(window)) {
 		return word, role
@@ -234,7 +241,7 @@ func (m dashboardModel) usageWindowStatus(window usagefeed.Window, compact bool)
 	return "last reading", role
 }
 
-func usageStatus(window usagefeed.Window) (string, dashboardStyle) {
+func usageStatus(window protocol.UsageWindow) (string, dashboardStyle) {
 	if window.Status == usageExhausted || window.UsedPercent != nil && *window.UsedPercent >= 100 {
 		return usageExhausted, dashboardFailureStyle
 	}
@@ -254,7 +261,7 @@ func (m dashboardModel) usageDot() string {
 	return "●"
 }
 
-func (m dashboardModel) usageMeter(window usagefeed.Window, role dashboardStyle) string {
+func (m dashboardModel) usageMeter(window protocol.UsageWindow, role dashboardStyle) string {
 	filled := 0
 	if window.UsedPercent != nil {
 		filled = int(math.Round((100 - *window.UsedPercent) / 100 * 28))
@@ -279,16 +286,16 @@ func (m dashboardModel) usageMeter(window usagefeed.Window, role dashboardStyle)
 	return result.String()
 }
 
-func (m dashboardModel) usagePace(window usagefeed.Window) int {
+func (m dashboardModel) usagePace(window protocol.UsageWindow) int {
 	word, _ := usageStatus(window)
-	if usageHistoricSource(window.Source) || window.Status == usageUnknown || word == usageExhausted || word == usageUnknown || window.LastSeenAt == nil || m.now.Sub(*window.LastSeenAt) >= usageStaleAfter || window.WindowMinutes == nil || window.ResetsAt == nil || !window.ResetsAt.After(m.now) {
+	if window.HistoricSource() || window.Status == usageUnknown || word == usageExhausted || word == usageUnknown || window.LastSeenAt == nil || m.now.Sub(*window.LastSeenAt) >= protocol.StaleUsageAfter || window.WindowMinutes == nil || window.ResetsAt == nil || !window.ResetsAt.After(m.now) {
 		return -1
 	}
 	remaining := window.ResetsAt.Sub(m.now).Minutes() / *window.WindowMinutes
 	return min(27, max(0, int(min(1.0, max(0.0, remaining))*28)))
 }
 
-func (m dashboardModel) usageCompactWindow(window usagefeed.Window, width int, showAge bool) string {
+func (m dashboardModel) usageCompactWindow(window protocol.UsageWindow, width int, showAge bool) string {
 	if !usageWindowHasReading(window) {
 		text := dashboardFit(window.Label, 7) + " No data yet"
 		if showAge {
@@ -393,20 +400,16 @@ func usageCompactQuotaHistory(label, reading, resetLabel, age string, width int)
 	return prefix + strings.Replace(age, "old ", "old", 1)
 }
 
-func usageWindowHasReading(window usagefeed.Window) bool {
+func usageWindowHasReading(window protocol.UsageWindow) bool {
 	return window.LastSeenAt != nil || window.UsedPercent != nil || window.ResetsAt != nil || window.Status != usageUnknown && window.Status != ""
 }
 
-func usageHistoricSource(source string) bool {
-	return source != "proxy-state" && source != "passive-header"
+func (m dashboardModel) usageReadingHistoric(window protocol.UsageWindow) bool {
+	return window.HistoricAt(m.now)
 }
 
-func (m dashboardModel) usageReadingHistoric(window usagefeed.Window) bool {
-	return usageHistoricSource(window.Source) || window.LastSeenAt == nil || m.now.Sub(*window.LastSeenAt) >= usageStaleAfter
-}
-
-func (m dashboardModel) usageWindowAge(window usagefeed.Window) string {
-	if usageHistoricSource(window.Source) {
+func (m dashboardModel) usageWindowAge(window protocol.UsageWindow) string {
+	if window.HistoricSource() {
 		if window.LastSeenAt == nil {
 			return "stale · age unknown"
 		}
@@ -415,7 +418,7 @@ func (m dashboardModel) usageWindowAge(window usagefeed.Window) string {
 	return usageAge(m.now, window.LastSeenAt)
 }
 
-func usageCredits(credits *usagefeed.Credits) string {
+func usageCredits(credits *protocol.UsageCredits) string {
 	if credits == nil {
 		return ""
 	}

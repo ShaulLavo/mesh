@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -13,10 +12,8 @@ import (
 func TestDashboardRestartNoticeStaysOnOneLine(t *testing.T) {
 	for _, usage := range []bool{false, true} {
 		input := cli.DashboardInput{Wall: true, Notice: "Dashboard restart failed: permission denied"}
-		if usage {
-			input.UsageWatch = func(_ context.Context, _ func(cli.DashboardUsageUpdate)) error { return nil }
-		}
 		model := newDashboard(input, time.Now())
+		model.usageEnabled = usage
 		model.width, model.height = 140, 40
 		lines := strings.Split(ansi.Strip(model.render()), "\n")
 		if !strings.Contains(lines[len(lines)-1], input.Notice) {

@@ -14,7 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 	"github.com/shaul/mesh/internal/cli"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 func usageFixture(t testing.TB, name string) dashboardModel {
@@ -23,7 +23,7 @@ func usageFixture(t testing.TB, name string) dashboardModel {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var snapshot usagefeed.Snapshot
+	var snapshot protocol.UsageReport
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +234,7 @@ func TestDashboardUsageNoDataFailureAndExtraWindows(t *testing.T) {
 	model := usageFixture(t, "normal")
 	model.usageFailing = true
 	got := ansi.Strip(strings.Join(model.usagePanel(54, 17, false), "\n"))
-	if !strings.Contains(got, "feed unavailable") || !strings.Contains(got, "read 2m") || strings.Contains(got, "stale 2m") || !strings.Contains(got, "20% used") {
+	if !strings.Contains(got, "collector unavailable") || !strings.Contains(got, "read 2m") || strings.Contains(got, "stale 2m") || !strings.Contains(got, "20% used") {
 		t.Fatal(got)
 	}
 	model = usageFixture(t, "no-data")
@@ -247,7 +247,7 @@ func TestDashboardUsageNoDataFailureAndExtraWindows(t *testing.T) {
 	if strings.Contains(got, "rotating") || strings.Contains(got, "last served") || strings.Contains(got, "cooldown") || strings.Contains(got, "▪") {
 		t.Fatal(got)
 	}
-	account := usageFixture(t, "normal").usage.accounts[0].Account
+	account := usageFixture(t, "normal").usage.accounts[0].UsageAccount
 	account.Windows = append(account.Windows, account.Windows[0])
 	projected := projectUsageAccount(account, true)
 	if len(projected.Windows) != 2 || projected.extraWindows != 1 {
@@ -268,8 +268,8 @@ func TestDashboardUsageMixedWindowAgeAndPublicationAge(t *testing.T) {
 	if !strings.Contains(lines[1], "checked 0s") || !strings.Contains(lines[3], "read 2m") || !strings.Contains(lines[3], "│") || strings.Contains(lines[5], "│▪") || !strings.Contains(lines[5], "stale 18m") {
 		t.Fatal(got)
 	}
-	result := usagefeed.Result{Snapshot: &usagefeed.Snapshot{SchemaVersion: 1, GeneratedAt: model.now.Add(time.Hour), Accounts: []usagefeed.Account{account.Account}}, Revision: 1}
-	next, _ := model.Update(dashboardUsageMsg{Generation: 1, Enabled: true, State: "enabled", Result: result})
+	report := &protocol.UsageReport{SchemaVersion: 1, GeneratedAt: model.now.Add(time.Hour), Accounts: []protocol.UsageAccount{account.UsageAccount}}
+	next, _ := model.Update(dashboardUsageMsg{Report: report})
 	model = next.(dashboardModel)
 	if age := usageAge(model.now, model.usage.accounts[0].Windows[1].LastSeenAt); age != "stale 18m" {
 		t.Fatal(age)
@@ -382,18 +382,18 @@ func BenchmarkDashboardUsageRender(b *testing.B) {
 	for _, count := range []int{3, 100, 1000} {
 		b.Run(fmt.Sprintf("accounts%d", count), func(b *testing.B) {
 			model := usageFixture(b, "normal")
-			accounts := make([]usagefeed.Account, count)
+			accounts := make([]protocol.UsageAccount, count)
 			for index := range accounts {
-				accounts[index] = model.usage.accounts[index%3].Account
+				accounts[index] = model.usage.accounts[index%3].UsageAccount
 				accounts[index].ID = fmt.Sprint(index)
 				if index >= 3 {
 					accounts[index].Provider = "generic"
 				}
 			}
 			if count > 3 {
-				accounts[count-1].Windows = make([]usagefeed.Window, 1000)
+				accounts[count-1].Windows = make([]protocol.UsageWindow, 1000)
 			}
-			model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: accounts})
+			model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: accounts})
 			b.ReportAllocs()
 			for b.Loop() {
 				_ = model.render()
@@ -404,21 +404,21 @@ func BenchmarkDashboardUsageRender(b *testing.B) {
 
 func TestDashboardUsageProjectionBoundsAndStableOrder(t *testing.T) {
 	model := usageFixture(t, "normal")
-	first, second, third := model.usage.accounts[0].Account, model.usage.accounts[1].Account, model.usage.accounts[2].Account
-	projected := projectDashboardUsage(&usagefeed.Snapshot{Accounts: []usagefeed.Account{first, second, third}})
+	first, second, third := model.usage.accounts[0].UsageAccount, model.usage.accounts[1].UsageAccount, model.usage.accounts[2].UsageAccount
+	projected := projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{first, second, third}})
 	if projected.accounts[1].Label != "shaul9191" || projected.accounts[2].Label != "shaul.lavochkin" || projected.accounts[2].first {
 		t.Fatal(projected)
 	}
-	accounts := make([]usagefeed.Account, 1000)
+	accounts := make([]protocol.UsageAccount, 1000)
 	for index := range accounts {
 		accounts[index] = first
 		accounts[index].ID = fmt.Sprint(index)
 	}
-	accounts[0].Windows = make([]usagefeed.Window, 1000)
+	accounts[0].Windows = make([]protocol.UsageWindow, 1000)
 	for index := range accounts[0].Windows {
 		accounts[0].Windows[index] = first.Windows[index%2]
 	}
-	projected = projectDashboardUsage(&usagefeed.Snapshot{Accounts: accounts})
+	projected = projectDashboardUsage(&protocol.UsageReport{Accounts: accounts})
 	if len(projected.accounts) != dashboardUsageCapacity || len(projected.accounts[0].Windows) != 2 || projected.accounts[0].extraWindows != 998 || projected.total != 1000 {
 		t.Fatal("unbounded projection")
 	}
@@ -434,7 +434,7 @@ func TestDashboardUsageProjectionBoundsAndStableOrder(t *testing.T) {
 		t.Fatal(got)
 	}
 	model.usageFailing = true
-	if got := ansi.Strip(strings.Join(model.usagePanel(54, 17, false), "\n")); !strings.Contains(got, "feed unavailable") || !strings.Contains(got, "997 omitted") {
+	if got := ansi.Strip(strings.Join(model.usagePanel(54, 17, false), "\n")); !strings.Contains(got, "collector unavailable") || !strings.Contains(got, "997 omitted") {
 		t.Fatal("failure hid omitted accounts", got)
 	}
 	model.profile = colorprofile.ASCII

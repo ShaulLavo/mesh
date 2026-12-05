@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 func TestDashboardUsageAccountScopes(t *testing.T) {
@@ -31,7 +31,7 @@ func TestDashboardUsageModelOnlyHasNoAggregateReading(t *testing.T) {
 	used := 100.0
 	seen := model.now
 	for _, id := range []string{"model:gpt-6.1-sol:weekly", "seven_day_fable", "cliproxy-passive-cache:weekly"} {
-		account := projectUsageAccount(usagefeed.Account{Provider: "codex", Label: "fixture", LastSeenAt: &seen, Windows: []usagefeed.Window{{ID: id, Label: "Weekly", UsedPercent: &used, LastSeenAt: &seen, Status: usageExhausted}}}, true)
+		account := projectUsageAccount(protocol.UsageAccount{Provider: "codex", Label: "fixture", LastSeenAt: &seen, Windows: []protocol.UsageWindow{{ID: id, Label: "Weekly", UsedPercent: &used, LastSeenAt: &seen, Status: usageExhausted}}}, true)
 		for _, compact := range []bool{false, true} {
 			got := ansi.Strip(strings.Join(model.usageAccountWindows(account, 50, compact), "\n"))
 			if len(account.Windows) != 0 || account.extraWindows != 0 || strings.Contains(got, "100%") || strings.Contains(got, usageExhausted) || !strings.Contains(got, "No quota reading") {

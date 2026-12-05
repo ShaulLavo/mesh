@@ -1,40 +1,23 @@
 package tui
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/shaul/mesh/internal/cli"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
-type usageRegressionTransport struct{ data []byte }
-
-func (r usageRegressionTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(r.data)), Header: make(http.Header)}, nil
-}
-func validatedUsageAccount(t *testing.T, m dashboardModel, a usagefeed.Account) usagefeed.Account {
+func validatedUsageAccount(t *testing.T, a protocol.UsageAccount) protocol.UsageAccount {
 	t.Helper()
-	data, err := json.Marshal(usagefeed.Snapshot{SchemaVersion: 1, GeneratedAt: m.now, Accounts: []usagefeed.Account{a}})
-	if err != nil {
-		t.Fatal(err)
+	if err := protocol.ValidateUsageAccounts([]protocol.UsageAccount{a}); err != nil {
+		t.Fatalf("invalid quota fixture: %v", err)
 	}
-	f, err := usagefeed.New(usagefeed.Config{URL: "https://feed.example.test/static/v1.json", Client: &http.Client{Transport: usageRegressionTransport{data}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := f.Refresh(t.Context())
-	if result.Err != nil {
-		t.Fatalf("repro is not valid v1: %v", result.Err)
-	}
-	return result.Snapshot.Accounts[0]
+	return a
 }
+
 func usageRegressionFleetText(frame string, width int) string {
 	left, span := 0, (width-1)/2
 	if width == 160 {
@@ -110,20 +93,20 @@ func TestDashboardUsageReviewRegressions(t *testing.T) {
 	})
 	t.Run("observed-cooldown-without-quota", func(t *testing.T) {
 		m := usageFixture(t, "normal")
-		a := m.usage.accounts[1].Account
+		a := m.usage.accounts[1].UsageAccount
 		a.State = "cooldown"
 		a.LastSeenAt = nil
-		a.Routing = usagefeed.Routing{Mode: "rotating"}
-		a.Windows = []usagefeed.Window{}
-		a.Cooldown = &usagefeed.Cooldown{Reason: "unauthorized", ObservedAt: m.now, Source: "proxy-state"}
-		a = validatedUsageAccount(t, m, a)
+		a.Routing = protocol.UsageRouting{Mode: "rotating"}
+		a.Windows = []protocol.UsageWindow{}
+		a.Cooldown = &protocol.UsageCooldown{Reason: "unauthorized", ObservedAt: m.now, Source: "codex-native"}
+		a = validatedUsageAccount(t, a)
 		got := ansi.Strip(m.usageIdentity(projectUsageAccount(a, true), 50, false))
 		t.Log(got)
 		if !strings.Contains(got, "cooldown") {
 			t.Error("valid observed cooldown hidden by missing quota age")
 		}
 		a.Cooldown = nil
-		a = validatedUsageAccount(t, m, a)
+		a = validatedUsageAccount(t, a)
 		if usageRouting(a) != "cooldown" {
 			t.Error("explicit cooldown state depends on optional restriction details")
 		}
@@ -176,9 +159,9 @@ func TestDashboardUsageReviewRegressions(t *testing.T) {
 	})
 	t.Run("weekly-only-window", func(t *testing.T) {
 		m := usageFixture(t, "normal")
-		a := m.usage.accounts[0].Account
+		a := m.usage.accounts[0].UsageAccount
 		a.Windows = a.Windows[1:]
-		a = validatedUsageAccount(t, m, a)
+		a = validatedUsageAccount(t, a)
 		got := ansi.Strip(strings.Join(m.usageAccountWindows(projectUsageAccount(a, true), 50, false), "\n"))
 		t.Logf("valid Weekly-only account:\n%s", got)
 		if strings.Count(got, "Weekly") != 1 {
@@ -187,9 +170,9 @@ func TestDashboardUsageReviewRegressions(t *testing.T) {
 	})
 	t.Run("disabled-account", func(t *testing.T) {
 		m := usageFixture(t, "normal")
-		a := m.usage.accounts[1].Account
+		a := m.usage.accounts[1].UsageAccount
 		a.State = "disabled"
-		a = validatedUsageAccount(t, m, a)
+		a = validatedUsageAccount(t, a)
 		got := ansi.Strip(m.usageIdentity(projectUsageAccount(a, true), 50, false))
 		t.Logf("disabled account identity: %s", got)
 		if !strings.Contains(got, "disabled") {

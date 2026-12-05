@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 func TestDashboardUsageParkedWaiting(t *testing.T) {
@@ -18,7 +18,7 @@ func TestDashboardUsageParkedWaiting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fixture usagefeed.Snapshot
+	var fixture protocol.UsageReport
 	if err := json.Unmarshal(data, &fixture); err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +26,7 @@ func TestDashboardUsageParkedWaiting(t *testing.T) {
 	for _, test := range []struct {
 		name, state, mode string
 		active            *bool
-		credits           *usagefeed.Credits
+		credits           *protocol.UsageCredits
 		used              float64
 		age               time.Duration
 		scopes            int
@@ -40,7 +40,7 @@ func TestDashboardUsageParkedWaiting(t *testing.T) {
 		{name: "model-stale", state: "disabled", mode: "rotating", active: &inactive, scopes: 1, age: 20 * time.Minute, waiting: true, evidence: true},
 		{name: "equal-scopes", state: "disabled", mode: "rotating", active: &inactive, used: 67, scopes: 2, waiting: true},
 		{name: "parked-absent", state: "disabled", mode: "rotating", active: &inactive, absent: true, waiting: true, evidence: true},
-		{name: "parked-absent-credits", state: "disabled", mode: "rotating", active: &inactive, absent: true, waiting: true, credits: &usagefeed.Credits{Balance: 62500}},
+		{name: "parked-absent-credits", state: "disabled", mode: "rotating", active: &inactive, absent: true, waiting: true, credits: &protocol.UsageCredits{Balance: 62500}},
 		{name: "ready-inactive", state: "ready", mode: "rotating", active: &inactive},
 		{name: "active", state: "ready", mode: "rotating", active: &active},
 		{name: "disabled-active", state: "disabled", mode: "rotating", active: &active},
@@ -66,26 +66,26 @@ func TestDashboardUsageParkedWaiting(t *testing.T) {
 				seen := model.now.Add(-test.age)
 				account.LastSeenAt, window.LastSeenAt = &seen, &seen
 			}
-			account.Windows = []usagefeed.Window{window}
+			account.Windows = []protocol.UsageWindow{window}
 			if test.scopes == 2 {
 				accountWindow := window
 				accountWindow.ID = "weekly"
-				account.Windows = []usagefeed.Window{accountWindow, window}
+				account.Windows = []protocol.UsageWindow{accountWindow, window}
 			}
 			if test.absent {
 				account.LastSeenAt = nil
-				account.Windows = []usagefeed.Window{{ID: "weekly", Label: "Weekly", Status: usageUnknown, Source: "proxy-state"}}
+				account.Windows = []protocol.UsageWindow{{ID: "weekly", Label: "Weekly", Status: usageUnknown, Source: "codex-native"}}
 			}
 			if test.cooldown {
-				account.Cooldown = &usagefeed.Cooldown{Reason: "unauthorized", ObservedAt: model.now, Source: "proxy-state"}
+				account.Cooldown = &protocol.UsageCooldown{Reason: "unauthorized", ObservedAt: model.now, Source: "codex-native"}
 			}
-			account = validatedUsageAccount(t, model, account)
+			account = validatedUsageAccount(t, account)
 			before, err := json.Marshal(account)
 			if err != nil {
 				t.Fatal(err)
 			}
 			model.usageEnabled = true
-			model.usage = projectDashboardUsage(&usagefeed.Snapshot{Accounts: []usagefeed.Account{account}})
+			model.usage = projectDashboardUsage(&protocol.UsageReport{Accounts: []protocol.UsageAccount{account}})
 			for _, size := range [][2]int{{160, 45}, {80, 24}, {160, 24}} {
 				model.width, model.height = size[0], size[1]
 				compact := size[0] < 140 || size[1] < 40
@@ -152,7 +152,7 @@ func TestDashboardUsageParkedWaiting(t *testing.T) {
 	}
 }
 
-func writeParkedUsageEvidence(t *testing.T, name string, model dashboardModel, account usagefeed.Account) {
+func writeParkedUsageEvidence(t *testing.T, name string, model dashboardModel, account protocol.UsageAccount) {
 	t.Helper()
 	if *usageEvidenceDirectory == "" {
 		return

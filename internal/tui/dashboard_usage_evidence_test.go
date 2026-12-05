@@ -15,7 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 	"github.com/shaul/mesh/internal/cli"
-	"github.com/shaul/mesh/internal/usagefeed"
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 var usageEvidenceDirectory = flag.String("usage-evidence-dir", "", "write deterministic dashboard usage fixture SVGs and text grids")
@@ -111,7 +111,7 @@ func TestDashboardUsageEvidence(t *testing.T) {
 			seen := model.now.Add(-25 * time.Hour)
 			window.LastSeenAt = &seen
 		}
-		account.Windows = []usagefeed.Window{window}
+		account.Windows = []protocol.UsageWindow{window}
 	}
 	model.width, model.height = 80, 24
 	writeUsageEvidence(t, "historic-status-compact", model)
@@ -127,7 +127,7 @@ func TestDashboardUsageEvidence(t *testing.T) {
 			allowed := 20.0
 			window.Status, window.UsedPercent = "allowed", &allowed
 		}
-		account.Windows = []usagefeed.Window{window}
+		account.Windows = []protocol.UsageWindow{window}
 	}
 	model.width, model.height = 80, 24
 	writeUsageEvidence(t, "historic-late-compact", model)

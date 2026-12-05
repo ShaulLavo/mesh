@@ -10,11 +10,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-01T18:53:07Z",
       "state": "disabled",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": "2026-10-02T18:52:07Z"
+        "active": null
       },
       "windows": [
         {
@@ -42,11 +41,10 @@
       "checkedAt": "2026-10-02T18:53:07Z",
       "lastSeenAt": "2026-10-01T18:53:07Z",
       "state": "disabled",
-      "source": "proxy-state",
+      "source": "codex-native",
       "routing": {
         "mode": "rotating",
-        "active": null,
-        "lastServedAt": null
+        "active": null
       },
       "windows": [
         {
@@ -64,7 +62,7 @@
         "reason": "quota",
         "until": "2026-10-02T19:31:07Z",
         "observedAt": "2026-10-02T18:35:07Z",
-        "source": "proxy-state"
+        "source": "codex-native"
       },
       "credits": {
         "balance": 0,

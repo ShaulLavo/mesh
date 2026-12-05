@@ -18,7 +18,6 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/machinename"
 	"github.com/shaul/mesh/internal/session"
-	"github.com/shaul/mesh/internal/usagefeed"
 )
 
 const (
@@ -45,9 +44,10 @@ type HostRecord struct {
 }
 
 type hostConfig struct {
-	Version   int                `json:"version"`
-	Hosts     []HostRecord       `json:"hosts"`
-	Dashboard *DashboardSettings `json:"dashboard,omitempty"`
+	Version        int                `json:"version"`
+	Hosts          []HostRecord       `json:"hosts"`
+	Dashboard      *DashboardSettings `json:"dashboard,omitempty"`
+	UsageCollector string             `json:"usageCollector,omitempty"`
 }
 
 // ConfigPath returns the host address book path. MESH_CONFIG_DIR overrides the
@@ -173,9 +173,9 @@ func validateHostConfig(config hostConfig, path string) (hostConfig, error) {
 		identities[host.ID] = true
 		config.Hosts[i] = host
 	}
-	if config.Dashboard != nil && config.Dashboard.UsageFeedURL != "" {
-		if err := usagefeed.ValidateURL(config.Dashboard.UsageFeedURL); err != nil {
-			return hostConfig{}, fmt.Errorf("dashboard configuration: %w", err)
+	if config.UsageCollector != "" {
+		if _, err := identity.IdentityKey(config.UsageCollector); err != nil {
+			return hostConfig{}, fmt.Errorf("usageCollector in %s needs an exact Mesh identity: %w", path, err)
 		}
 	}
 	sortHosts(config.Hosts)
@@ -239,10 +239,6 @@ func writeLockedHostConfig(dir *os.File, config hostConfig) error {
 	contents, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode host config: %w", err)
-	}
-	contents, err = preserveExplicitFeedDisable(dir, config, contents)
-	if err != nil {
-		return err
 	}
 	return publishClientConfig(dir, append(contents, '\n'), syncClientConfig)
 }

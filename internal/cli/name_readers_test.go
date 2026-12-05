@@ -42,7 +42,7 @@ func TestOwnerNameStorageRefusesObsoleteViewerLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy["alias"] = "obsolete-viewer-name"
-	raw, err := json.Marshal(map[string]any{"version": 1, "hosts": []any{legacy}, "dashboard": map[string]any{"usageFeedURL": "https://usage.example.test/feed"}})
+	raw, err := json.Marshal(map[string]any{"version": 1, "hosts": []any{legacy}, "dashboard": map[string]any{"theme": "rose-pine"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestOwnerNameStorageRefusesObsoleteViewerLabel(t *testing.T) {
 		t.Fatalf("obsolete viewer field accepted without actionable guidance: %v", err)
 	}
 	delete(legacy, "alias")
-	raw, err = json.Marshal(map[string]any{"version": 1, "hosts": []any{legacy}, "dashboard": map[string]any{"usageFeedURL": "https://usage.example.test/feed"}})
+	raw, err = json.Marshal(map[string]any{"version": 1, "hosts": []any{legacy}, "dashboard": map[string]any{"theme": "rose-pine"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestOwnerNameStorageRefusesObsoleteViewerLabel(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := readNamingFixtureFile(t, path)
-	if !bytes.Contains(after, []byte("https://usage.example.test/feed")) {
+	if !bytes.Contains(after, []byte("rose-pine")) {
 		t.Fatal("name cutover discarded dashboard settings")
 	}
 	if bytes.Contains(after, []byte(`"alias"`)) {

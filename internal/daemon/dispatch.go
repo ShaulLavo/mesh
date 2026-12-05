@@ -216,6 +216,7 @@ func registerUnaryControls(d *controlDispatcher, s *clientServer) error {
 	}{
 		{[]string{protocol.TypeCopyRequest}, handleCopyControl},
 		{[]string{protocol.TypeHostMetrics}, s.handleMetricsControl},
+		{[]string{protocol.TypeUsageRead}, s.handleUsageControl},
 		{lifecycleControlTypes, adaptControlHandler(func() controlHandler { return s.lifecycle })},
 		{[]string{protocol.TypeAppRequest}, adaptControlHandler(func() controlHandler { return s.apps })},
 		{[]string{protocol.TypeFleetHosts}, adaptControlHandler(func() controlHandler { return s.fleet })},

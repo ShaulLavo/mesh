@@ -1,5 +1,9 @@
 # Generic usage feed on the TV dashboard
 
+Historical. Mesh now reads quota from its collector daemon, as described in
+[Dashboard](../../docs/guides/dashboard.md). The earlier HTTP path below is
+kept as implementation history and is no longer a Mesh configuration option.
+
 Status: Approved, 2026-10-02. Generic consumer and dashboard implemented;
 local fixture verification complete. Independent review corrections are implemented;
 review acceptance, live static-route checks and Pi deployment remain separate
