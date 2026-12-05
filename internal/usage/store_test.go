@@ -358,3 +358,35 @@ func TestUsageJoinDuringSettlementRechecksLogin(t *testing.T) {
 		t.Fatalf("reader received old-account quota or refetched: %+v", view)
 	}
 }
+
+func TestUsageCollectingReportKeepsCommittedAttemptTimes(t *testing.T) {
+	now := time.Now().UTC()
+	started, release := make(chan struct{}), make(chan struct{})
+	source := testSource(func(ctx context.Context) ([]protocol.UsageAccount, error) {
+		close(started)
+		select {
+		case <-release:
+			return quotaAccount("Settled"), nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	store := newMemoryStore(t.Context(), []Source{source}, func() time.Time { return now })
+	t.Cleanup(store.Close)
+	defer close(release)
+	store.waitBudget = time.Second
+	results := make(chan protocol.UsageReport, 1)
+	go func() { report, _ := store.Read(t.Context(), nil); results <- report }()
+	waitTestChannel(t, started)
+	select {
+	case report := <-results:
+		got := report.Sources[0]
+		if len(report.Accounts) != 0 || got.Status != "collecting" ||
+			got.AttemptedAt == nil || !got.AttemptedAt.Equal(now) ||
+			got.NextAttemptAt == nil || !got.NextAttemptAt.Equal(now.Add(minInterval)) {
+			t.Fatalf("partial report lost attempt times or returned unsettled readings: %+v", report)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("collecting report did not return")
+	}
+}

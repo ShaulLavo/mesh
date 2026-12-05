@@ -107,7 +107,11 @@ func (s *Store) Read(ctx context.Context, admit func() error) (protocol.UsageRep
 	report := protocol.UsageReport{SchemaVersion: 1, CollectorID: s.id,
 		Sources: make([]protocol.UsageSource, 0, len(results)), Accounts: []protocol.UsageAccount{}}
 	for i, result := range results {
-		view := awaitSourceView(wait, s.sources[i], result)
+		source := s.sources[i]
+		view := awaitSourceView(wait, source, result)
+		if view.source.Status == "collecting" {
+			view = s.collectingView(source)
+		}
 		report.Sources = append(report.Sources, view.source)
 		report.Accounts = append(report.Accounts, view.accounts...)
 	}
@@ -116,6 +120,13 @@ func (s *Store) Read(ctx context.Context, admit func() error) (protocol.UsageRep
 	}
 	report.GeneratedAt = s.now().UTC()
 	return report, nil
+}
+
+func (s *Store) collectingView(source Source) sourceView {
+	s.mu.Lock()
+	cached := s.cache[source.ID]
+	s.mu.Unlock()
+	return makeView(source, entry{Attempt: cached.Attempt, RetryAt: cached.RetryAt}, "collecting")
 }
 
 func awaitSourceView(ctx context.Context, source Source, result <-chan sourceView) sourceView {
