@@ -70,7 +70,14 @@ type Client struct {
 	exchange  func(context.Context, string, string, protocol.Control) (protocol.HostInfo, protocol.Control, error)
 	mu        sync.Mutex
 	flights   map[string]*flight
+	// learnBudget bounds the best-effort cache write when Refresh learns a
+	// permission.
+	learnBudget time.Duration
 }
+
+// Optional wake metadata must not make a pinned, usable origin unavailable,
+// so learning a permission gets only a short cache-write budget.
+const learnPermissionBudget = 100 * time.Millisecond
 
 func New(stateDir string, opts Options) (*Client, error) {
 	cache, err := wake.NewCache(stateDir)
@@ -88,7 +95,7 @@ func New(stateDir string, opts Options) (*Client, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	return &Client{selfID: self.ID, cache: cache, sender: sender, endpoints: opts.Endpoints, peers: opts.DiscoverPeers,
+	return &Client{selfID: self.ID, cache: cache, sender: sender, endpoints: opts.Endpoints, peers: opts.DiscoverPeers, learnBudget: learnPermissionBudget,
 		exchange: func(ctx context.Context, endpoint, id string, request protocol.Control) (protocol.HostInfo, protocol.Control, error) {
 			if id == "" && opts.PeerIdentity != nil {
 				pin, err := opts.PeerIdentity(ctx, endpoint)
@@ -126,8 +133,7 @@ func (c *Client) Refresh(ctx context.Context, target Target) error {
 		}
 		return fmt.Errorf("%w: invalid wake permission: %v", ErrIdentityChanged, err)
 	}
-	// Optional wake metadata must not make a pinned, usable origin unavailable.
-	cacheCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	cacheCtx, cancel := context.WithTimeout(ctx, c.learnBudget)
 	defer cancel()
 	_ = c.cache.PutContext(cacheCtx, *host.Wake)
 	return nil

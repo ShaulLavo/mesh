@@ -19,6 +19,7 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/tailnet"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/wake"
 )
@@ -474,6 +475,8 @@ func fixtureClient(t *testing.T) (*Client, wake.Grant, Target) {
 		return exchange(ctx, endpoint, id, request, (*transport.Authentication)(nil))
 	}
 	client.sender = stubSender{}
+	// Tests assert what Refresh learns, not how fast the fixture disk syncs.
+	client.learnBudget = testenv.HangTimeout
 	grant := fixtureGrant(t, true)
 	return client, grant, Target{ID: grant.TargetID, Name: "pc", Endpoint: "ws://pc.test:7337/mesh"}
 }
