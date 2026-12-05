@@ -5,17 +5,18 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
-func TestUnchangedBodiesParseOnceAndRecoverFromTransportFailure(t *testing.T) {
+func TestUnchangedBodiesKeepRevisionAndRecoverFromTransportFailure(t *testing.T) {
 	data := fixture(t)
 	clock := &testClock{at: time.Date(2026, 10, 2, 10, 20, 0, 0, time.UTC)}
 	status := http.StatusOK
-	f, err := New(Config{URL: "https://feed.example.test/v1.json", Now: clock.now, Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { r := response(data); r.StatusCode = status; return r, nil })}})
+	f, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: "https://feed.example.test/v1.json", Now: clock.now, Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { r := response(data); r.StatusCode = status; return r, nil })}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,8 +25,8 @@ func TestUnchangedBodiesParseOnceAndRecoverFromTransportFailure(t *testing.T) {
 		clock.advance(MinInterval)
 		f.Refresh(t.Context())
 	}
-	if f.decodes != 1 || feedSnapshot(f).Revision != first.Revision {
-		t.Fatal("unchanged feed was reparsed")
+	if feedSnapshot(f).Revision != first.Revision {
+		t.Fatal("unchanged feed changed revision")
 	}
 	status = 500
 	clock.advance(MinInterval)
@@ -34,7 +35,7 @@ func TestUnchangedBodiesParseOnceAndRecoverFromTransportFailure(t *testing.T) {
 	}
 	status = 200
 	clock.advance(MinInterval)
-	if f.Refresh(t.Context()).Failing || f.decodes != 1 {
+	if f.Refresh(t.Context()).Failing || feedSnapshot(f).Revision != first.Revision {
 		t.Fatal("unchanged last-good did not recover")
 	}
 	data = "{"
@@ -43,9 +44,8 @@ func TestUnchangedBodiesParseOnceAndRecoverFromTransportFailure(t *testing.T) {
 		t.Fatal("malformed snapshot accepted")
 	}
 	clock.advance(MinInterval)
-	f.Refresh(t.Context())
-	if f.decodes != 2 {
-		t.Fatal("unchanged malformed body reparsed")
+	if result := f.Refresh(t.Context()); !result.Failing || result.Revision != first.Revision {
+		t.Fatal("malformed body replaced last good revision")
 	}
 }
 
@@ -93,14 +93,14 @@ func TestDefaultClientVerifiesTLS(t *testing.T) {
 	var requests atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { requests.Add(1); _, _ = w.Write([]byte(fixture(t))) }))
 	defer server.Close()
-	f, err := New(Config{URL: server.URL})
+	f, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if result := f.Refresh(t.Context()); result.Err == nil || requests.Load() != 0 {
 		t.Fatal("untrusted TLS reached handler")
 	}
-	trusted, err := New(Config{URL: server.URL, Client: server.Client()})
+	trusted, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: server.URL, Client: server.Client()})
 	if err != nil {
 		t.Fatal(err)
 	}

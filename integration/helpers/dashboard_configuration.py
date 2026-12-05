@@ -21,8 +21,25 @@ DASHBOARD_HANG_SECONDS = 120
 
 @contextmanager
 def feed_server():
+    counts = {}
+    counter_lock = threading.Lock()
+    switching = threading.Event()
+    hold = threading.Event()
+    fetching = threading.Event()
+    release = threading.Event()
+
     class Feed(BaseHTTPRequestHandler):
         def do_GET(self):
+            with counter_lock:
+                counts[self.path] = counts.get(self.path, 0) + 1
+            if self.path == "/a":
+                fetching.set()
+                if not release.wait(DASHBOARD_HANG_SECONDS):
+                    return
+            if self.path == "/pending":
+                switching.set()
+                hold.wait(DASHBOARD_HANG_SECONDS)
+                return
             label = "Fixture Alpha" if self.path == "/a" else "Fixture Beta"
             body = json.dumps({
                 "schemaVersion": 1, "generatedAt": "2026-11-01T00:00:00Z",
@@ -46,8 +63,10 @@ def feed_server():
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}"
+        yield f"http://127.0.0.1:{server.server_port}", counts, fetching, release, switching
     finally:
+        hold.set()
+        release.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
@@ -76,16 +95,44 @@ def displayed(terminal, screen, word, absent=None):
         raise RuntimeError(f"{error}; fixture frame: {frame.decode()}") from error
 
 
+def read_usage(device):
+    return json.loads(subprocess.check_output([device.binary, "usage", "--json"],
+                                              env=device.environment, timeout=DASHBOARD_HANG_SECONDS))
+
+
+def shared_usage(device, terminal, screen, counts, fetching, release):
+    require(fetching.wait(DASHBOARD_HANG_SECONDS), "dashboard never requested the feed")
+    with subprocess.Popen([device.binary, "usage", "--json"], env=device.environment,
+                          stdout=subprocess.PIPE) as command:
+        release.set()
+        try:
+            output, _ = command.communicate(timeout=DASHBOARD_HANG_SECONDS)
+        except subprocess.TimeoutExpired:
+            command.kill()
+            command.communicate()
+            raise
+        require(command.returncode == 0, "usage command failed")
+    report = json.loads(output)
+    require(report["sources"][0]["status"] == "available", "usage command did not get feed")
+    require(report["snapshot"]["accounts"][0]["label"] == "Fixture Alpha", "usage command missed dashboard account")
+    displayed(terminal, screen, "Fixture Alpha")
+    require(read_usage(device) == report, "warm CLI read changed observation or attempt times")
+    require(counts["/a"] == 1, "CLI and dashboard made separate upstream requests")
+
+
 def renderer_controls(device, feed, screen):
+    url, counts, fetching, release, switching = feed
     set_feed(device, "")
     terminal = Terminal([device.binary, "dashboard", "--wall"],
                         dict(device.environment, TERM="xterm-256color"), device.root)
     device.terminals.append(terminal)
     terminal.resize(160, 48)
     displayed(terminal, screen, "Hosts")
-    set_feed(device, feed + "/a")
-    displayed(terminal, screen, "Fixture Alpha")
-    set_feed(device, feed + "/b")
+    set_feed(device, url + "/a")
+    shared_usage(device, terminal, screen, counts, fetching, release)
+    set_feed(device, url + "/pending")
+    require(switching.wait(DASHBOARD_HANG_SECONDS), "dashboard did not start the replacement request")
+    set_feed(device, url + "/b")
     displayed(terminal, screen, "Fixture Beta", "Fixture Alpha")
     path = device.config / "hosts.json"
     valid = path.read_bytes()
@@ -95,6 +142,9 @@ def renderer_controls(device, feed, screen):
     displayed(terminal, screen, "Fixture Beta")
     set_feed(device, "")
     displayed(terminal, screen, "Hosts", "Fixture Beta")
+    report = read_usage(device)
+    require(report["snapshot"] is None and report["sources"][0]["status"] == "disabled",
+            "usage command kept findings after the feed was disabled")
     os.kill(terminal.pid, signal.SIGTERM)
     terminal.expect_exit(DASHBOARD_HANG_SECONDS)
 
@@ -109,7 +159,7 @@ def main(binary, screen):
         device.start()
         with feed_server() as feed:
             renderer_controls(device, feed, screen)
-    print("PASS: running dashboard follows local feed changes and clears stale renderer state")
+    print("PASS: dashboard and usage command share one cache across feed changes")
 
 
 if __name__ == "__main__":

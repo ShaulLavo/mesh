@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -49,7 +50,7 @@ func newTestFetcher(t *testing.T, body string) (*Fetcher, *testClock, *atomic.In
 		}
 		return response(body), nil
 	})}
-	f, err := New(Config{URL: "http://feed.example.test/static/v1.json", Client: client, Now: clock.now})
+	f, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: "http://feed.example.test/static/v1.json", Client: client, Now: clock.now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,14 +101,14 @@ func TestMinimumCadenceAndDetachedSnapshots(t *testing.T) {
 	if calls.Load() != 1 || !reflect.DeepEqual(expected, feedSnapshot(f)) {
 		t.Fatal("consumers altered cache or triggered requests")
 	}
-	clock.advance(59 * time.Second)
+	clock.advance(MinInterval - time.Second)
 	f.Refresh(context.Background())
 	if calls.Load() != 1 {
-		t.Fatal("fetched before 60 seconds")
+		t.Fatal("fetched before TTL")
 	}
 	clock.advance(time.Second)
 	if result := f.Refresh(context.Background()); result.Err != nil || calls.Load() != 2 {
-		t.Fatalf("60-second fetch: %+v, calls=%d", result, calls.Load())
+		t.Fatalf("fetch after TTL: %+v, calls=%d", result, calls.Load())
 	}
 }
 
@@ -131,7 +132,7 @@ func TestFailuresRetainWholeLastGoodSnapshot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clock := &testClock{at: time.Now()}
 			data := good
-			f, err := New(Config{URL: "http://feed.example.test/v1.json", Now: clock.now, Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return response(data), nil })}})
+			f, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: "http://feed.example.test/v1.json", Now: clock.now, Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return response(data), nil })}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,7 +158,7 @@ func TestTransportFailureRetainsSnapshotAndLimitsRetry(t *testing.T) {
 	clock := &testClock{at: time.Now()}
 	var calls int
 	failing := false
-	f, err := New(Config{URL: "http://feed.example.test/v1.json", Now: clock.now, Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	f, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: "http://feed.example.test/v1.json", Now: clock.now, Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		calls++
 		if failing {
 			return nil, errors.New("offline")
@@ -191,7 +192,7 @@ func TestCancellationAndBoundedDeadline(t *testing.T) {
 			if cancelCaller {
 				timeout = time.Second
 			}
-			f, err := New(Config{URL: server.URL + "/v1.json", Timeout: timeout})
+			f, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: server.URL + "/v1.json", Timeout: timeout})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -230,7 +231,7 @@ func TestOneRequestInFlightAndCadenceAfterCompletion(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	calls := atomic.Int32{}
-	f, err := New(Config{URL: "http://feed.example.test/v1.json", Now: clock.now, Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	f, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: "http://feed.example.test/v1.json", Now: clock.now, Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		close(started)
 		<-release
@@ -243,15 +244,23 @@ func TestOneRequestInFlightAndCadenceAfterCompletion(t *testing.T) {
 	go func() { done <- f.Refresh(context.Background()) }()
 	<-started
 	clock.advance(2 * MinInterval)
-	var readers sync.WaitGroup
-	for range 20 {
-		readers.Go(func() { f.Refresh(context.Background()); feedSnapshot(f) })
+	other, err := New(Config{CacheDir: f.cache.dir, URL: f.url, Now: clock.now, Client: &f.client})
+	if err != nil {
+		t.Fatal(err)
 	}
-	readers.Wait()
+	joined := make(chan Result, 20)
+	for range cap(joined) {
+		go func() { joined <- other.Refresh(t.Context()) }()
+	}
+	close(release)
+	for range cap(joined) {
+		if result := <-joined; result.Err != nil || result.Snapshot == nil {
+			t.Fatalf("joined attempt: %+v", result)
+		}
+	}
 	if calls.Load() != 1 {
 		t.Fatal("parallel requests")
 	}
-	close(release)
 	result := <-done
 	if result.Err != nil {
 		t.Fatal(result.Err)
@@ -278,7 +287,7 @@ func TestRejectsRedirectsAndHTTPFailures(t *testing.T) {
 			}))
 			defer server.Close()
 			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
-			f, err := New(Config{URL: server.URL + "/v1.json", Client: client})
+			f, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: server.URL + "/v1.json", Client: client})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -295,17 +304,15 @@ func TestRejectsRedirectsAndHTTPFailures(t *testing.T) {
 
 func TestURLAndTimeoutValidation(t *testing.T) {
 	for _, url := range []string{"", "file:///feed.json", "http:///feed.json", "https://user:secret@feed.example.test/v1.json", "https://feed.example.test/v1.json?token=secret", "https://feed.example.test/v1.json#fragment"} {
-		if _, err := New(Config{URL: url}); err == nil {
+		if _, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: url}); err == nil {
 			t.Errorf("accepted invalid URL %q", url)
 		}
 	}
-	if _, err := New(Config{URL: "http://feed.example.test/v1.json", Timeout: time.Minute}); err == nil {
+	if _, err := New(Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: "http://feed.example.test/v1.json", Timeout: time.Minute}); err == nil {
 		t.Fatal("accepted unbounded deadline")
 	}
 }
 
 func feedSnapshot(f *Fetcher) Result {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.copyResult()
+	return f.cache.read().result()
 }

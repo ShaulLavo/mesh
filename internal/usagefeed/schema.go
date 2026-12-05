@@ -76,6 +76,16 @@ type Window struct {
 	Source        string     `json:"source"`
 }
 
+const StaleAfter = 15 * time.Minute
+
+func (w Window) HistoricSource() bool {
+	return w.Source != "proxy-state" && w.Source != "passive-header"
+}
+
+func (w Window) HistoricAt(now time.Time) bool {
+	return w.HistoricSource() || w.LastSeenAt == nil || now.Sub(*w.LastSeenAt) >= StaleAfter
+}
+
 type Cooldown struct {
 	Reason     string     `json:"reason"`
 	Until      *time.Time `json:"until"`
@@ -201,38 +211,4 @@ func text(value string) bool {
 		}
 	}
 	return true
-}
-
-func clone(snapshot *Snapshot) *Snapshot {
-	if snapshot == nil {
-		return nil
-	}
-	result := *snapshot
-	result.Accounts = make([]Account, len(snapshot.Accounts))
-	for index, account := range snapshot.Accounts {
-		account.CheckedAt, account.LastSeenAt = copyValue(account.CheckedAt), copyValue(account.LastSeenAt)
-		account.Credits = copyValue(account.Credits)
-		account.Routing.Active = copyValue(account.Routing.Active)
-		account.Routing.LastServedAt = copyValue(account.Routing.LastServedAt)
-		if account.Cooldown != nil {
-			cooldown := *account.Cooldown
-			cooldown.Until = copyValue(cooldown.Until)
-			account.Cooldown = &cooldown
-		}
-		account.Windows = make([]Window, len(account.Windows))
-		for position, window := range snapshot.Accounts[index].Windows {
-			window.UsedPercent, window.WindowMinutes = copyValue(window.UsedPercent), copyValue(window.WindowMinutes)
-			window.LastSeenAt, window.ResetsAt = copyValue(window.LastSeenAt), copyValue(window.ResetsAt)
-			account.Windows[position] = window
-		}
-		result.Accounts[index] = account
-	}
-	return &result
-}
-func copyValue[T any](value *T) *T {
-	if value == nil {
-		return nil
-	}
-	result := *value
-	return &result
 }

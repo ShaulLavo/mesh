@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -49,7 +50,7 @@ func TestDashboardUsageConstructionIsPassive(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) }))
 	defer server.Close()
-	feed, err := usagefeed.New(usagefeed.Config{URL: server.URL})
+	feed, err := usagefeed.New(usagefeed.Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: server.URL})
 	if err != nil {
 		t.Fatal(err)
 	}

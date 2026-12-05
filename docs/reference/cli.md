@@ -36,6 +36,7 @@ Run `mesh COMMAND --help` for the same text. A bare name is a host or a session,
 | [`mesh profile`](#mesh-profile) | Read and edit owner-written host and fleet notes |
 | [`mesh rename`](#mesh-rename) | Change the destination machine's name |
 | [`mesh ssh`](#mesh-ssh) | Open a shell or command that ends when the connection closes |
+| [`mesh usage`](#mesh-usage) | Show provider quota from the shared dashboard cache |
 | [`mesh wake`](#mesh-wake) | Wake a configured host |
 | [`mesh app`](#mesh-app) | Create and manage disposable websites |
 | [`mesh serve`](#mesh-serve) | Publish or list services from adopted hosts |
@@ -112,6 +113,7 @@ HOSTS
   profile [command] [--flags]                           Read and edit owner-written host and fleet notes
   rename host new-name                                  Change the destination machine's name
   ssh HOST [-- command...] [--flags]                    Open a shell or command that ends when the connection closes
+  usage [--flags]                                       Show provider quota from the shared dashboard cache
   wake host [command]                                   Wake a configured host
 
 SERVING
@@ -1294,6 +1296,36 @@ FLAGS
   -T --no-pty  Use separate byte-preserving stdout and stderr without a terminal
   --privacy    Mask personal data for recording and screen sharing (MESH_PRIVACY)
   --ssh-port   Mesh SSH listener port (2222)
+```
+
+## mesh usage
+
+```text
+Show provider quota from the shared dashboard cache. The source is
+dashboard.usageFeedURL in Mesh's hosts.json. Both commands reuse the
+last attempt for three minutes and keep the last valid snapshot if
+the feed is unavailable. Observation times remain unchanged.
+
+JSON includes schemaVersion, snapshot, and sources. The snapshot is
+null when there is no reading. Source status is available, retained,
+unavailable, or disabled. A configured feed with no snapshot exits
+with failure.
+
+USAGE
+
+  mesh usage [--flags]
+
+EXAMPLES
+
+  mesh usage
+  mesh usage --json
+
+FLAGS
+
+  -h --help    Help for usage
+  --json       Print the versioned usage report as JSON
+  --leave-key  Key that leaves all nested sessions, or none (ctrl+^)
+  --privacy    Mask personal data for recording and screen sharing (MESH_PRIVACY)
 ```
 
 ## mesh wake

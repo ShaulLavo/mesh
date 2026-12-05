@@ -12,14 +12,13 @@ import (
 )
 
 const (
-	usageStaleAfter = 15 * time.Minute
-	usageUnknown    = "unknown"
-	usageExhausted  = "exhausted"
-	usageCooldown   = "cooldown"
-	usageDisabled   = "disabled"
-	usageWaiting    = "Waiting"
-	usageRotating   = "rotating"
-	usageReading    = "reading"
+	usageUnknown   = "unknown"
+	usageExhausted = "exhausted"
+	usageCooldown  = "cooldown"
+	usageDisabled  = "disabled"
+	usageWaiting   = "Waiting"
+	usageRotating  = "rotating"
+	usageReading   = "reading"
 )
 
 func (m dashboardModel) usagePanel(width, budget int, compact bool) []string {
@@ -124,7 +123,7 @@ func usageAge(now time.Time, seen *time.Time) string {
 		return "read —"
 	}
 	prefix := "read "
-	if now.Sub(*seen) >= usageStaleAfter {
+	if now.Sub(*seen) >= usagefeed.StaleAfter {
 		prefix = "stale "
 	}
 	return prefix + dashboardAge(now, *seen)
@@ -281,7 +280,7 @@ func (m dashboardModel) usageMeter(window usagefeed.Window, role dashboardStyle)
 
 func (m dashboardModel) usagePace(window usagefeed.Window) int {
 	word, _ := usageStatus(window)
-	if usageHistoricSource(window.Source) || window.Status == usageUnknown || word == usageExhausted || word == usageUnknown || window.LastSeenAt == nil || m.now.Sub(*window.LastSeenAt) >= usageStaleAfter || window.WindowMinutes == nil || window.ResetsAt == nil || !window.ResetsAt.After(m.now) {
+	if window.HistoricSource() || window.Status == usageUnknown || word == usageExhausted || word == usageUnknown || window.LastSeenAt == nil || m.now.Sub(*window.LastSeenAt) >= usagefeed.StaleAfter || window.WindowMinutes == nil || window.ResetsAt == nil || !window.ResetsAt.After(m.now) {
 		return -1
 	}
 	remaining := window.ResetsAt.Sub(m.now).Minutes() / *window.WindowMinutes
@@ -397,16 +396,12 @@ func usageWindowHasReading(window usagefeed.Window) bool {
 	return window.LastSeenAt != nil || window.UsedPercent != nil || window.ResetsAt != nil || window.Status != usageUnknown && window.Status != ""
 }
 
-func usageHistoricSource(source string) bool {
-	return source != "proxy-state" && source != "passive-header"
-}
-
 func (m dashboardModel) usageReadingHistoric(window usagefeed.Window) bool {
-	return usageHistoricSource(window.Source) || window.LastSeenAt == nil || m.now.Sub(*window.LastSeenAt) >= usageStaleAfter
+	return window.HistoricAt(m.now)
 }
 
 func (m dashboardModel) usageWindowAge(window usagefeed.Window) string {
-	if usageHistoricSource(window.Source) {
+	if window.HistoricSource() {
 		if window.LastSeenAt == nil {
 			return "stale · age unknown"
 		}

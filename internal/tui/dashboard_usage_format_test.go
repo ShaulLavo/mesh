@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -162,7 +163,7 @@ func TestDashboardUsageFregatV1Format(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			feed, err := usagefeed.New(usagefeed.Config{URL: "https://feed.example.test/v1.json", Client: &http.Client{Transport: usageFormatTransport{body}}})
+			feed, err := usagefeed.New(usagefeed.Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: "https://feed.example.test/v1.json", Client: &http.Client{Transport: usageFormatTransport{body}}})
 			if err != nil {
 				t.Fatal(err)
 			}

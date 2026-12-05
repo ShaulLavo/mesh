@@ -1,48 +1,43 @@
 package usagefeed
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"sync"
 	"time"
 )
 
 const (
-	MinInterval = time.Minute
+	MinInterval = 3 * time.Minute
 	maxTimeout  = 15 * time.Second
 )
 
 type Config struct {
-	URL     string
-	Client  *http.Client
-	Now     func() time.Time
-	Timeout time.Duration
+	URL      string
+	Client   *http.Client
+	Now      func() time.Time
+	Timeout  time.Duration
+	CacheDir string
 }
 
 type Result struct {
 	Snapshot    *Snapshot
 	Failing     bool
 	Err         error
+	AttemptedAt time.Time
 	NextFetchAt time.Time
 	Revision    uint64
 }
 
-// Fetcher serializes reads and owns the last valid snapshot independently of callers.
+// Fetcher reads one configured feed through the shared per-user cache.
 type Fetcher struct {
-	mu        sync.Mutex
-	url       string
-	client    http.Client
-	now       func() time.Time
-	timeout   time.Duration
-	busy      bool
-	result    Result
-	body      []byte
-	bodyError error
-	decodes   uint64
+	url     string
+	client  http.Client
+	now     func() time.Time
+	timeout time.Duration
+	cache   feedCache
 }
 
 func ValidateURL(value string) error {
@@ -72,49 +67,19 @@ func New(config Config) (*Fetcher, error) {
 	}
 	// Even an injected client's redirect policy must not activate another route.
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Fetcher{url: config.URL, client: client, now: config.Now, timeout: config.Timeout}, nil
-}
-
-func (f *Fetcher) copyResult() Result {
-	result := f.result
-	result.Snapshot = clone(result.Snapshot)
-	return result
-}
-
-func (f *Fetcher) Refresh(ctx context.Context) Result {
-	f.mu.Lock()
-	if f.busy || f.now().Before(f.result.NextFetchAt) {
-		result := f.copyResult()
-		f.mu.Unlock()
-		return result
+	cache, err := newFeedCache(config.CacheDir, config.URL)
+	if err != nil {
+		return nil, err
 	}
-	f.busy = true
-	f.mu.Unlock()
+	return &Fetcher{url: config.URL, client: client, now: config.Now, timeout: config.Timeout, cache: cache}, nil
+}
+
+func (f *Fetcher) readSnapshot(ctx context.Context) (*Snapshot, error) {
 	data, err := f.read(ctx)
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.busy = false
-	f.result.NextFetchAt = f.now().Add(MinInterval)
-	if err == nil {
-		err = f.accept(data)
+	if err != nil {
+		return nil, err
 	}
-	f.result.Err, f.result.Failing = err, err != nil
-	return f.copyResult()
-}
-
-func (f *Fetcher) accept(data []byte) error {
-	if f.body != nil && bytes.Equal(data, f.body) {
-		return f.bodyError
-	}
-	f.body = data
-	f.decodes++
-	snapshot, err := decode(data)
-	f.bodyError = err
-	if err == nil {
-		f.result.Snapshot = snapshot
-		f.result.Revision++
-	}
-	return err
+	return decode(data)
 }
 
 func (f *Fetcher) read(ctx context.Context) ([]byte, error) {
@@ -154,7 +119,7 @@ func (f *Fetcher) Run(ctx context.Context, publish func(Result)) error {
 			break
 		}
 		publish(result)
-		timer := time.NewTimer(max(MinInterval, result.NextFetchAt.Sub(f.now())))
+		timer := time.NewTimer(f.wait(result))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -163,4 +128,12 @@ func (f *Fetcher) Run(ctx context.Context, publish func(Result)) error {
 		}
 	}
 	return fmt.Errorf("usage feed watch: %w", ctx.Err())
+}
+
+func (f *Fetcher) wait(result Result) time.Duration {
+	wait := result.NextFetchAt.Sub(f.now())
+	if wait <= 0 {
+		return MinInterval
+	}
+	return wait
 }

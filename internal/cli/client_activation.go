@@ -23,7 +23,7 @@ func activateClientConfig(command *cobra.Command) error {
 		top = top.Parent()
 	}
 	switch top.Name() {
-	case "hosts", agentInspectCommandName, "profile", "dashboard", "session-worker", "agent", "agent-hook", "agent-resume", "completion", "help", "version":
+	case "hosts", agentInspectCommandName, "profile", "dashboard", "usage", "session-worker", "agent", "agent-hook", "agent-resume", "completion", "help", "version":
 		return nil
 	default:
 		return retireClientAliases(command.Context())

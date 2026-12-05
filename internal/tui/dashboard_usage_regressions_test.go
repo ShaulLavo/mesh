@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +26,7 @@ func validatedUsageAccount(t *testing.T, m dashboardModel, a usagefeed.Account) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := usagefeed.New(usagefeed.Config{URL: "https://feed.example.test/static/v1.json", Client: &http.Client{Transport: usageRegressionTransport{data}}})
+	f, err := usagefeed.New(usagefeed.Config{CacheDir: filepath.Join(t.TempDir(), "usage"), URL: "https://feed.example.test/static/v1.json", Client: &http.Client{Transport: usageRegressionTransport{data}}})
 	if err != nil {
 		t.Fatal(err)
 	}
