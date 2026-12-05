@@ -110,6 +110,11 @@ class Producer:
         response = {"type": kind, "requestId": request.get("requestId", "")}
         if kind == "host.info":
             response.update(type="host.info.result", host=self.info)
+        elif kind == "usage.read":
+            response.update(type="usage.result", usage={
+                "schemaVersion": 1, "collectorId": self.info["id"],
+                "generatedAt": "2026-10-02T14:32:07Z", "sources": [], "accounts": [],
+            })
         elif kind == "state.watch" and self.mode == "error":
             response.update(type="error", message="permission denied")
         elif kind == "state.watch" and self.mode != "unsupported":
