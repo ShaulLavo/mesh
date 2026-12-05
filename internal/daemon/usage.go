@@ -12,6 +12,7 @@ import (
 
 type usageReader interface {
 	Read(context.Context, func() error) (protocol.UsageReport, error)
+	RearmAntigravity(context.Context) error
 }
 
 func (s *clientServer) handleUsageControl(ctx context.Context, session *clientSession, request protocol.Control) (protocol.Control, bool, error) {
@@ -38,4 +39,20 @@ func (s *clientServer) handleUsageControl(ctx context.Context, session *clientSe
 		return protocol.Control{}, true, fmt.Errorf("prepare usage report: %w", err)
 	}
 	return protocol.Control{Type: protocol.TypeUsageResult, RequestID: request.RequestID, Usage: &report}, true, nil
+}
+
+func (s *clientServer) handleUsageRearm(ctx context.Context, _ *clientSession, request protocol.Control) (protocol.Control, bool, error) {
+	if _, remote := transport.Peer(ctx); remote || ctx.Value(localClientKey{}) != true {
+		return protocol.Control{}, true, access.ErrDenied
+	}
+	if s.usageErr != nil {
+		return protocol.Control{}, true, s.usageErr
+	}
+	if s.usage == nil {
+		return protocol.Control{}, true, errors.New("usage collector unavailable")
+	}
+	if err := s.usage.RearmAntigravity(ctx); err != nil {
+		return protocol.Control{}, true, fmt.Errorf("rearm Antigravity collection: %w", err)
+	}
+	return protocol.Control{Type: protocol.TypeOK, RequestID: request.RequestID}, true, nil
 }

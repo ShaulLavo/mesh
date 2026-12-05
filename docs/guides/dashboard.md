@@ -63,3 +63,15 @@ exact Mesh identity. The viewer needs a full device grant on the collector.
 Keep its existing `version`, `hosts`, and dashboard theme entries. If the file
 contains an old dashboard usage feed URL, remove that field when switching
 to a build that uses the collector identity.
+
+On a Linux collector, add `"antigravityCLI": "/absolute/path/to/agy"` to
+`usage.json` to include Antigravity. The collector only runs
+`agy usage --json` on demand and waits at least five minutes after each
+launch before running it again. The other machines read those same quota
+windows through Mesh.
+
+If Antigravity needs login, sign in outside Mesh on the collector, then
+run `mesh usage rearm-antigravity` on that machine. Mesh remembers the time
+of the previous attempt. After an interrupted probe, rearm waits for proof
+that the old process exited. If that proof is unavailable, rearm after the
+collector has rebooted.

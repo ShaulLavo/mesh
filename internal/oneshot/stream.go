@@ -41,6 +41,7 @@ func monotonic() int64 { return int64(time.Since(epoch)) }
 type stream struct {
 	file     *os.File
 	limit    int
+	observe  func([]byte)
 	kept     []byte
 	total    int64
 	reason   string
@@ -49,8 +50,8 @@ type stream struct {
 	cutOnce  sync.Once
 }
 
-func newStream(file *os.File, limit int) *stream {
-	s := &stream{file: file, limit: limit, done: make(chan struct{})}
+func newStream(file *os.File, limit int, observe func([]byte)) *stream {
+	s := &stream{file: file, limit: limit, observe: observe, done: make(chan struct{})}
 	s.lastRead.Store(monotonic())
 	return s
 }
@@ -75,6 +76,9 @@ func (s *stream) read() {
 }
 
 func (s *stream) keep(p []byte) {
+	if s.observe != nil {
+		s.observe(p)
+	}
 	s.total += int64(len(p))
 	room := s.limit - len(s.kept)
 	if room <= 0 {

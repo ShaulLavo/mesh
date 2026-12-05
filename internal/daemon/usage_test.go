@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"github.com/shaul/mesh/internal/access"
+	"github.com/shaul/mesh/internal/identity"
 	"testing"
 	"time"
 
@@ -13,6 +15,10 @@ type usageReaderFunc func(context.Context, func() error) (protocol.UsageReport, 
 
 func (f usageReaderFunc) Read(ctx context.Context, admit func() error) (protocol.UsageReport, error) {
 	return f(ctx, admit)
+}
+
+func (f usageReaderFunc) RearmAntigravity(_ context.Context) error {
+	return errors.New("unexpected rearm during read")
 }
 
 func TestUsageDisconnectCancelsOnlyTheWaitingConnection(t *testing.T) {
@@ -59,5 +65,19 @@ func TestUsageDisconnectCancelsOnlyTheWaitingConnection(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("remaining usage waiter did not receive report")
+	}
+}
+
+func TestFullDeviceCannotRearmAntigravityOverMesh(t *testing.T) {
+	state := compactSocketTempDir(t)
+	host, _, err := identity.LoadOrCreate(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, remote := bindExecutionFixtureGrant(t, state, host.ID)
+	server := &clientServer{usageErr: errors.New("local rearm handler was reached")}
+	_, _, err = server.handleUsageRearm(remote, nil, protocol.Control{Type: protocol.TypeUsageRearm})
+	if !errors.Is(err, access.ErrDenied) {
+		t.Fatalf("remote full-device grant reached collector rearm: %v", err)
 	}
 }

@@ -14,6 +14,7 @@ import (
 const (
 	TypeUsageRead   = "usage.read"
 	TypeUsageResult = "usage.result"
+	TypeUsageRearm  = "usage.rearm"
 	MaxUsageBytes   = 64 << 10
 	StaleUsageAfter = 15 * time.Minute
 )
@@ -85,6 +86,7 @@ type UsageRouting struct {
 }
 
 type UsageWindow struct {
+	Stale         bool       `json:"stale,omitempty"`
 	Scope         string     `json:"scope,omitempty"`
 	ID            string     `json:"id"`
 	Label         string     `json:"label"`
@@ -108,7 +110,7 @@ func (w UsageWindow) HistoricSource() bool {
 }
 
 func (w UsageWindow) HistoricAt(now time.Time) bool {
-	return w.HistoricSource() || w.LastSeenAt == nil || now.Sub(*w.LastSeenAt) >= StaleUsageAfter
+	return w.Stale || w.HistoricSource() || w.LastSeenAt == nil || now.Sub(*w.LastSeenAt) >= StaleUsageAfter
 }
 
 func (report UsageReport) Validate() error {

@@ -113,7 +113,7 @@ HOSTS
   profile [command] [--flags]                           Read and edit owner-written host and fleet notes
   rename host new-name                                  Change the destination machine's name
   ssh HOST [-- command...] [--flags]                    Open a shell or command that ends when the connection closes
-  usage [--flags]                                       Show provider quota from the Mesh daemon
+  usage [command] [--flags]                             Show provider quota from the Mesh daemon
   wake host [command]                                   Wake a configured host
 
 SERVING
@@ -1309,17 +1309,42 @@ quota observation times.
 
 USAGE
 
-  mesh usage [--flags]
+  mesh usage [command] [--flags]
 
 EXAMPLES
 
   mesh usage
   mesh usage --json
 
+COMMANDS
+
+  rearm-antigravity  Rearm Antigravity collection on this machine
+
 FLAGS
 
-  -h --help    Help for usage
-  --json       Print the versioned usage report as JSON
+  -h --help          Help for usage
+  --json             Print the versioned usage report as JSON
+  --leave-key        Key that leaves all nested sessions, or none (ctrl+^)
+  --privacy          Mask personal data for recording and screen sharing (MESH_PRIVACY)
+```
+
+## mesh usage rearm-antigravity
+
+```text
+Clear a collection stop through the local daemon after signing in outside Mesh. The last attempt still sets the
+minimum wait.
+
+USAGE
+
+  mesh usage rearm-antigravity [--flags]
+
+EXAMPLES
+
+  mesh usage rearm-antigravity
+
+FLAGS
+
+  -h --help    Help for rearm-antigravity
   --leave-key  Key that leaves all nested sessions, or none (ctrl+^)
   --privacy    Mask personal data for recording and screen sharing (MESH_PRIVACY)
 ```

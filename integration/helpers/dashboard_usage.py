@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -52,6 +53,12 @@ def same_report(left, right):
 
 
 def display_usage(device, screen, used):
+    def matches(lines):
+        return any("Claude" in line for line in lines) and any("5-hour" in line and used in line for line in lines)
+    display_panel(device, screen, matches, "Claude usage")
+
+
+def display_panel(device, screen, matches, expected):
     terminal = Terminal([device.binary, "dashboard", "--wall"],
                         dict(device.environment, TERM="xterm-256color"), device.root)
     device.terminals.append(terminal)
@@ -61,8 +68,8 @@ def display_usage(device, screen, used):
         raw = terminal.drain()
         frame = subprocess.check_output([screen, "160", "48"], input=raw, timeout=HANG_SECONDS)
         lines = json.loads(frame)
-        return any("Claude" in line for line in lines) and any("5-hour" in line and used in line for line in lines)
-    eventually(found, "remote dashboard did not show the shared Claude bucket", timeout=HANG_SECONDS)
+        return matches(lines)
+    eventually(found, "remote dashboard did not show " + expected, timeout=HANG_SECONDS)
     os.kill(terminal.pid, signal.SIGTERM)
     terminal.expect_exit(HANG_SECONDS)
 
@@ -103,14 +110,75 @@ def exercise(collector, viewer, screen):
     require(same_report(refreshed, report(collector)), "reading the settled report started another attempt")
 
 
-def age_cached_attempt(collector):
+def age_cached_attempt(collector, source="claude-local", minimum=3):
     path = collector.local / "usage-cache.json"
     cache = json.loads(path.read_bytes())
-    entry = cache["entries"]["claude-local"]
-    past = datetime.now(timezone.utc) - timedelta(minutes=4)
+    entry = cache["entries"][source]
+    past = datetime.now(timezone.utc) - timedelta(minutes=minimum + 1)
     entry["attempt"] = past.isoformat(timespec="seconds").replace("+00:00", "Z")
-    entry["retryAt"] = (past + timedelta(minutes=3)).isoformat(timespec="seconds").replace("+00:00", "Z")
+    entry["retryAt"] = (past + timedelta(minutes=minimum)).isoformat(timespec="seconds").replace("+00:00", "Z")
     write_private(path, cache)
+
+
+def probe_fixture(collector):
+    executable = collector.root / "fixture-agy"
+    requests = collector.root / "agy-attempts"
+    login_required = collector.root / "agy-needs-login"
+    payload = json.dumps({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [{
+        "buckets": [{"id": key, "remaining_fraction": fraction} for key, fraction in
+                    (("gemini-5h", .8), ("gemini-weekly", .7), ("3p-5h", .6), ("3p-weekly", .5))]
+    }]}}})
+    executable.write_text(
+        "#!/bin/sh\n"
+        'test "$#" -eq 2 && test "$1" = usage && test "$2" = --json || exit 13\n'
+        "printf '%s\\n' attempt >> " + shlex.quote(str(requests)) + "\n"
+        "if test -f " + shlex.quote(str(login_required)) + "; then\n"
+        "  printf '%s\\n' 'You are currently not signed in' >&2\n"
+        "  exit 9\n"
+        "fi\n"
+        "printf '%s\\n' " + shlex.quote(payload) + "\n")
+    executable.chmod(0o700)
+    return executable, requests, login_required
+
+
+def antigravity_row(usage):
+    return next(row for row in usage["accounts"] if row["provider"] == "antigravity")
+
+
+def antigravity_source(usage):
+    return next(source for source in usage["sources"] if source["id"] == "antigravity-cli")
+
+
+def exercise_antigravity(collector, viewer, screen):
+    collector.stop_daemon()
+    executable, requests, login_required = probe_fixture(collector)
+    write_private(collector.config / "usage.json",
+                  {"antigravityCLI": str(executable), "claudeCache": str(collector.root / ".claude.json")})
+    collector.start()
+    require(not requests.exists(), "daemon startup ran the provider CLI")
+    usage = report(viewer)
+    row = antigravity_row(usage)
+    require(len(row["windows"]) == 4 and antigravity_source(usage)["status"] == "available",
+            "pinned reader did not see all four quota buckets")
+    display_panel(viewer, screen, lambda lines: all(any(label in line for line in lines) for label in
+                  ("5h Gemini", "Week Gemini", "5h third-party", "Week third-party")), "Antigravity windows")
+    require(requests.read_text().splitlines() == ["attempt"], "warm viewers restarted the provider CLI")
+
+    collector.stop_daemon()
+    age_cached_attempt(collector, "antigravity-cli", 5)
+    login_required.touch()
+    collector.start()
+    stopped = report(viewer)
+    require(antigravity_source(stopped)["status"] == "needs-login", "login evidence did not latch a stop")
+    require(all(w["stale"] for w in antigravity_row(stopped)["windows"]), "stopped readings were shown as current")
+    display_panel(viewer, screen, lambda lines: any("Needs login" in line for line in lines), "Antigravity sign-in state")
+    require(requests.read_text().splitlines() == ["attempt", "attempt"], "the dashboard retried an auth stop")
+    login_required.unlink()
+    collector.command("usage", "rearm-antigravity")
+    rearmed = report(viewer)
+    require(antigravity_source(rearmed)["nextAttemptAt"] == antigravity_source(stopped)["nextAttemptAt"],
+            "rearm shortened the launch floor")
+    require(requests.read_text().splitlines() == ["attempt", "attempt"], "rearm started the provider CLI")
 
 
 def main(binary, screen):
@@ -124,6 +192,8 @@ def main(binary, screen):
         viewer = Device(binary, root / "pi", "usage-viewer")
         cleanup.callback(viewer.close)
         exercise(collector, viewer, screen)
+        if sys.platform == "linux":
+            exercise_antigravity(collector, viewer, screen)
     print("PASS: local CLI, pinned remote CLI, and dashboard share the daemon usage cache")
 
 

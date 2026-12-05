@@ -16,6 +16,7 @@ const (
 	SourceClaude = "claude-local"
 	SourceCodex  = "codex-native"
 
+	resultAvailable   = "available"
 	resultUnavailable = "unavailable"
 	resultNeedsLogin  = "needs-login"
 
@@ -30,13 +31,15 @@ var errAdmissionChanged = errors.New("usage admission changed while waiting for 
 
 // Source reads quota and checks its account binding without using a quota endpoint for identity.
 type Source struct {
-	ID       string
-	Provider string
-	Identity func(context.Context) (string, error)
-	Read     func(context.Context) ([]protocol.UsageAccount, error)
+	ID          string
+	Provider    string
+	Identity    func(context.Context) (string, error)
+	Read        func(context.Context) ([]protocol.UsageAccount, error)
+	GuardedRead func(context.Context, func(launchIdentity) error) ([]protocol.UsageAccount, error)
 }
 
 type entry struct {
+	Probe    *probeMarker            `json:"probe,omitempty"`
 	Identity string                  `json:"identity"`
 	Attempt  *time.Time              `json:"attempt"`
 	RetryAt  *time.Time              `json:"retryAt"`
@@ -62,6 +65,8 @@ type Store struct {
 	id         string
 	now        func() time.Time
 	waitBudget time.Duration
+	bootID     string
+	rearming   bool
 	writeGate  chan struct{}
 	persist    func(map[string]entry) error
 	sources    []Source
@@ -173,8 +178,9 @@ func (s *Store) start(source Source, admit func() error) *job {
 		close(pending.done)
 		return pending
 	}
-	if cached := s.cache[source.ID]; cached.RetryAt != nil && s.now().Before(*cached.RetryAt) {
-		pending.view = makeView(source, cached, cached.Status)
+	cached := s.cache[source.ID]
+	if cached.Probe != nil || source.ID == SourceAntigravity && s.rearming || cached.RetryAt != nil && s.now().Before(*cached.RetryAt) {
+		pending.view = cachedView(source, cached)
 		close(pending.done)
 		return pending
 	}
@@ -202,6 +208,9 @@ func makeView(source Source, cached entry, status string) sourceView {
 func (s *Store) collect(source Source, admit func() error) sourceView {
 	ctx, cancel := context.WithTimeout(s.ctx, collectTimeout)
 	defer cancel()
+	if source.GuardedRead != nil {
+		return s.collectProbe(ctx, source, admit)
+	}
 	identity, err := source.Identity(ctx)
 	if err != nil || identity == "" {
 		return makeView(source, entry{}, identityFailureStatus(err))
@@ -276,7 +285,7 @@ func retainedStatus(prior entry) string {
 func (s *Store) settle(ctx context.Context, source Source, prior entry, accounts []protocol.UsageAccount, readErr error) sourceView {
 	next := prior
 	if readErr == nil && validAccounts(accounts) {
-		next.Accounts, next.Status = accounts, "available"
+		next.Accounts, next.Status = accounts, resultAvailable
 	} else {
 		nextAt := prior.Attempt.Add(failureInterval)
 		next.RetryAt = &nextAt

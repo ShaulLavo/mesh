@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
 	"golang.org/x/sys/unix"
@@ -44,15 +45,38 @@ func loadCache(path string) (map[string]entry, error) {
 }
 
 func validCacheEntry(entry entry) bool {
+	if entry.Identity == "" || !validCachedStatus(entry.Status) || entry.Accounts != nil && !validAccounts(entry.Accounts) {
+		return false
+	}
+	if entry.Identity == SourceAntigravity {
+		return validProbeEntry(entry)
+	}
+	return entry.Probe == nil && validAttemptTime(entry, minInterval)
+}
+
+func validProbeEntry(entry entry) bool {
+	if entry.Probe != nil && !validProbeMarker(*entry.Probe) {
+		return false
+	}
+	if entry.Attempt == nil {
+		return entry.RetryAt == nil || !entry.RetryAt.IsZero()
+	}
+	return validAttemptTime(entry, probeInterval)
+}
+
+func validProbeMarker(marker probeMarker) bool {
+	return marker.BootID != "" && marker.PID >= 0 && (marker.PID != 0 || marker.StartTicks == 0) &&
+		(marker.State == probeUnsettled || marker.State == resultNeedsLogin)
+}
+
+func validAttemptTime(entry entry, minimum time.Duration) bool {
 	return entry.Attempt != nil && entry.RetryAt != nil && !entry.Attempt.IsZero() &&
-		!entry.RetryAt.Before(entry.Attempt.Add(minInterval)) &&
-		entry.Identity != "" && validCachedStatus(entry.Status) &&
-		(entry.Accounts == nil || validAccounts(entry.Accounts))
+		!entry.RetryAt.Before(entry.Attempt.Add(minimum))
 }
 
 func validCachedStatus(status string) bool {
 	switch status {
-	case "available", "retained", resultUnavailable, resultNeedsLogin:
+	case resultAvailable, "retained", resultUnavailable, resultNeedsLogin:
 		return true
 	default:
 		return false
