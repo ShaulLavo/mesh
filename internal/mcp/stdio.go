@@ -84,8 +84,8 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 		}
 		// The guard cancels stdout as it rejects a batch, so a reply already in
 		// flight can fail and close the transport before the SDK sees the read
-		// error. The batch is the cause either way.
-		if sawBatch.Load() {
+		// error. Only that cancellation is replaced; other errors stand.
+		if sawBatch.Load() && errors.Is(waitErr, context.Canceled) {
 			return fmt.Errorf("mcp: serve stdio: %w", errBatchDisallowed)
 		}
 		if waitErr != nil {
@@ -206,8 +206,7 @@ func toolOperationName(tool string) string {
 
 // batchGuardReader enforces MCP's post-2025-06-18 ban on JSON-RPC array batches
 // at the byte stream boundary and observes raw stdin EOF/read stops so backpressured
-// stdout writes unblock even while the SDK's read loop is blocked in a synchronous
-// error reply.
+// stdout writes unblock as soon as reading ends.
 type batchGuardReader struct {
 	inner           io.ReadCloser
 	batchDisallowed *atomic.Bool

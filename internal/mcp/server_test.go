@@ -602,12 +602,14 @@ func (w *brokenAfterFirstWrite) Write(p []byte) (int, error) {
 }
 
 func TestServeStdioKeepsStdoutFailureOverLaterBatch(t *testing.T) {
-	started, cancelled := make(chan struct{}), make(chan struct{})
+	started, cancelled, batchRead := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	controls := &stubControls{
 		hostsFn: func(ctx context.Context, _ ListHostsRequest) (CallOutcome, error) {
 			close(started)
 			<-ctx.Done()
 			close(cancelled)
+			// Holding the handler keeps the session reading until the guard has the batch.
+			<-batchRead
 			return CallOutcome{}, ctx.Err()
 		},
 	}
@@ -638,8 +640,13 @@ func TestServeStdioKeepsStdoutFailureOverLaterBatch(t *testing.T) {
 	}
 	waitClosed(t, stdout.failed, "ping reply was not written")
 	waitClosed(t, cancelled, "stdout failure did not cancel the handler")
-	// The batch arrives after stdout already failed; the earlier failure stays the cause.
-	go func() { _, _ = io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":4,"method":"ping"}]`+"\n") }()
+	// The batch arrives after stdout already failed; the earlier failure stays
+	// the cause. A pipe write returns only once the guard has read it.
+	_, err = io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":4,"method":"ping"}]`+"\n")
+	close(batchRead)
+	if err != nil {
+		t.Fatalf("the batch never reached the guard: %v", err)
+	}
 	select {
 	case err := <-done:
 		if !errors.Is(err, errStdoutBroken) {
