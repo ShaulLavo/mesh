@@ -52,7 +52,7 @@ def check_environment():
 
 # These entries need fixed ports before delayed commands and daemon restarts bind them.
 SERVED_PORT_COUNTS = {"serve_kept.sh": 5, "serve_on_demand.sh": 9,
-                      "serve_cli.sh": 2, "serving_survives_restart.sh": 1, "private_tls_distribution.sh": 1}
+                      "serve_cli.sh": 2, "domain_policy_edit.sh": 1, "serving_survives_restart.sh": 1, "private_tls_distribution.sh": 1}
 
 
 TERMINATION_SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)

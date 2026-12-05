@@ -24,13 +24,55 @@ func InitializeDeployment(path, stateDir string, deploymentRequested bool) error
 	if err := initializeDeploymentPolicy(path, stateDir, deploymentRequested, true); err != nil {
 		return err
 	}
+	if err := publishEditedPolicy(path, stateDir); err != nil {
+		return err
+	}
 	_, _ = ConsumerCatalogToken(stateDir)
 	return nil
 }
 
-// InitializeReadOnlyDeployment infers legacy names without changing any files.
+// The operator may edit domains.json between runs. Without a new generation the
+// catalog keeps the old digest, and every later command rejects its service rows
+// as belonging to a changed policy. Consumers settle the pending generation.
+func publishEditedPolicy(path, stateDir string) error {
+	policy := Current()
+	if policy.Primary == "" {
+		return nil
+	}
+	// An inferred policy that was never saved is not an edit.
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("publish edited domain policy: %w", err)
+	}
+	// An unreadable catalog is reported by the consumers that need it.
+	if published, err := ReadCatalogPolicy(stateDir); err == nil && published.Digest != policy.Digest() {
+		return prepareCatalogGeneration(stateDir, policy.Digest())
+	}
+	return nil
+}
+
+func prepareCatalogGeneration(stateDir, digest string) error {
+	err := WithCatalogGate(context.Background(), stateDir, func(gate *CatalogGate) error { return gate.Prepare(digest, nil) })
+	if errors.Is(err, ErrPolicyLockBusy) {
+		// The holder publishes or settles; this process reports the pending policy.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("publish edited domain policy: %w", err)
+	}
+	return nil
+}
+
+// InitializeReadOnlyDeployment infers legacy names without persisting them. It
+// still publishes an edited domains.json, which only advances the catalog.
 func InitializeReadOnlyDeployment(path, stateDir string) error {
 	if err := initializeDeploymentPolicy(path, stateDir, false, false); err != nil {
+		return err
+	}
+	if err := publishEditedPolicy(path, stateDir); err != nil {
 		return err
 	}
 	_, _ = ConsumerCatalogToken(stateDir)

@@ -22,11 +22,12 @@ func (c *SQLiteCatalogCache) bindServicePolicy(ctx context.Context) error {
 		return fmt.Errorf("bind service catalog policy: %w", err)
 	}
 	c.policyToken = token
+	// A generation published for an edited domains.json settles on first open.
 	err = domainpolicy.WithCatalogGate(ctx, c.store.CatalogDirectory(), func(gate *domainpolicy.CatalogGate) error {
-		if token.Digest != domainpolicy.Current().Digest() || !gate.Current(token) {
+		if token.Digest != domainpolicy.Current().Digest() || gate.Policy.CatalogToken != token {
 			return errCatalogPolicyChanged
 		}
-		return nil
+		return c.settleServiceGeneration(ctx, gate)
 	})
 	if err != nil {
 		return fmt.Errorf("service catalog policy: %w", err)
