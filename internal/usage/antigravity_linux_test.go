@@ -144,33 +144,18 @@ func TestAntigravityReaderRefusesSetIDExecutable(t *testing.T) {
 
 func TestAntigravityProcessIdentityRefusesLiveAndUnknown(t *testing.T) {
 	pid := os.Getpid()
-	current, err := antigravityProcess(pid)
+	ticks, err := antigravityProcessTicks(pid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gone, err := antigravityProcessGone(pid, current.ticks); gone || err != nil {
+	if gone, err := antigravityProcessGone(pid, ticks); gone || err != nil {
 		t.Fatalf("live current PID misclassified: gone=%t err=%v", gone, err)
 	}
 	if gone, err := antigravityProcessGone(pid, 0); gone || err == nil {
 		t.Fatalf("unknown birth ticks accepted: gone=%t err=%v", gone, err)
 	}
-	if gone, err := antigravityProcessGone(pid, current.ticks+1); !gone || err != nil {
+	if gone, err := antigravityProcessGone(pid, ticks+1); !gone || err != nil {
 		t.Fatalf("different birth on an occupied PID misclassified: gone=%t err=%v", gone, err)
-	}
-}
-
-func TestAntigravityProcessStatRecognizesZombieAndCommandDelimiters(t *testing.T) {
-	makeStat := func(state string) string {
-		return "123 (has ) delimiter) " + state + strings.Repeat(" 1", 18) + " 7719"
-	}
-	for _, state := range []string{"S", "R", "Z"} {
-		process, err := parseAntigravityProcess(makeStat(state))
-		if err != nil || process.ticks != 7719 || process.exited != (state == "Z") {
-			t.Fatalf("parse of state %s: %+v %v", state, process, err)
-		}
-	}
-	if _, err := parseAntigravityProcess("123 (incomplete) S 1"); err == nil {
-		t.Fatal("incomplete process identity accepted")
 	}
 }
 

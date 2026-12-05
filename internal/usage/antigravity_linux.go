@@ -17,6 +17,7 @@ import (
 
 	"github.com/shaul/mesh/internal/oneshot"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/worker"
 	"golang.org/x/sys/unix"
 )
 
@@ -108,8 +109,8 @@ func runAntigravityUsage(ctx context.Context, spec oneshot.Spec, auth *antigravi
 	defer stop()
 	// A fast exit can remove /proc before the writer records the launch.
 	// The durable launch time still establishes the floor. Zero ticks do not prove exit after a crash.
-	process, _ := antigravityProcess(run.PID())
-	if err := record(launchIdentity{PID: run.PID(), StartTicks: process.ticks, StartedAt: run.StartedAt().UTC()}); err != nil {
+	ticks, _ := antigravityProcessTicks(run.PID())
+	if err := record(launchIdentity{PID: run.PID(), StartTicks: ticks, StartedAt: run.StartedAt().UTC()}); err != nil {
 		run.StopNow()
 		<-run.Done()
 		if auth.detected() {
@@ -168,54 +169,58 @@ func antigravityProcessGone(pid int, startTicks uint64) (bool, error) {
 	if pid <= 0 || startTicks == 0 {
 		return false, errProviderState
 	}
+	fd, err := unix.PidfdOpen(pid, 0)
+	if errors.Is(err, unix.ESRCH) {
+		return true, nil
+	}
+	if err != nil {
+		return false, errProviderState
+	}
+	defer func() { _ = unix.Close(fd) }()
 	var proc unix.Statfs_t
 	if err := unix.Statfs("/proc", &proc); err != nil || proc.Type != unix.PROC_SUPER_MAGIC {
 		return false, errProviderState
 	}
-	process, err := antigravityProcess(pid)
-	switch {
-	case errors.Is(err, os.ErrNotExist), errors.Is(err, unix.ESRCH):
+	ticks, err := antigravityProcessTicks(pid)
+	if err == nil && ticks != startTicks {
 		return true, nil
-	case err != nil:
-		return false, errProviderState
-	default:
-		return process.ticks != startTicks || process.exited, nil
 	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, errProviderState
+	}
+	// A zombie leader can still have live threads. A pidfd observes process exit.
+	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}} //nolint:gosec // Linux descriptors fit in int32.
+	_, err = unix.Poll(fds, 0)
+	if err != nil {
+		return false, errProviderState
+	}
+	return fds[0].Revents&unix.POLLIN != 0, nil
 }
 
-type antigravityProcessState struct {
-	ticks  uint64
-	exited bool
-}
-
-func antigravityProcess(pid int) (antigravityProcessState, error) {
+func antigravityProcessTicks(pid int) (uint64, error) {
 	file, err := os.Open("/proc/" + strconv.Itoa(pid) + "/stat") // #nosec G304 -- PID is a numeric local process identity.
 	if err != nil {
-		return antigravityProcessState{}, fmt.Errorf("open probe identity: %w", err)
+		return 0, fmt.Errorf("open probe identity: %w", err)
 	}
 	defer func() { _ = file.Close() }()
 	stat, err := io.ReadAll(io.LimitReader(file, antigravityProcessStatLimit+1))
 	if err != nil {
-		return antigravityProcessState{}, fmt.Errorf("read probe identity: %w", err)
+		return 0, fmt.Errorf("read probe identity: %w", err)
 	}
 	if len(stat) > antigravityProcessStatLimit {
-		return antigravityProcessState{}, errProviderState
+		return 0, errProviderState
 	}
-	return parseAntigravityProcess(string(stat))
+	ticks, ok := worker.ParseLinuxProcessStartTicks(stat)
+	if !ok {
+		return 0, errProviderState
+	}
+	return ticks, nil
 }
 
-func parseAntigravityProcess(stat string) (antigravityProcessState, error) {
-	end := strings.LastIndex(stat, ") ")
-	if end < 0 {
-		return antigravityProcessState{}, errProviderState
+func antigravityBootElapsed() (time.Duration, error) {
+	var clock unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &clock); err != nil {
+		return 0, errProviderState
 	}
-	fields := strings.Fields(stat[end+2:])
-	if len(fields) < 20 || len(fields[0]) != 1 {
-		return antigravityProcessState{}, errProviderState
-	}
-	ticks, err := strconv.ParseUint(fields[19], 10, 64)
-	if err != nil || ticks == 0 {
-		return antigravityProcessState{}, errProviderState
-	}
-	return antigravityProcessState{ticks: ticks, exited: fields[0] == "Z" || fields[0] == "X" || fields[0] == "x"}, nil
+	return time.Duration(clock.Nano()), nil
 }

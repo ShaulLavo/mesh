@@ -18,7 +18,7 @@ import (
 
 func TestAntigravitySameBootCannotRearmWhileProbeIsLive(t *testing.T) {
 	pid := os.Getpid()
-	process, err := antigravityProcess(pid)
+	ticks, err := antigravityProcessTicks(pid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,8 +29,10 @@ func TestAntigravitySameBootCannotRearmWhileProbeIsLive(t *testing.T) {
 	store := newMemoryStore(t.Context(), []Source{source}, func() time.Time { return now })
 	t.Cleanup(store.Close)
 	store.bootID = "fixture-boot"
+	store.bootElapsed = func() (time.Duration, error) { return 2 * time.Hour, nil }
 	store.cache[SourceAntigravity] = entry{Identity: SourceAntigravity, Attempt: &attempt, RetryAt: &retryAt,
-		Status: resultUnavailable, Probe: &probeMarker{State: probeUnsettled, BootID: store.bootID, PID: pid, StartTicks: process.ticks}}
+		Status: resultUnavailable, Floor: &probeFloor{BootID: store.bootID, Until: time.Hour},
+		Probe: &probeMarker{State: probeUnsettled, BootID: store.bootID, PID: pid, StartTicks: ticks}}
 	if err := store.RearmAntigravity(t.Context()); err == nil {
 		t.Fatal("rearm accepted the known-live old process with an expired floor")
 	}
@@ -69,6 +71,9 @@ func antigravityCrashFixture(t *testing.T, point string) {
 	store := newStore(t.Context(), "collector", file, []Source{source}, func() time.Time { return now })
 	t.Cleanup(store.Close)
 	store.bootID = "fixture-boot"
+	if floor := store.cache[SourceAntigravity].Floor; floor != nil {
+		store.bootElapsed = func() (time.Duration, error) { return floor.Until + time.Hour, nil }
+	}
 	report := readReport(t.Context(), t, store)
 	if report.Sources[0].Status != resultPaused {
 		t.Fatalf("daemon crash lost the durable pause: %+v", report)
@@ -176,13 +181,13 @@ func crashSource(path string) func(context.Context, func(launchIdentity) error) 
 		if err != nil {
 			return nil, fmt.Errorf("start crash fixture: %w", err)
 		}
-		process, err := antigravityProcess(run.PID())
+		ticks, err := antigravityProcessTicks(run.PID())
 		if err != nil {
 			run.StopNow()
 			<-run.Done()
 			return nil, err
 		}
-		err = record(launchIdentity{PID: run.PID(), StartTicks: process.ticks, StartedAt: run.StartedAt()})
+		err = record(launchIdentity{PID: run.PID(), StartTicks: ticks, StartedAt: run.StartedAt()})
 		run.StopNow()
 		<-run.Done()
 		return nil, err

@@ -39,6 +39,7 @@ type Source struct {
 }
 
 type entry struct {
+	Floor    *probeFloor             `json:"floor,omitempty"`
 	Probe    *probeMarker            `json:"probe,omitempty"`
 	Identity string                  `json:"identity"`
 	Attempt  *time.Time              `json:"attempt"`
@@ -60,28 +61,29 @@ type job struct {
 
 // Store has one writer, the daemon holding daemon.lock.
 type Store struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	id         string
-	now        func() time.Time
-	waitBudget time.Duration
-	bootID     string
-	rearming   bool
-	writeGate  chan struct{}
-	persist    func(map[string]entry) error
-	sources    []Source
-	mu         sync.Mutex
-	closed     bool
-	cache      map[string]entry
-	jobs       map[string]*job
-	loadError  error
-	workers    sync.WaitGroup
+	ctx         context.Context
+	cancel      context.CancelFunc
+	id          string
+	now         func() time.Time
+	waitBudget  time.Duration
+	bootID      string
+	bootElapsed func() (time.Duration, error)
+	rearming    bool
+	writeGate   chan struct{}
+	persist     func(map[string]entry) error
+	sources     []Source
+	mu          sync.Mutex
+	closed      bool
+	cache       map[string]entry
+	jobs        map[string]*job
+	loadError   error
+	workers     sync.WaitGroup
 }
 
 func newStore(ctx context.Context, id, file string, sources []Source, now func() time.Time) *Store {
 	lifetime, cancel := context.WithCancel(ctx)
 	cache, err := loadCache(file)
-	return &Store{ctx: lifetime, cancel: cancel, id: id, now: now, waitBudget: waitTimeout,
+	return &Store{ctx: lifetime, cancel: cancel, id: id, now: now, waitBudget: waitTimeout, bootElapsed: antigravityBootElapsed,
 		writeGate: make(chan struct{}, 1), persist: func(entries map[string]entry) error { return writeCache(file, entries) },
 		sources: sources, cache: cache, loadError: err, jobs: make(map[string]*job)}
 }
@@ -169,7 +171,9 @@ func readSourceView(ctx context.Context, source Source, pending *job) sourceView
 func (s *Store) start(source Source, admit func() error) *job {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if running := s.jobs[source.ID]; running != nil {
+	cached := s.cache[source.ID]
+	if running := s.jobs[source.ID]; running != nil &&
+		(cached.Probe == nil || cached.Probe.State != resultNeedsLogin) {
 		return running
 	}
 	pending := &job{done: make(chan struct{})}
@@ -178,9 +182,8 @@ func (s *Store) start(source Source, admit func() error) *job {
 		close(pending.done)
 		return pending
 	}
-	cached := s.cache[source.ID]
-	if cached.Probe != nil || source.ID == SourceAntigravity && s.rearming || cached.RetryAt != nil && s.now().Before(*cached.RetryAt) {
-		pending.view = cachedView(source, cached)
+	if status, settled := s.cacheStatus(source, cached); settled {
+		pending.view = s.cachedView(source, cached, status)
 		close(pending.done)
 		return pending
 	}
@@ -321,7 +324,7 @@ func (s *Store) commit(ctx context.Context, id string, next entry, admit func() 
 		return err
 	}
 	s.mu.Lock()
-	s.cache = entries
+	s.cache[id] = next
 	s.mu.Unlock()
 	return nil
 }

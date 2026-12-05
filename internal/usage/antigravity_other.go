@@ -5,6 +5,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
 )
@@ -17,4 +18,8 @@ func readAntigravity(context.Context, string, func(launchIdentity) error) ([]pro
 
 func antigravityProcessGone(int, uint64) (bool, error) {
 	return false, errAntigravityUnsupported
+}
+
+func antigravityBootElapsed() (time.Duration, error) {
+	return 0, errAntigravityUnsupported
 }

@@ -17,7 +17,12 @@ func captureProcessBirth(pid int) *ProcessBirth {
 }
 
 func linuxProcessStartTicks(pid int) (uint64, bool) {
-	stat := string(readLinuxProcessFile(fmt.Sprintf("/proc/%d/stat", pid), linuxProcessStatLimit))
+	return ParseLinuxProcessStartTicks(readLinuxProcessFile(fmt.Sprintf("/proc/%d/stat", pid), linuxProcessStatLimit))
+}
+
+// ParseLinuxProcessStartTicks extracts process birth ticks from a Linux proc stat record.
+func ParseLinuxProcessStartTicks(raw []byte) (uint64, bool) {
+	stat := string(raw)
 	end := strings.LastIndex(stat, ") ")
 	if end < 0 {
 		return 0, false

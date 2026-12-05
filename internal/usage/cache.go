@@ -51,17 +51,19 @@ func validCacheEntry(entry entry) bool {
 	if entry.Identity == SourceAntigravity {
 		return validProbeEntry(entry)
 	}
-	return entry.Probe == nil && validAttemptTime(entry, minInterval)
+	return entry.Probe == nil && entry.Floor == nil && validAttemptTime(entry, minInterval)
 }
 
 func validProbeEntry(entry entry) bool {
 	if entry.Probe != nil && !validProbeMarker(*entry.Probe) {
 		return false
 	}
-	if entry.Attempt == nil {
-		return entry.RetryAt == nil || !entry.RetryAt.IsZero()
+	if entry.Floor == nil {
+		return entry.Attempt == nil && entry.RetryAt == nil
 	}
-	return validAttemptTime(entry, probeInterval)
+	return entry.Floor.BootID != "" && entry.Floor.Until >= probeInterval &&
+		entry.RetryAt != nil && !entry.RetryAt.IsZero() &&
+		(entry.Attempt == nil || !entry.Attempt.IsZero())
 }
 
 func validProbeMarker(marker probeMarker) bool {

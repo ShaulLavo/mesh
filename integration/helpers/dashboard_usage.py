@@ -165,7 +165,7 @@ def exercise_antigravity(collector, viewer, screen):
     require(requests.read_text().splitlines() == ["attempt"], "warm viewers restarted the provider CLI")
 
     collector.stop_daemon()
-    age_cached_attempt(collector, "antigravity-cli", 5)
+    seed_antigravity_observation_without_floor(collector)
     login_required.touch()
     collector.start()
     stopped = report(viewer)
@@ -179,6 +179,16 @@ def exercise_antigravity(collector, viewer, screen):
     require(antigravity_source(rearmed)["nextAttemptAt"] == antigravity_source(stopped)["nextAttemptAt"],
             "rearm shortened the launch floor")
     require(requests.read_text().splitlines() == ["attempt", "attempt"], "rearm started the provider CLI")
+
+
+def seed_antigravity_observation_without_floor(collector):
+    path = collector.local / "usage-cache.json"
+    cache = json.loads(path.read_bytes())
+    entry = cache["entries"]["antigravity-cli"]
+    entry.pop("floor")
+    entry["attempt"] = None
+    entry["retryAt"] = None
+    write_private(path, cache)
 
 
 def main(binary, screen):

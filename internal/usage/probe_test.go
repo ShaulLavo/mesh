@@ -39,6 +39,7 @@ func TestAntigravityFloorUsesLaunchTimeAfterDelayedWrite(t *testing.T) {
 	store := newMemoryStore(t.Context(), []Source{source}, now)
 	t.Cleanup(store.Close)
 	store.bootID = "boot-a"
+	store.bootElapsed = func() (time.Duration, error) { return time.Hour + now().Sub(start), nil }
 	store.persist = func(entries map[string]entry) error {
 		if marker := entries[SourceAntigravity].Probe; marker != nil && marker.PID == 0 {
 			clock.Add(int64(time.Minute))
@@ -134,5 +135,91 @@ func TestAntigravityAuthLatchSurvivesReadsAndRearmKeepsFloor(t *testing.T) {
 	if launches.Load() != 1 || report.Sources[0].NextAttemptAt == nil || !report.Sources[0].NextAttemptAt.Equal(now.Add(probeInterval)) ||
 		len(report.Accounts) != 1 || !report.Accounts[0].Windows[0].Stale {
 		t.Fatalf("rearm restarted the probe or changed its floor: %+v", report)
+	}
+}
+
+func TestAntigravityAuthEvidenceSurvivesWritesFailingAfterStart(t *testing.T) {
+	for _, failure := range []string{"launch", "settlement"} {
+		t.Run(failure, func(t *testing.T) { assertKnownAuthAfterCacheFailure(t, failure) })
+	}
+}
+
+func assertKnownAuthAfterCacheFailure(t *testing.T, failure string) {
+	t.Helper()
+	var launches atomic.Int32
+	source := testProbeSource(func(_ context.Context, record func(launchIdentity) error) ([]protocol.UsageAccount, error) {
+		launches.Add(1)
+		if err := record(launchIdentity{PID: 100, StartTicks: 10, StartedAt: time.Now()}); err != nil {
+			return nil, errors.Join(errProbeUnsettled, ErrNeedsLogin)
+		}
+		return nil, ErrNeedsLogin
+	})
+	store := newMemoryStore(t.Context(), []Source{source}, time.Now)
+	t.Cleanup(store.Close)
+	store.bootID = "boot-a"
+	var saved entry
+	store.persist = func(entries map[string]entry) error {
+		entry := entries[SourceAntigravity]
+		switch {
+		case failure == "launch" && entry.Probe.PID != 0 && entry.Probe.State == probeUnsettled:
+			return errors.New("fixture launch record rejected")
+		case failure == "settlement" && entry.Probe.State == resultNeedsLogin:
+			return errors.New("fixture stop write rejected")
+		}
+		saved = entry
+		return nil
+	}
+	for range 2 {
+		report := readReport(t.Context(), t, store)
+		if report.Sources[0].Status != resultNeedsLogin || len(report.Accounts) != 0 {
+			t.Fatalf("writer failure erased known auth evidence: %+v", report)
+		}
+	}
+	if launches.Load() != 1 {
+		t.Fatal("auth stop failed to block further provider calls")
+	}
+	want := resultNeedsLogin
+	if failure == "settlement" {
+		want = probeUnsettled
+	}
+	if saved.Probe == nil || saved.Probe.State != want {
+		t.Fatalf("durable auth safety was lost: %+v", saved)
+	}
+}
+
+func TestAntigravitySameBootRestartIgnoresForwardWallStep(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "usage-cache.json")
+	wall := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	elapsed := time.Hour
+	now := func() time.Time { return wall }
+	var launches atomic.Int32
+	source := testProbeSource(func(_ context.Context, record func(launchIdentity) error) ([]protocol.UsageAccount, error) {
+		launches.Add(1)
+		if err := record(launchIdentity{PID: 100, StartTicks: 10, StartedAt: now()}); err != nil {
+			return nil, err
+		}
+		return testProbeQuota(), nil
+	})
+	open := func() *Store {
+		store := newStore(t.Context(), "collector", file, []Source{source}, now)
+		t.Cleanup(store.Close)
+		store.bootID = "boot-a"
+		store.bootElapsed = func() (time.Duration, error) { return elapsed, nil }
+		return store
+	}
+	store := open()
+	readReport(t.Context(), t, store)
+	store.Close()
+	wall = wall.Add(time.Hour)
+	reopened := open()
+	report := readReport(t.Context(), t, reopened)
+	next := report.Sources[0].NextAttemptAt
+	if launches.Load() != 1 || next == nil || !next.Equal(wall.Add(probeInterval)) {
+		t.Fatalf("forward clock step bypassed or misreported durable floor: %+v", report)
+	}
+	elapsed += probeInterval
+	readReport(t.Context(), t, reopened)
+	if launches.Load() != 2 {
+		t.Fatal("elapsed boot clock did not clear the floor")
 	}
 }
