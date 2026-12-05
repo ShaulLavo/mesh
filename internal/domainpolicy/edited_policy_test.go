@@ -1,0 +1,158 @@
+package domainpolicy
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+)
+
+// Each case is a real process, so startup pins its catalog token exactly once.
+func TestEditedPolicyStartup(t *testing.T) {
+	if mode := os.Getenv("MESH_EDITED_POLICY_CASE"); mode != "" {
+		editedPolicyStartup(t, mode)
+		return
+	}
+	for _, mode := range []string{"deployment", "catalog", "read-only", "unchanged", "stale", "busy"} {
+		t.Run(mode, func(t *testing.T) {
+			command := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestEditedPolicyStartup$")
+			if runtime.GOOS != "linux" {
+				executable, err := os.Executable()
+				if err != nil {
+					t.Fatal(err)
+				}
+				command.Path, command.Args[0] = executable, executable
+			}
+			command.Env = append(os.Environ(), "MESH_EDITED_POLICY_CASE="+mode)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("startup process: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+var (
+	editedBefore = Policy{Primary: "first.test", Aliases: []string{"old.test"}, LegacyCertificateDomain: "first.test"}
+	editedAfter  = Policy{Primary: "first.test", Aliases: []string{"old.test", "new.test"}, LegacyCertificateDomain: "first.test"}
+)
+
+func editedPolicyStartup(t *testing.T, mode string) {
+	t.Helper()
+	state := filepath.Join(t.TempDir(), "state")
+	path := filepath.Join(t.TempDir(), "domains.json")
+	consumerGenerationPublish(t, state, path, editedBefore)
+	consumerGenerationSnapshot(t, state, "host-a")
+	published, err := ReadCatalogPolicy(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	switch mode {
+	case "stale":
+		editedPolicyStale(t, state, path, published)
+		return
+	case "busy":
+		editedPolicyBusy(t, state, path, published)
+		return
+	case "unchanged":
+		if err := InitializeDeployment(path, state, false); err != nil {
+			t.Fatal(err)
+		}
+		editedPolicyExpect(t, state, published.CatalogToken, false)
+		return
+	}
+	consumerGenerationSavePolicy(t, path, editedAfter)
+	switch mode {
+	case "deployment":
+		err = InitializeDeployment(path, state, false)
+	case "catalog":
+		err = InitializeCatalogDeployment(path, state)
+	case "read-only":
+		err = InitializeReadOnlyDeployment(path, state)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode == "read-only" {
+		editedPolicyExpect(t, state, published.CatalogToken, false)
+		return
+	}
+	editedPolicyExpect(t, state, CatalogToken{Digest: editedAfter.Digest(), Generation: published.Generation + 1}, true)
+	observed, err := ReadCatalogPolicy(state)
+	if err != nil || len(observed.Affected) != 1 || observed.Affected[0] != "host-a" || len(observed.Snapshots) != 0 {
+		t.Fatalf("edited policy kept the previous snapshots: %+v %v", observed, err)
+	}
+}
+
+// A process that loaded an older file must not publish it over the newer one.
+func editedPolicyStale(t *testing.T, state, path string, published CatalogPolicy) {
+	t.Helper()
+	consumerGenerationSavePolicy(t, path, editedAfter)
+	if err := Initialize(path); err != nil {
+		t.Fatal(err)
+	}
+	consumerGenerationSavePolicy(t, path, Policy{Primary: "first.test", Aliases: []string{"third.test"}, LegacyCertificateDomain: "first.test"})
+	if err := publishEditedPolicy(path, state); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := ReadCatalogPolicy(state)
+	if err != nil || observed.CatalogToken != published.CatalogToken || observed.Pending {
+		t.Fatalf("a stale startup published its policy: %+v %v", observed.CatalogToken, err)
+	}
+}
+
+// A held gate must fail startup, not pin the old generation as if published.
+func editedPolicyBusy(t *testing.T, state, path string, published CatalogPolicy) {
+	t.Helper()
+	consumerGenerationSavePolicy(t, path, editedAfter)
+	if err := Initialize(path); err != nil {
+		t.Fatal(err)
+	}
+	editedPolicyWait = 2 * time.Second
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- WithCatalogGate(t.Context(), state, func(*CatalogGate) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	err := publishEditedPolicy(path, state)
+	close(release)
+	if gateErr := <-done; gateErr != nil {
+		t.Fatal(gateErr)
+	}
+	if !errors.Is(err, ErrPolicyLockBusy) {
+		t.Fatalf("busy gate did not fail publication: %v", err)
+	}
+	observed, readErr := ReadCatalogPolicy(state)
+	if readErr != nil || observed.CatalogToken != published.CatalogToken {
+		t.Fatalf("busy publication changed the catalog: %+v %v", observed.CatalogToken, readErr)
+	}
+}
+
+func editedPolicyExpect(t *testing.T, state string, want CatalogToken, pending bool) {
+	t.Helper()
+	pinned, err := ConsumerCatalogToken(state)
+	if err != nil || pinned != want {
+		t.Fatalf("startup pinned %+v, want %+v (%v)", pinned, want, err)
+	}
+	observed, err := ReadCatalogPolicy(state)
+	if err != nil || observed.CatalogToken != want || observed.Pending != pending {
+		t.Fatalf("catalog is %+v pending=%v, want %+v pending=%v (%v)", observed.CatalogToken, observed.Pending, want, pending, err)
+	}
+}
+
+func consumerGenerationSnapshot(t *testing.T, state, host string) {
+	t.Helper()
+	err := WithCatalogGate(t.Context(), state, func(gate *CatalogGate) error {
+		gate.Policy.Snapshots[host] = CatalogSnapshot{Identity: host, Complete: true}
+		return gate.Save()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

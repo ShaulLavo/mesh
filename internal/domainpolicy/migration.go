@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // The pre-policy releases served this namespace. It is used only when an
@@ -31,6 +32,24 @@ func InitializeDeployment(path, stateDir string, deploymentRequested bool) error
 	return nil
 }
 
+// InitializeCatalogDeployment is the service-catalog reader's startup: it
+// persists nothing inferred, but publishes an edited domains.json before this
+// process pins its catalog generation.
+func InitializeCatalogDeployment(path, stateDir string) error {
+	if err := initializeDeploymentPolicy(path, stateDir, false, false); err != nil {
+		return err
+	}
+	if err := publishEditedPolicy(path, stateDir); err != nil {
+		return err
+	}
+	_, _ = ConsumerCatalogToken(stateDir)
+	return nil
+}
+
+// editedPolicyWait bounds how long startup waits for a catalog writer, such as
+// an open picker saving a snapshot, before reporting the edit as unpublished.
+var editedPolicyWait = 15 * time.Second
+
 // The operator may edit domains.json between runs. Without a new generation the
 // catalog keeps the old digest, and every later command rejects its service rows
 // as belonging to a changed policy. Consumers settle the pending generation.
@@ -49,30 +68,41 @@ func publishEditedPolicy(path, stateDir string) error {
 	}
 	// An unreadable catalog is reported by the consumers that need it.
 	if published, err := ReadCatalogPolicy(stateDir); err == nil && published.Digest != policy.Digest() {
-		return prepareCatalogGeneration(stateDir, policy.Digest())
+		return prepareCatalogGeneration(path, stateDir, policy)
 	}
 	return nil
 }
 
-func prepareCatalogGeneration(stateDir, digest string) error {
-	err := WithCatalogGate(context.Background(), stateDir, func(gate *CatalogGate) error { return gate.Prepare(digest, nil) })
-	if errors.Is(err, ErrPolicyLockBusy) {
-		// The holder publishes or settles; this process reports the pending policy.
-		return nil
+func prepareCatalogGeneration(path, stateDir string, policy Policy) error {
+	ctx, cancel := context.WithTimeout(context.Background(), editedPolicyWait)
+	defer cancel()
+	for {
+		err := WithCatalogGate(ctx, stateDir, func(gate *CatalogGate) error { return prepareSavedPolicy(gate, path, policy) })
+		if !errors.Is(err, ErrPolicyLockBusy) || ctx.Err() != nil {
+			if err != nil {
+				return fmt.Errorf("publish edited domain policy: %w", err)
+			}
+			return nil
+		}
 	}
+}
+
+// Only the policy still saved is published. A process that loaded an older file
+// keeps its stale token and reports the change instead of fencing the newer one.
+func prepareSavedPolicy(gate *CatalogGate, path string, policy Policy) error {
+	saved, present, err := ReadSavedPolicy(path)
 	if err != nil {
-		return fmt.Errorf("publish edited domain policy: %w", err)
-	}
-	return nil
-}
-
-// InitializeReadOnlyDeployment infers legacy names without persisting them. It
-// still publishes an edited domains.json, which only advances the catalog.
-func InitializeReadOnlyDeployment(path, stateDir string) error {
-	if err := initializeDeploymentPolicy(path, stateDir, false, false); err != nil {
 		return err
 	}
-	if err := publishEditedPolicy(path, stateDir); err != nil {
+	if !present || saved.Digest() != policy.Digest() {
+		return nil
+	}
+	return gate.Prepare(policy.Digest(), nil)
+}
+
+// InitializeReadOnlyDeployment infers legacy names without changing any files.
+func InitializeReadOnlyDeployment(path, stateDir string) error {
+	if err := initializeDeploymentPolicy(path, stateDir, false, false); err != nil {
 		return err
 	}
 	_, _ = ConsumerCatalogToken(stateDir)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/isolate.sh" || exit 1
 # Editing domains.json and restarting opens a new catalog generation, so service
-# listings keep working on the client and across a daemon restart.
+# listings keep working on a client and the daemon's own catalog advances on restart.
 set -uo pipefail
 export NO_COLOR=1
 
@@ -14,7 +14,7 @@ ORIGIN_CONFIG="$TEST_ROOT/origin-config"
 CLIENT_STATE="$TEST_ROOT/client-state"
 CLIENT_CONFIG="$TEST_ROOT/client-config"
 ORIGIN_PID=""
-EDITED='{"primary":"mesh.test","legacyCertificateDomain":"mesh.test"}'
+EDITED='{"primary":"mesh.test","aliases":["old.test","new.test"],"legacyCertificateDomain":"mesh.test"}'
 
 cleanup() {
   if [ -n "$ORIGIN_PID" ]; then
@@ -62,9 +62,14 @@ stop_origin() {
   ORIGIN_PID=""
 }
 
+catalog_generation() {
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["generation"])' "$1/catalog-policy.json"
+}
+
 expect_listed() {
   local label=$1
-  "${CLI[@]}" serve ls --timeout 2s >"$TEST_ROOT/$label.out" 2>"$TEST_ROOT/$label.err" ||
+  shift
+  "$@" serve ls --timeout 2s >"$TEST_ROOT/$label.out" 2>"$TEST_ROOT/$label.err" ||
     fail "$label: serve ls failed: $(<"$TEST_ROOT/$label.err")"
   if grep -Fq 'domain policy changed' "$TEST_ROOT/$label.err"; then
     fail "$label: catalog kept the previous policy: $(<"$TEST_ROOT/$label.err")"
@@ -112,25 +117,35 @@ with open(hosts_path, "w") as output:
 os.chmod(hosts_path, 0o600)
 PY
 
+cp "$CLIENT_CONFIG/hosts.json" "$ORIGIN_CONFIG/hosts.json"
 CLI=(env "MESH_STATE_DIR=$CLIENT_STATE" "MESH_CONFIG_DIR=$CLIENT_CONFIG" NO_COLOR=1 "$MESH_INTEGRATION")
+# A command on the daemon's host shares its state directory and catalog.
+ORIGIN_CLI=(env "HOME=$ORIGIN_HOME" "MESH_STATE_DIR=$ORIGIN_STATE" "MESH_CONFIG_DIR=$ORIGIN_CONFIG"
+  "MESH_FAKE_TAILSCALE_STATUS=$ORIGIN_STATUS" "PATH=$TEST_ROOT/bin:$PATH" NO_COLOR=1 "$MESH_INTEGRATION")
 
 start_origin "$TEST_ROOT/origin.log"
 "${CLI[@]}" ls --all --timeout 1s >/dev/null 2>&1 || fail "adopt origin declaration"
 "${CLI[@]}" serve pc ./site --at /blog >"$TEST_ROOT/serve.out" 2>"$TEST_ROOT/serve.err" ||
   fail "publish static route: $(<"$TEST_ROOT/serve.err")"
-expect_listed before
+expect_listed client-before "${CLI[@]}"
+# Any catalog read on the daemon's host pins the catalog to the current policy.
+"${ORIGIN_CLI[@]}" serve ls --timeout 1s >/dev/null 2>&1 || true
+CLIENT_GENERATION=$(catalog_generation "$CLIENT_STATE") || fail "client catalog was not seeded"
+ORIGIN_GENERATION=$(catalog_generation "$ORIGIN_STATE") || fail "origin catalog was not seeded"
 
-# The client drops an alias between commands.
+# The client adds an alias between commands.
 printf '%s\n' "$EDITED" >"$CLIENT_CONFIG/domains.json"
-expect_listed client-edited
-expect_listed client-edited-again
+expect_listed client-edited "${CLI[@]}"
+expect_listed client-edited-again "${CLI[@]}"
+[ "$(catalog_generation "$CLIENT_STATE")" = $((CLIENT_GENERATION + 1)) ] || fail "the client edit did not open one generation"
 
-# The origin drops the same alias and restarts.
+# The origin adds the same alias and restarts; its daemon opens the generation.
 stop_origin
 printf '%s\n' "$EDITED" >"$ORIGIN_CONFIG/domains.json"
 start_origin "$TEST_ROOT/origin-restarted.log"
+[ "$(catalog_generation "$ORIGIN_STATE")" = $((ORIGIN_GENERATION + 1)) ] || fail "the restarted daemon did not open a generation"
 [ "$(curl --noproxy '*' --silent --max-time 2 "http://127.0.0.11:$CONTROL_PORT/blog/")" = DOMAIN_POLICY_MARKER ] ||
   fail "the restarted origin did not restore the route"
-expect_listed origin-edited
+expect_listed client-after-restart "${CLI[@]}"
 
-echo "PASS: an edited domain policy keeps service listings on the client and across a daemon restart"
+echo "PASS: an edited domain policy keeps client service listings and advances the restarted daemon's catalog"
