@@ -77,14 +77,16 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	case waitErr := <-ssClosed:
 		triggerShutdown()
 		_ = writer.Close()
-		// The SDK answers a read error with a reply that the canceled writer
-		// refuses, and may report that write instead of the read. The batch is
-		// the cause either way.
-		if sawBatch.Load() {
-			return fmt.Errorf("mcp: serve stdio: %w", errBatchDisallowed)
-		}
+		// A genuine stdout failure is recorded only before shutdown, so it
+		// happened first and stays the cause.
 		if writeErr := writer.writeError(); writeErr != nil {
 			return fmt.Errorf("mcp: serve stdio: %w", writeErr)
+		}
+		// The guard cancels stdout as it rejects a batch, so a reply already in
+		// flight can fail and close the transport before the SDK sees the read
+		// error. The batch is the cause either way.
+		if sawBatch.Load() {
+			return fmt.Errorf("mcp: serve stdio: %w", errBatchDisallowed)
 		}
 		if waitErr != nil {
 			if cleanEOF.Load() && errors.Is(waitErr, context.Canceled) {

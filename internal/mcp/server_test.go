@@ -16,6 +16,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 const (
@@ -579,4 +580,81 @@ func (n *notifySecondWriteCloser) Write(p []byte) (int, error) {
 		return written, fmt.Errorf("write test stdout: %w", err)
 	}
 	return written, nil
+}
+
+// brokenAfterFirstWrite accepts the initialize reply, then fails like a closed
+// stdout and reports that failure once.
+type brokenAfterFirstWrite struct {
+	writes atomic.Int32
+	failed chan struct{}
+}
+
+var errStdoutBroken = errors.New("stdout broken")
+
+func (w *brokenAfterFirstWrite) Write(p []byte) (int, error) {
+	if w.writes.Add(1) == 1 {
+		return len(p), nil
+	}
+	if w.writes.Load() == 2 {
+		close(w.failed)
+	}
+	return 0, errStdoutBroken
+}
+
+func TestServeStdioKeepsStdoutFailureOverLaterBatch(t *testing.T) {
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	controls := &stubControls{
+		hostsFn: func(ctx context.Context, _ ListHostsRequest) (CallOutcome, error) {
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			return CallOutcome{}, ctx.Err()
+		},
+	}
+	server, err := NewServer(ServerOptions{Version: "0.1.0-test", Controls: controls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverIn, clientOut := io.Pipe()
+	stdout := &brokenAfterFirstWrite{failed: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeStdio(t.Context(), server, serverIn, stdout)
+	}()
+	t.Cleanup(func() { _ = clientOut.Close() })
+
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"broken","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_hosts","arguments":{}}}`,
+	} {
+		if _, err := io.WriteString(clientOut, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitClosed(t, started, "hosts handler did not start")
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","id":3,"method":"ping"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitClosed(t, stdout.failed, "ping reply was not written")
+	waitClosed(t, cancelled, "stdout failure did not cancel the handler")
+	// The batch arrives after stdout already failed; the earlier failure stays the cause.
+	go func() { _, _ = io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":4,"method":"ping"}]`+"\n") }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errStdoutBroken) {
+			t.Fatalf("ServeStdio err = %v, want the stdout failure", err)
+		}
+	case <-time.After(testenv.HangTimeout):
+		t.Fatal("ServeStdio did not return after stdout failed")
+	}
+}
+
+func waitClosed(t *testing.T, ch <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(testenv.HangTimeout):
+		t.Fatal(message)
+	}
 }
