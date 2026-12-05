@@ -596,8 +596,17 @@ def wait_for_commit_with_unix_slot_occupied(proof, marker):
         require(reply.get("host", {}).get("ready") is True, "the watcher could not observe a full Unix socket")
         marker.unlink()
         proof.signal_owned(pid, installed_native.process_stamp(pid), signal.SIGCONT)
-        return native_services.wait_for(lambda: proof.trial(result="committed"),
+        return native_services.wait_for(lambda: committed_trial(proof),
                                         "the trial did not commit while the Unix slot was occupied")
+
+
+def committed_trial(proof):
+    record = proof.trial()
+    if not record or not record.get("result"):
+        return None
+    require(record["result"] == "committed",
+            f"the held-slot trial ended in {record['result']}: {record.get('reason', '')}")
+    return record
 
 
 def stopped(pid):

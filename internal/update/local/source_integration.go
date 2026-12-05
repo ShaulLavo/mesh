@@ -44,10 +44,14 @@ func configureFixtureService(unit, target *string) {
 	*unit, *target = name+".service", name
 }
 
-func fixtureWatchPoint(state, point string) {
+func fixtureWatchPoint(state, point string) time.Duration {
 	marker := filepath.Join(state, "update", "pause-"+point)
 	if _, err := os.Stat(marker); err != nil {
-		return
+		return 0
 	}
-	_ = unix.Kill(os.Getpid(), unix.SIGSTOP)
+	start := time.Now()
+	if err := unix.Kill(os.Getpid(), unix.SIGSTOP); err != nil {
+		return 0
+	}
+	return time.Since(start)
 }
