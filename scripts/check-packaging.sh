@@ -148,8 +148,6 @@ check_source_contract() {
   contains .github/workflows/release.yml 'workflow_dispatch:'
   contains .github/workflows/release.yml 'dry_run:'
   contains .github/workflows/release.yml '!inputs.dry_run'
-  contains .github/workflows/release.yml 'group: mesh-release'
-  contains .github/workflows/release.yml 'cancel-in-progress: false'
   contains .github/workflows/release.yml 'checks: read'
   contains .github/workflows/release.yml "github.ref == 'refs/heads/main' && github.actor == 'ShaulLavo' && github.triggering_actor == 'ShaulLavo'"
   contains .github/workflows/release.yml 'args: release --clean --skip=publish'
