@@ -231,3 +231,47 @@ func TestSettleSavedPolicyRejectsFIFO(t *testing.T) {
 		t.Fatal("startup reader accepted a FIFO")
 	}
 }
+
+// The operator's path is opened as given: a search-only parent still works,
+// and a symlinked parent resolves before "..".
+func TestSavedPolicyReadsPathAsGiven(t *testing.T) {
+	root := t.TempDir()
+	parent := filepath.Join(root, "conf")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(parent, "domains.json")
+	consumerGenerationSavePolicy(t, path, editedAfter)
+	if err := os.Chmod(parent, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	if policy, present, err := ReadSavedPolicy(path); err != nil || !present || policy.Digest() != editedAfter.Digest() {
+		t.Fatalf("search-only parent: %+v %v %v", policy, present, err)
+	}
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(root, "real", "nested")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	consumerGenerationSavePolicy(t, filepath.Join(root, "real", "domains.json"), editedBefore)
+	if err := os.Symlink(target, filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+	// Lexical cleaning would read root/domains.json; the kernel reads real/domains.json.
+	consumerGenerationSavePolicy(t, filepath.Join(root, "domains.json"), editedAfter)
+	linked := filepath.Join(root, "link") + "/../domains.json"
+	if policy, present, err := ReadSavedPolicy(linked); err != nil || !present || policy.Digest() != editedBefore.Digest() {
+		t.Fatalf("symlinked parent read another policy: %+v %v %v", policy, present, err)
+	}
+}
+
+func TestSettleSavedPolicyMissingDirectoryIsPending(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing", "domains.json")
+	if err := SettleSavedPolicy(path, editedAfter.Digest()); !errors.Is(err, ErrPublicationPending) {
+		t.Fatalf("missing directory: %v", err)
+	}
+}

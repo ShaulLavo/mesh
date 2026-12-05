@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/netip"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -114,30 +113,28 @@ func Initialize(path string) error {
 }
 
 // loadPolicyFile is the one reader for the operator's domains.json, so startup,
-// publication and settlement accept exactly the same files.
+// publication and settlement accept exactly the same files. It opens the path
+// as given, so the kernel resolves it and only search permission is needed.
 func loadPolicyFile(path string) (Policy, bool, error) {
-	fd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return Policy{}, false, nil
-	}
-	if err != nil {
-		return Policy{}, false, fmt.Errorf("domain policy: open directory: %w", err)
-	}
-	dir := os.NewFile(uintptr(fd), filepath.Dir(path))
-	defer dir.Close() //nolint:errcheck // reading decides the result
-	return loadPolicyAt(dir, filepath.Base(path))
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	return readPolicyFD(fd, path, err)
 }
 
-// loadPolicyAt never blocks: catalog settlement calls it while holding the
-// catalog lock, so a FIFO or device in place of the file is rejected, not read.
-// Permissions are the operator's choice, as at startup.
+// loadPolicyAt reads name through the directory handle that settlement syncs.
 func loadPolicyAt(dir *os.File, name string) (Policy, bool, error) {
 	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
+	return readPolicyFD(fd, name, err)
+}
+
+// readPolicyFD never blocks: catalog settlement reads while holding the
+// catalog lock, so a FIFO or device in place of the file is rejected, not read.
+// Permissions are the operator's choice, as at startup.
+func readPolicyFD(fd int, name string, openErr error) (Policy, bool, error) {
+	if errors.Is(openErr, unix.ENOENT) {
 		return Policy{}, false, nil
 	}
-	if err != nil {
-		return Policy{}, false, fmt.Errorf("domain policy: open: %w", err)
+	if openErr != nil {
+		return Policy{}, false, fmt.Errorf("domain policy: open: %w", openErr)
 	}
 	file := os.NewFile(uintptr(fd), name)
 	defer file.Close() //nolint:errcheck // parsing decides the result

@@ -456,6 +456,9 @@ func validateCatalogPolicy(policy CatalogPolicy) error {
 // Catalog readers use no authority or component writer lock.
 func SettleSavedPolicy(path, digest string) error {
 	fd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return ErrPublicationPending
+	}
 	if err != nil {
 		return fmt.Errorf("open saved policy directory: %w", err)
 	}
