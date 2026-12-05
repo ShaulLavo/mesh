@@ -12,7 +12,6 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
-	"github.com/shaul/mesh/internal/updategate"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -54,9 +53,6 @@ func (l *lifecycle) executionKeyFor(ctx context.Context, request protocol.Contro
 }
 
 func (l *lifecycle) contextExecutionCreate(ctx context.Context, request protocol.Control, journal *execution.Journal, key execution.Key) (protocol.Control, error) {
-	if err := updategate.Check(filepath.Dir(l.sessionsDir)); err != nil {
-		return protocol.Control{}, executionBoundaryError("execution.go contextExecutionCreate", err)
-	}
 	job, err := contextJobRequest(request)
 	if err != nil {
 		return protocol.Control{}, err

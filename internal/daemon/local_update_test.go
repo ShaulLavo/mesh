@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -31,9 +30,10 @@ func TestLocalUpdateRequiresOwnerSocketAndConfiguredInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "mesh-update.pub"), []byte(base64.StdEncoding.EncodeToString(public)), 0600); err != nil {
-		t.Fatal(err)
-	}
+	restore := release.UpdateKey
+	release.UpdateKey = base64.StdEncoding.EncodeToString(public)
+	t.Cleanup(func() { release.UpdateKey = restore })
+	updater = local.New(root, filepath.Join(root, "mesh"), release.Build{Version: "v0.1.1"})
 	response, err := updateCheckResponse(owner, updater, request)
 	if err != nil || response.Type != protocol.TypeUpdateScheduled || response.RequestID != request.RequestID {
 		t.Fatalf("owner update check: %+v %v", response, err)

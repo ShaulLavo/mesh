@@ -22,45 +22,139 @@ const (
 	probeMaxSize = 8 << 10
 )
 
-func (u *Updater) install(ctx context.Context, tag, url string, asset Asset) error {
+func (u *Updater) install(ctx context.Context, tag, url string, asset Asset, lock *os.File) (bool, error) {
 	current, err := os.Lstat(u.executable)
 	if err != nil {
-		return fmt.Errorf("inspect managed Mesh binary: %w", err)
+		return false, fmt.Errorf("inspect managed Mesh binary: %w", err)
 	}
 	if !current.Mode().IsRegular() {
-		return errors.New("Mesh updater requires a regular managed executable")
+		return false, errors.New("Mesh updater requires a regular managed executable")
+	}
+	installed, err := fileDigest(u.executable)
+	if err != nil {
+		return false, err
+	}
+	if installed != u.build.Digest {
+		return false, errors.New("the installed Mesh binary changed; restart the Mesh daemon before updating")
 	}
 	stage := u.executable + ".update-candidate"
 	previous := u.executable + ".update-previous"
 	if err := clearStage(stage, previous); err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = clearStage(stage, previous) }()
 	if err := u.stage(ctx, url+asset.Filename, stage, asset, current.Mode().Perm()); err != nil {
-		return err
+		return false, err
 	}
-	if err := probeCandidate(ctx, tag, stage, asset); err != nil {
-		return err
+	candidate, err := probeCandidate(ctx, tag, stage, asset)
+	if err != nil {
+		return false, err
+	}
+	if candidate.WorkerProtocol != u.build.WorkerProtocol {
+		return false, errors.New("Mesh update changes the worker protocol; install it manually after stopping sessions")
+	}
+	if candidate.StateVersion < u.build.StateVersion {
+		return false, errors.New("Mesh update would downgrade the state schema")
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("cancel Mesh update: %w", err)
+		return false, fmt.Errorf("cancel Mesh update: %w", err)
 	}
-	if err := os.Link(u.executable, previous); err != nil {
+	if err := preserveExecutable(u.executable, previous); err != nil {
+		return false, err
+	}
+	record := trialRecord{
+		UpdateStatus: release.UpdateStatus{Phase: armed, Tag: tag},
+		From:         image(u.build), To: image(candidate), Deadline: time.Now().Add(updateTiming().deadline),
+	}
+	return u.activate(ctx, lock, stage, record)
+}
+
+func preserveExecutable(executable, temporary string) error {
+	if err := os.Link(executable, temporary); err != nil {
 		return fmt.Errorf("preserve previous Mesh executable: %w", err)
 	}
-	if err := os.Rename(previous, u.executable+".previous"); err != nil {
+	if err := os.Rename(temporary, executable+".previous"); err != nil {
 		return fmt.Errorf("publish previous Mesh executable: %w", err)
 	}
+	return syncParent(executable)
+}
+
+func (u *Updater) activate(ctx context.Context, lock *os.File, stage string, record trialRecord) (bool, error) {
+	handoff, err := u.launch(ctx, record, lock)
+	if err != nil {
+		return false, err
+	}
+	record, err = readTrial(u.stateDir)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = os.Rename(stage, u.executable)
+	}
+	if err != nil {
+		_ = handoff.Close()
+		return false, fmt.Errorf("activate verified Mesh executable: %w", err)
+	}
+	// Keep the lifetime pipe open until the updating daemon exits. A watcher
+	// must not interpret an updater paused before the rename as dead.
+	u.handoff = handoff
 	if err := syncParent(u.executable); err != nil {
-		return err
+		return true, err
 	}
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("cancel Mesh update before activation: %w", err)
+	record.Phase = trial
+	record.Deadline = time.Now().Add(updateTiming().deadline)
+	return true, writeTrial(u.stateDir, record)
+}
+
+func (u *Updater) armWatcher(ctx context.Context, r trialRecord, lock *os.File) (*os.File, error) {
+	read, write, err := os.Pipe()
+	if err != nil {
+		return nil, fmt.Errorf("open Mesh update handoff: %w", err)
 	}
-	if err := os.Rename(stage, u.executable); err != nil {
-		return fmt.Errorf("activate verified Mesh executable: %w", err)
+	defer read.Close() //nolint:errcheck // supervisor holds the read side
+	if err := writeTrial(u.stateDir, r); err != nil {
+		_ = write.Close()
+		return nil, errors.Join(err, clearTrial(u.stateDir))
 	}
-	return nil
+	process, err := startWatcher(u.stateDir, u.executable, lock, read)
+	if err != nil {
+		_ = write.Close()
+		return nil, errors.Join(err, clearTrial(u.stateDir))
+	}
+	exited := make(chan struct{})
+	go func() {
+		_, _ = process.Wait()
+		close(exited)
+	}()
+	if err := waitForWatcher(ctx, u.stateDir, exited); err != nil {
+		_ = write.Close()
+		return nil, err
+	}
+	fixtureWatchPoint(u.stateDir, "armed")
+	return write, nil
+}
+
+func waitForWatcher(ctx context.Context, state string, exited <-chan struct{}) error {
+	ctx, cancel := context.WithTimeout(ctx, probeBudget)
+	defer cancel()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		r, err := readTrial(state)
+		if err != nil {
+			return err
+		}
+		if r.Phase == armed && r.WatcherPID != 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("Mesh update watcher did not acknowledge: %w", ctx.Err())
+		case <-exited:
+			return errors.New("Mesh update watcher exited before acknowledging")
+		case <-ticker.C:
+		}
+	}
 }
 
 func clearStage(names ...string) error {
@@ -130,7 +224,7 @@ func (p *probeOutput) Write(data []byte) (int, error) {
 	return n, nil
 }
 
-func probeCandidate(ctx context.Context, tag, path string, asset Asset) error {
+func probeCandidate(ctx context.Context, tag, path string, asset Asset) (release.Build, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "version", "--json") //nolint:gosec // path contains the verified signed executable
@@ -138,25 +232,16 @@ func probeCandidate(ctx context.Context, tag, path string, asset Asset) error {
 	var output probeOutput
 	cmd.Stdout = &output
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("probe verified Mesh version: %w", err)
+		return release.Build{}, fmt.Errorf("probe verified Mesh version: %w", err)
 	}
 	var build release.Build
 	if err := json.Unmarshal(output.buffer.Bytes(), &build); err != nil {
-		return fmt.Errorf("decode verified Mesh version: %w", err)
+		return release.Build{}, fmt.Errorf("decode verified Mesh version: %w", err)
 	}
 	if build.Version != tag || build.Platform != asset.Platform || build.Digest != asset.SHA256 || build.Modified {
-		return errors.New("verified Mesh binary reported a different release identity")
+		return release.Build{}, errors.New("verified Mesh binary reported a different release identity")
 	}
-	return nil
-}
-
-func (u *Updater) syncReplacement() (bool, error) {
-	if err := syncParent(u.executable); err != nil {
-		return false, err
-	}
-	u.waitingForSync = false
-	u.restartReady = true
-	return true, nil
+	return build, nil
 }
 
 func syncParent(executable string) error {

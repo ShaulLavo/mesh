@@ -29,7 +29,6 @@ import (
 	terminalstate "github.com/shaul/mesh/internal/terminal"
 	"github.com/shaul/mesh/internal/terminfo"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/updategate"
 	"github.com/shaul/mesh/internal/wake"
 	"github.com/shaul/mesh/internal/worker"
 )
@@ -66,6 +65,8 @@ type lifecycleConfig struct {
 }
 
 type lifecycle struct {
+	ready            func() bool
+	updateStatus     func() *release.UpdateStatus
 	executionOnce    sync.Once
 	execution        *execution.Journal
 	executionErr     error
@@ -280,9 +281,6 @@ func (l *lifecycle) HandleControl(ctx context.Context, request protocol.Control)
 	if request.Type == protocol.TypeCreate || request.Type == protocol.TypeRecover {
 		if err := terminfo.Install(ctx, request.Term, request.Terminfo); err != nil {
 			return protocol.Control{}, true, fmt.Errorf("daemon: prepare terminal: %w", err)
-		}
-		if err := updategate.Check(filepath.Dir(l.sessionsDir)); err != nil {
-			return protocol.Control{}, true, err
 		}
 	}
 	if request.HumanSessionOnly {
@@ -668,6 +666,13 @@ func (l *lifecycle) hostInfo(request protocol.Control) (protocol.Control, error)
 		return protocol.Control{}, err
 	}
 	host := l.withWakeInfo(l.declaredHostInfo())
+	if l.ready != nil {
+		ready := l.ready()
+		host.Ready = &ready
+	}
+	if l.updateStatus != nil {
+		host.Update = l.updateStatus()
+	}
 	return protocol.Control{Type: protocol.TypeHostInfoResult, RequestID: request.RequestID, Host: &host}, nil
 }
 

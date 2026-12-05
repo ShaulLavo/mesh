@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/shaul/mesh/internal/paths"
 	meshrelease "github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/update/local"
 )
@@ -119,11 +118,7 @@ func normalizeReleaseOptions(selection binarySelection) (releaseOptions, error) 
 			return releaseOptions{}, err
 		}
 	}
-	state, err := paths.StateDirPath()
-	if err != nil {
-		return releaseOptions{}, fmt.Errorf("locate the Mesh release public key: %w", err)
-	}
-	public, err := local.ReadPublicKey(state)
+	public, err := local.TrustedKey()
 	if err != nil {
 		return releaseOptions{}, fmt.Errorf("read the Mesh release public key: %w", err)
 	}

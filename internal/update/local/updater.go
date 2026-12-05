@@ -16,13 +16,11 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/release"
-	"github.com/shaul/mesh/internal/updategate"
 )
 
 const (
 	latestReleaseURL = "https://api.github.com/repos/" + Project + "/releases/latest"
 	downloadBaseURL  = "https://github.com/" + Project + "/releases/download/"
-	publicKeyFile    = "mesh-update.pub"
 	maxManifestSize  = 16 << 10
 	maxLatestSize    = 256 << 10
 	checkBudget      = 3 * time.Minute
@@ -33,14 +31,16 @@ type Updater struct {
 	executable string
 	stateDir   string
 	build      release.Build
+	key        ed25519.PublicKey
+	keyErr     error
 	http       *http.Client
 	latestURL  string
 	assetBase  string
 	requests   chan struct{}
 
-	mu             sync.Mutex
-	waitingForSync bool
-	restartReady   bool
+	mu      sync.Mutex
+	handoff *os.File
+	launch  func(context.Context, trialRecord, *os.File) (*os.File, error)
 }
 
 // ManagedExecutable identifies the running command in the installer-owned directory.
@@ -90,23 +90,31 @@ func New(stateDir, executable string, build release.Build) *Updater {
 		assetBase:  downloadBaseURL,
 		requests:   make(chan struct{}, 1),
 	}
+	if isStableTag(build.Version) && !build.Modified {
+		u.key, u.keyErr = TrustedKey()
+	}
+	u.launch = u.armWatcher
 	configureFixtureSource(u)
 	return u
 }
 
+func (u *Updater) Resume() error { return Resume(u.stateDir, u.executable) }
+
+func (u *Updater) Status() *release.UpdateStatus { return Status(u.stateDir) }
+
 // CanRequest reports why this installation cannot run a signed update check.
 func (u *Updater) CanRequest() error {
-	if err := updategate.Check(u.stateDir); err != nil {
-		return fmt.Errorf("check bridge activation: %w", err)
+	if u.keyErr != nil {
+		return u.keyErr
 	}
-	key, err := u.readKey()
-	if err != nil {
-		return err
+	if u.key == nil {
+		return errors.New("only stable Mesh release builds carry the update key; install a release to update")
 	}
-	if key == nil {
-		return errors.New("a stable Mesh build and the owner's mesh-update.pub file are required")
+	record, err := readTrial(u.stateDir)
+	if err == nil && record.Phase != "" {
+		return errUpdateBusy
 	}
-	return nil
+	return err
 }
 
 // Request schedules the same check as polling. The local control can reply
@@ -139,29 +147,32 @@ func (u *Updater) Run(ctx context.Context, report func(error), restart func()) {
 	}
 }
 
-// Check serializes publication and reports true once the replacement's name
-// is durable. If its final barrier fails, the next check retries that barrier.
+// Check reports whether the managed binary was replaced. Once it is replaced,
+// the daemon must restart even if a final write fails. The watcher can recover it.
 func (u *Updater) Check(ctx context.Context) (bool, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.restartReady {
+	if u.handoff != nil {
 		return false, nil
 	}
-	if u.waitingForSync {
-		return u.syncReplacement()
+	if u.key == nil || u.keyErr != nil {
+		return false, u.keyErr
 	}
-	if err := updategate.Check(u.stateDir); err != nil {
-		if errors.Is(err, updategate.ErrUpdating) {
-			return false, nil
-		}
-		return false, fmt.Errorf("check bridge activation: %w", err)
+	lock, err := lockExecutable(u.executable)
+	if errors.Is(err, errUpdateBusy) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close() //nolint:errcheck // the watcher keeps its own descriptor after handoff
+	record, err := readTrial(u.stateDir)
+	if err != nil || record.Phase != "" {
+		return false, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkBudget)
 	defer cancel()
-	public, err := u.readKey()
-	if err != nil || public == nil {
-		return false, err
-	}
+	public := u.key
 	tag, err := u.latest(ctx)
 	if err != nil {
 		return false, err
@@ -170,7 +181,7 @@ func (u *Updater) Check(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("compare Mesh update tag: %w", err)
 	}
-	if order <= 0 {
+	if order <= 0 || record.Tag == tag && (record.Result == rolledBack || record.Result == failed) {
 		return false, nil
 	}
 	url := u.assetBase + tag + "/"
@@ -182,40 +193,26 @@ func (u *Updater) Check(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := u.install(ctx, tag, url, asset); err != nil {
-		return false, err
-	}
-	u.waitingForSync = true
-	return u.syncReplacement()
+	return u.install(ctx, tag, url, asset, lock)
 }
 
-func (u *Updater) readKey() (ed25519.PublicKey, error) {
-	if !isStableTag(u.build.Version) || u.build.Modified {
+// TrustedKey returns the release key embedded in this binary, or nil for a
+// build linked without one.
+func TrustedKey() (ed25519.PublicKey, error) {
+	if release.UpdateKey == "" {
 		return nil, nil
 	}
-	return ReadPublicKey(u.stateDir)
-}
-
-func ReadPublicKey(stateDir string) (ed25519.PublicKey, error) {
-	f, err := os.Open(filepath.Join(stateDir, publicKeyFile)) //nolint:gosec // the key has a fixed basename in the owner-managed local state root
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
+	key, err := ParsePublicKey(release.UpdateKey)
 	if err != nil {
-		return nil, fmt.Errorf("open update public key: %w", err)
+		return nil, fmt.Errorf("embedded update key: %w", err)
 	}
-	defer func() { _ = f.Close() }()
-	data, err := readAtMost(f, 128)
-	if err != nil {
-		return nil, err
-	}
-	return ParsePublicKey(string(data))
+	return key, nil
 }
 
 func ParsePublicKey(value string) (ed25519.PublicKey, error) {
 	key, err := base64.StdEncoding.Strict().DecodeString(strings.TrimSpace(value))
 	if err != nil || len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("mesh-update.pub must contain one base64 Ed25519 public key")
+		return nil, errors.New("the update key must be one base64 Ed25519 public key")
 	}
 	return ed25519.PublicKey(key), nil
 }

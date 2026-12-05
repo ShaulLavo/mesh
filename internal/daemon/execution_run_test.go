@@ -18,7 +18,6 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/updategate"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -521,13 +520,9 @@ func TestRunInvalidFrameRacingTheCommitKeepsItsError(t *testing.T) {
 // client can tell it from an unknown outcome.
 func TestRunRefusalWithoutASpecificCodeIsStillCoded(t *testing.T) {
 	f := newRunFixture(t)
-	gate := updategate.Path(filepath.Dir(f.l.sessionsDir))
-	if err := os.MkdirAll(gate, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	reply := f.call(f.request("true"))
-	if code := runCode(t, reply); code != stateUnavailableCode || reply.Message == "" {
-		t.Fatalf("unreadable update gate = %+v", reply)
+	reply := runErrorReply(f.request("true"), errors.New("unreadable state"))
+	if reply.ErrorCode != stateUnavailableCode || reply.Message == "" {
+		t.Fatalf("uncoded refusal = %+v", reply)
 	}
 }
 

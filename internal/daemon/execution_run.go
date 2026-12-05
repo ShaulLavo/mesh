@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -20,7 +19,6 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/updategate"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -390,11 +388,7 @@ func (l *lifecycle) admitRunCaller(ctx context.Context, request protocol.Control
 	if request.ExecutionContext == nil || !protocol.ValidContextID(request.ExecutionContext.ContextID) {
 		return appcaller.Caller{}, contextUsage("execution.run needs executionContext.contextId")
 	}
-	return caller, l.updateGate()
-}
-
-func (l *lifecycle) updateGate() error {
-	return executionBoundaryError("execution.run update gate", updategate.Check(filepath.Dir(l.sessionsDir)))
+	return caller, nil
 }
 
 // runJobRequest validates the caller's part of a run exactly as a context
@@ -454,10 +448,7 @@ func startRunCommand(path string, intent execution.Intent, env []string, request
 }
 
 func (l *lifecycle) runAdmission(ctx context.Context) error {
-	if err := workerExecutionAdmission(ctx); err != nil {
-		return err
-	}
-	return l.updateGate()
+	return workerExecutionAdmission(ctx)
 }
 
 func runPrincipal(ctx context.Context) string {
@@ -499,8 +490,7 @@ func wireRunStream(s oneshot.Stream) protocol.ExecutionRunStream {
 
 // runErrorReply always carries a code: a client treats a run reply it
 // cannot classify as an unknown outcome, so a refusal must say it is one.
-// Anything not more specific, such as an unreadable update gate, is
-// state.unavailable.
+// Anything not more specific is state.unavailable.
 func runErrorReply(request protocol.Control, err error) protocol.Control {
 	reply := clientRequestError(request, err)
 	if code := runErrorCode(err); code != "" {

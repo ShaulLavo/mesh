@@ -13,7 +13,6 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/transport"
-	"github.com/shaul/mesh/internal/updategate"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -74,9 +73,6 @@ func (l *lifecycle) executionControl(ctx context.Context, request protocol.Contr
 	return l.withInlineResult(ctx, request, response, err)
 }
 func (l *lifecycle) executionCreateControl(ctx context.Context, request protocol.Control, journal *execution.Journal, key execution.Key) (protocol.Control, error) {
-	if err := updategate.Check(filepath.Dir(l.sessionsDir)); err != nil {
-		return protocol.Control{}, executionBoundaryError("execution.go executionControl", err)
-	}
 	if request.ExecutionKind != execution.KindPTY && request.ExecutionKind != execution.KindPipe {
 		return protocol.Control{}, &protocol.ExecutionValidationError{Err: fmt.Errorf("execution: choose kind pty or pipe")}
 	}

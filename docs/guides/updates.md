@@ -1,25 +1,24 @@
 # Update Mesh
 
 The managed Mesh daemon checks GitHub for the latest stable release at startup
-and once an hour. On the machine you want to update, run:
+and once an hour. Run `mesh update` on the machine you want to check now.
 
-```sh
-mesh update
-```
+The daemon uses its embedded Ed25519 public key to verify the release manifest.
+It checks the downloaded executable against the manifest and confirms the
+candidate can use the existing worker protocol and state schema.
 
-The command asks the local daemon to check now. The daemon uses the owner's
-Ed25519 public key in `mesh-update.pub` under the Mesh state directory
-(`~/.local/state/mesh` by default). It verifies the signed release manifest and
-the exact bytes of the binary for its platform before installing it.
+During the trial, systemd or launchd restarts the daemon. Detached workers
+keep running and clients can reconnect to the same sessions. The update
+commits after the new daemon answers with all configured listeners ready
+for one minute.
 
-Systemd or launchd restarts the daemon after installation. Detached workers
-keep running, and clients can reconnect to their sessions. The previous binary
-remains beside the managed executable as `mesh.previous`. Use it for recovery
-only if it supports the current database schema.
+Run `mesh inspect HOST --json` to see the trial phase or result under
+`data.host.update`. If the daemon cannot answer, the local record is
+`update/trial.json` under the Mesh state directory
+(`~/.local/state/mesh` by default).
 
-The local dashboard reads its feed settings from `hosts.json`. Private domain
-policy comes from `domains.json`. See the [deployment domain reference](../reference/deployment-domains.md)
-for domain settings.
-
-Fleet maintainers can follow the [final legacy bridge procedure](../../scripts/fixtures/legacy-bridge/README.md)
-before publishing a signed successor.
+If a same-schema update fails, Mesh restores the previous executable,
+restarts the service, and skips the failed tag on the next check. An update
+that raises the state schema stays installed after a failed trial and needs
+a newer build or manual recovery. The previous executable is kept as
+`mesh.previous` beside the managed binary.

@@ -13,8 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-
-	"github.com/shaul/mesh/internal/updategate"
 )
 
 // The pre-policy releases served this namespace. It is used only when an
@@ -76,7 +74,7 @@ func prepareCatalogGeneration(path, stateDir string, policy Policy) error {
 	ctx, cancel := context.WithTimeout(context.Background(), editedPolicyWait)
 	defer cancel()
 	for {
-		err := WithCatalogGate(ctx, stateDir, func(gate *CatalogGate) error { return prepareSavedPolicy(gate, path, stateDir, policy) })
+		err := WithCatalogGate(ctx, stateDir, func(gate *CatalogGate) error { return prepareSavedPolicy(gate, path, policy) })
 		if !errors.Is(err, ErrPolicyLockBusy) || ctx.Err() != nil {
 			if err != nil {
 				return fmt.Errorf("publish edited domain policy: %w", err)
@@ -86,17 +84,9 @@ func prepareCatalogGeneration(path, stateDir string, policy Policy) error {
 	}
 }
 
-// Only the policy still saved is published, and never once an update owns the
-// state directory. A process that loaded an older file keeps its stale token and
-// reports the change instead of fencing the newer one.
-func prepareSavedPolicy(gate *CatalogGate, path, stateDir string, policy Policy) error {
-	err := updategate.Check(stateDir)
-	if errors.Is(err, updategate.ErrUpdating) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read update activation fence: %w", err)
-	}
+// Only the policy still saved is published. A process that loaded an older file
+// keeps its stale token and reports the change instead of fencing the newer one.
+func prepareSavedPolicy(gate *CatalogGate, path string, policy Policy) error {
 	saved, present, err := loadPolicyFile(path)
 	if err != nil {
 		return err

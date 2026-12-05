@@ -102,6 +102,7 @@ type listenerConfig struct {
 	shutdownTimeout            time.Duration
 	reporter                   *errorReporter
 	ready                      func(context.Context) error
+	readiness                  *daemonReadiness
 	sshConfigs                 []sshd.Config
 	serveSSH                   func(context.Context, sshd.Config) error
 }
@@ -210,7 +211,9 @@ func serveBoundListeners(
 	fatal := make(chan error, 1)
 
 	listenerWG.Go(func() {
-		if acceptErr := serveUnixConnections(ctx, unixListener, connections); acceptErr != nil {
+		listener, stop := normalized.readiness.listener(unixListener)
+		defer stop()
+		if acceptErr := serveUnixConnections(ctx, listener, connections); acceptErr != nil {
 			select {
 			case fatal <- acceptErr:
 			default:
@@ -220,7 +223,9 @@ func serveBoundListeners(
 	for _, listener := range tailnetListeners {
 		listener := listener
 		listenerWG.Go(func() {
-			serveErr := server.Serve(listener)
+			observed, stop := normalized.readiness.listener(listener)
+			defer stop()
+			serveErr := server.Serve(observed)
 			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && ctx.Err() == nil {
 				normalized.reporter.report(fmt.Errorf("daemon: serve WebSocket on %s: %w", listener.Addr(), serveErr))
 			}
@@ -228,7 +233,9 @@ func serveBoundListeners(
 	}
 	if httpsServer != nil {
 		listenerWG.Go(func() {
-			serveErr := httpsServer.ServeTLS(httpsListener, "", "")
+			observed, stop := normalized.readiness.listener(httpsListener)
+			defer stop()
+			serveErr := httpsServer.ServeTLS(observed, "", "")
 			if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) && ctx.Err() == nil {
 				select {
 				case fatal <- fmt.Errorf("daemon: serve HTTPS on %s: %w", httpsListener.Addr(), serveErr):
@@ -240,6 +247,11 @@ func serveBoundListeners(
 	for _, sshConfig := range normalized.sshConfigs {
 		sshConfig := sshConfig
 		listenerWG.Go(func() {
+			if normalized.readiness != nil {
+				start, stop := normalized.readiness.check()
+				defer stop()
+				sshConfig.Ready = start
+			}
 			serveErr := normalized.serveSSH(ctx, sshConfig)
 			if ctx.Err() != nil {
 				return

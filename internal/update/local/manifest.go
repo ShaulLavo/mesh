@@ -21,10 +21,12 @@ const (
 	maxBinarySize = 128 << 20
 )
 
+const linuxPlatform = "linux"
+
 var assetNames = map[release.Platform]string{
-	{OS: "darwin", Arch: "arm64"}: "mesh-darwin-arm64",
-	{OS: "linux", Arch: "amd64"}:  "mesh-linux-amd64",
-	{OS: "linux", Arch: "arm64"}:  "mesh-linux-arm64",
+	{OS: "darwin", Arch: "arm64"}:      "mesh-darwin-arm64",
+	{OS: linuxPlatform, Arch: "amd64"}: "mesh-linux-amd64",
+	{OS: linuxPlatform, Arch: "arm64"}: "mesh-linux-arm64",
 }
 
 // Manifest binds release assets to the stable GitHub tag announced for Mesh.

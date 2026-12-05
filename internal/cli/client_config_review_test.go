@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/shaul/mesh/internal/identity"
-	"github.com/shaul/mesh/internal/updategate"
 )
 
 func TestClientRetirementRejectsCaseFoldAmbiguity(t *testing.T) {
@@ -128,34 +127,10 @@ func TestClientRetirementCurrentBookIgnoresUnrelatedUpdateError(t *testing.T) {
 	}
 }
 
-func TestClientRetirementWaitsForBridgeSettlement(t *testing.T) {
-	before := obsoleteConfigFixture()
-	path := writeClientConfigFixture(t, before)
-	state := t.TempDir()
-	t.Setenv("MESH_STATE_DIR", state)
-	writeBridgeGate(t, state)
-	if _, _, err := executeCommand(t, Dependencies{}, "shell-init", "bash"); err != nil {
-		t.Fatal(err)
-	}
-	if after, err := readClientConfigTestFile(path); err != nil || !bytes.Equal(before, after) {
-		t.Fatalf("configuration changed during bridge validation: %v", err)
-	}
-	if err := os.Remove(updategate.Path(state)); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := executeCommand(t, Dependencies{}, "shell-init", "bash"); err != nil {
-		t.Fatal(err)
-	}
-	if after, err := readClientConfigTestFile(path); err != nil || bytes.Contains(after, []byte(`"alias"`)) {
-		t.Fatalf("settled bridge retained obsolete configuration: %v", err)
-	}
-}
-
 func TestClientMetadataNeverRetiresDuringValidation(t *testing.T) {
 	path := writeClientConfigFixture(t, obsoleteConfigFixture())
 	state := t.TempDir()
 	t.Setenv("MESH_STATE_DIR", state)
-	writeBridgeGate(t, state)
 	if _, _, err := executeCommand(t, Dependencies{}, "version", "--json"); err != nil {
 		t.Fatal(err)
 	}

@@ -92,6 +92,7 @@ grep -Fq 'Mesh updates do not maintain this copy' "$run_root/install-diagnostics
 cmp -s "$MESH" "$install_bin/mesh"
 test "$(stat -c '%a' "$install_bin")" = 755
 unit=$install_home/.config/systemd/user/mesh.service
+grep -Fqx "ExecStartPre=$install_bin/mesh update-watch --resume" "$unit"
 grep -Fqx "ExecStart=$install_bin/mesh daemon --tailnet-port=7337 --ssh-port=2222 --websocket-path=/mesh" "$unit"
 grep -Fqx 'KillMode=process' "$unit"
 grep -Fqx "Environment=PATH=$install_bin:/usr/local/bin:/usr/bin:/bin" "$unit"
@@ -246,7 +247,8 @@ if grep -Eq 'bootout|bootstrap' "$launch_log"; then
   exit 1
 fi
 plist=$hostile_home/Library/LaunchAgents/dev.shaulavo.mesh.plist
-grep -Fq "PATH=&quot;$darwin_bin:\$PATH&quot; exec" "$plist"
+grep -Fq "export PATH=&quot;$darwin_bin:\$PATH&quot;; &quot;$darwin_bin/mesh&quot; update-watch --resume" "$plist"
+grep -Fq "exec &quot;$darwin_bin/mesh&quot; daemon" "$plist"
 grep -Fq '${HOME}/.local/state/mesh/daemon.log' "$plist"
 if grep -Fq 'darwin&home' "$plist"; then
   echo 'FAIL: hostile HOME was injected into the launchd plist' >&2

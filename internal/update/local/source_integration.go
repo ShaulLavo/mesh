@@ -6,6 +6,10 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"path/filepath"
+	"time"
+
+	"golang.org/x/sys/unix"
 	"strings"
 )
 
@@ -20,4 +24,27 @@ func configureFixtureSource(u *Updater) {
 	}
 	prefix := strings.TrimSuffix(base.String(), "/")
 	u.latestURL, u.assetBase = prefix+"/latest", prefix+"/download/"
+}
+
+func configureFixtureTiming(t *trialTiming) {
+	if os.Getenv("MESH_TEST_UPDATE_TRIAL") == "" {
+		return
+	}
+	t.deadline, t.soak, t.sample = 25*time.Second, 2*time.Second, 100*time.Millisecond
+}
+
+func configureFixtureService(unit, target *string) {
+	name := os.Getenv("MESH_TEST_UPDATE_TRIAL")
+	if !strings.HasPrefix(name, "mesh-signed-proof-") || strings.ContainsAny(name, "/\\") {
+		return
+	}
+	*unit, *target = name+".service", name
+}
+
+func fixtureWatchPoint(state, point string) {
+	marker := filepath.Join(state, "update", "pause-"+point)
+	if _, err := os.Stat(marker); err != nil {
+		return
+	}
+	_ = unix.Kill(os.Getpid(), unix.SIGSTOP)
 }

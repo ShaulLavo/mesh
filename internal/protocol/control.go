@@ -163,6 +163,9 @@ type HostInfo struct {
 	TailscaleName             string         `json:"tailscaleName,omitempty"`
 	PrivateName               string         `json:"privateName,omitempty"`
 	Wake                      *wake.Grant    `json:"wake,omitempty"`
+
+	Ready  *bool                 `json:"ready,omitempty"`
+	Update *release.UpdateStatus `json:"update,omitempty"`
 }
 
 // ServiceInfo is the transport representation of one origin service and its

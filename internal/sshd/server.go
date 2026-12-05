@@ -104,6 +104,7 @@ type boundedListener struct {
 	conns    map[*boundedConn]struct{}
 	closed   bool
 	once     sync.Once
+	ready    func()
 	closeErr error
 }
 
@@ -119,6 +120,10 @@ func newBoundedListener(listener net.Listener, maximum int) *boundedListener {
 }
 
 func (l *boundedListener) Accept() (net.Conn, error) {
+	if l.ready != nil {
+		l.ready()
+		l.ready = nil
+	}
 	for {
 		conn, err := l.Listener.Accept()
 		if err != nil {
@@ -178,6 +183,7 @@ type Config struct {
 	Addr            string
 	Handler         SessionHandler
 	Services        *serve.Registry
+	Ready           func()
 }
 
 type normalizedConfig struct {
@@ -219,6 +225,7 @@ func Serve(ctx context.Context, cfg Config, opts ...charmssh.Option) error {
 	}
 
 	bounded := newBoundedListener(listener, maximumConnections)
+	bounded.ready = cfg.Ready
 	shutdownDone := make(chan struct{})
 	stopShutdown := context.AfterFunc(ctx, func() {
 		defer close(shutdownDone)
