@@ -64,10 +64,7 @@ func TestWatcherHealthAnswersWhenOnlyUnixSlotIsTaken(t *testing.T) {
 		return nil
 	})
 	group.limit = 1
-	group.updateHealth = func(req protocol.Control) (protocol.Control, error) {
-		ready := true
-		return protocol.Control{Type: protocol.TypeHostInfoResult, RequestID: req.RequestID, Host: &protocol.HostInfo{Ready: &ready}}, nil
-	}
+	group.updateHealth = updateHealthSnapshot(func() bool { return true })
 	done := make(chan error, 1)
 	go func() { done <- serveUnixConnections(ctx, listener, group) }()
 	defer func() {
@@ -98,8 +95,12 @@ func TestWatcherHealthAnswersWhenOnlyUnixSlotIsTaken(t *testing.T) {
 	if reply := reader(protocol.TypeUpdateCheck, protocol.UpdateHealthRequestID); reply.Type != protocol.TypeError {
 		t.Fatalf("update mutation bypassed the occupied slot: %s", reply.Type)
 	}
-	if reply := reader(protocol.TypeHostInfo, protocol.UpdateHealthRequestID); reply.Host == nil || reply.Host.Ready == nil || !*reply.Host.Ready {
+	reply := reader(protocol.TypeHostInfo, protocol.UpdateHealthRequestID)
+	if reply.Host == nil || reply.Host.Ready == nil || !*reply.Host.Ready {
 		t.Fatalf("one-shot health request was starved: %s", reply.Type)
+	}
+	if reply.Host.Build == nil || reply.Host.Build.Digest == "" || reply.Host.Build.Digest != release.Current().Digest || reply.Host.MachineName != "" || reply.Host.Update != nil {
+		t.Fatal("overflow health reply must contain the running build identity and no mutable host details")
 	}
 }
 

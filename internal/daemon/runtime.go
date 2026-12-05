@@ -104,7 +104,7 @@ type listenerConfig struct {
 	ready                      func(context.Context) error
 	readiness                  *daemonReadiness
 	httpsProbeName             string
-	updateHealth               func(protocol.Control) (protocol.Control, error)
+	updateHealth               func() protocol.HostInfo
 	sshConfigs                 []sshd.Config
 	serveSSH                   func(context.Context, sshd.Config) error
 }
@@ -290,10 +290,8 @@ func startPrivateHTTPS(ctx context.Context, cfg listenerConfig, listener net.Lis
 	if listener == nil {
 		return nil
 	}
-	addr := listener.Addr()
-	var local *localHTTPSListener
 	if cfg.readiness != nil {
-		local = cfg.readiness.addHTTPSProbe(ctx, addr, cfg.httpsProbeName, cfg.httpsProxyProtocol)
+		cfg.readiness.addHTTPSProbe(listener.Addr().String(), cfg.httpsProbeName, cfg.httpsProxyProtocol)
 	}
 	if cfg.httpsProxyProtocol {
 		listener = tailnet.ProxyListener{Listener: listener, AllowedUIDs: cfg.proxyForwarderUIDs}
@@ -311,9 +309,6 @@ func startPrivateHTTPS(ctx context.Context, cfg listenerConfig, listener net.Lis
 		defer stop()
 		servePrivateHTTPS(ctx, server, observed, fatal)
 	})
-	if local != nil {
-		group.Go(func() { servePrivateHTTPS(ctx, server, local, fatal) })
-	}
 	return server
 }
 
@@ -618,7 +613,7 @@ func serveUnixConnections(ctx context.Context, listener net.Listener, connection
 
 type connectionGroup struct {
 	handler      transport.Handler
-	updateHealth func(protocol.Control) (protocol.Control, error)
+	updateHealth func() protocol.HostInfo
 	name         string
 	limit        int
 	mu           sync.Mutex
@@ -634,7 +629,7 @@ func newConnectionGroup(handler transport.Handler) *connectionGroup {
 
 // Refusals read one request so older clients receive their matching error.
 // A deadline bounds this work without allocating another handler goroutine.
-func refuseUnixConnection(stream net.Conn, conn transport.Conn, refusal error, health func(protocol.Control) (protocol.Control, error)) {
+func refuseUnixConnection(stream net.Conn, conn transport.Conn, refusal error, health func() protocol.HostInfo) {
 	defer conn.Close() //nolint:errcheck // refused socket is disposable
 	_ = stream.SetDeadline(time.Now().Add(connectionRefusalTimeout))
 	frame, err := conn.ReadFrame()
@@ -650,9 +645,8 @@ func refuseUnixConnection(stream net.Conn, conn transport.Conn, refusal error, h
 	// The accept loop still bounds refused connections and never admits a relay.
 	if health != nil && request.Type == protocol.TypeHostInfo && request.RequestID == protocol.UpdateHealthRequestID {
 		_ = stream.SetDeadline(time.Now().Add(listenerProbeBudget + connectionRefusalTimeout))
-		if observed, err := health(request); err == nil {
-			reply = observed
-		}
+		observed := health()
+		reply = protocol.Control{Type: protocol.TypeHostInfoResult, RequestID: request.RequestID, Host: &observed}
 	}
 	payload, err := reply.Encode()
 	if err == nil {

@@ -15,7 +15,7 @@ func TestHTTPSReadinessRequiresAnActualBoundReply(t *testing.T) {
 	t.Run("direct HTTPS reply", func(t *testing.T) {
 		server := httptest.NewTLSServer(serviceOnlyHTTPSHandler(listenerConfig{}))
 		defer server.Close()
-		if !respondsOnHTTPS(t.Context(), httpsTestAuthority, testHTTPSDial(server.Listener.Addr())) {
+		if !respondsOnHTTPS(t.Context(), server.Listener.Addr().String(), httpsTestAuthority, false) {
 			t.Fatal("the actual HTTPS refusal did not satisfy readiness")
 		}
 	})
@@ -26,13 +26,23 @@ func TestHTTPSReadinessRequiresAnActualBoundReply(t *testing.T) {
 		defer server.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), listenerProbeBudget)
 		defer cancel()
-		if respondsOnHTTPS(ctx, httpsTestAuthority, testHTTPSDial(server.Listener.Addr())) {
+		if respondsOnHTTPS(ctx, server.Listener.Addr().String(), httpsTestAuthority, false) {
 			t.Fatal("a TLS listener that never answered HTTP passed readiness")
 		}
 	})
 }
 
 func TestProxiedHTTPSReadinessUsesRealSocketAndPreservesForwarderTrust(t *testing.T) {
+	t.Run("authorized forwarder", func(t *testing.T) {
+		testProxiedHTTPSReadiness(t, []uint32{proxyTestUID(t)}, true)
+	})
+	t.Run("no authorized forwarders", func(t *testing.T) {
+		testProxiedHTTPSReadiness(t, nil, false)
+	})
+}
+
+func testProxiedHTTPSReadiness(t *testing.T, forwarders []uint32, ready bool) {
+	t.Helper()
 	cert := httptest.NewTLSServer(nil)
 	defer cert.Close()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -47,6 +57,7 @@ func TestProxiedHTTPSReadinessUsesRealSocketAndPreservesForwarderTrust(t *testin
 	server := startPrivateHTTPS(ctx, listenerConfig{
 		httpsProxyProtocol: true,
 		httpsProbeName:     httpsTestAuthority,
+		proxyForwarderUIDs: forwarders,
 		tlsConfig:          cert.TLS.Clone(),
 		readiness:          r,
 	}, listener, &group, fatal)
@@ -57,27 +68,25 @@ func TestProxiedHTTPSReadinessUsesRealSocketAndPreservesForwarderTrust(t *testin
 	}()
 	probe, stopProbe := context.WithTimeout(ctx, listenerProbeBudget)
 	defer stopProbe()
-	if !r.probes[0](probe) {
-		t.Fatal("the proxied HTTPS server did not prove its socket and its TLS reply")
+	if got := r.probes[0](probe); got != ready {
+		t.Fatalf("proxied HTTPS readiness = %v, want %v", got, ready)
 	}
-	if respondsOnHTTPS(probe, httpsTestAuthority, testHTTPSDial(listener.Addr())) {
+	unforwarded, stopUnforwarded := context.WithTimeout(ctx, listenerProbeBudget)
+	defer stopUnforwarded()
+	if respondsOnHTTPS(unforwarded, listener.Addr().String(), httpsTestAuthority, false) {
 		t.Fatal("a network connection bypassed PROXY forwarder authentication")
 	}
+}
 
+func TestProxiedHTTPSReadinessRejectsAnUnservicedSocket(t *testing.T) {
 	idle, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer idle.Close() //nolint:errcheck // test-owned socket
-	stalled, stopStalled := context.WithTimeout(ctx, listenerProbeBudget)
+	stalled, stopStalled := context.WithTimeout(t.Context(), listenerProbeBudget)
 	defer stopStalled()
-	if rejectsInvalidForward(stalled, testHTTPSDial(idle.Addr())) {
+	if respondsOnHTTPS(stalled, idle.Addr().String(), httpsTestAuthority, true) {
 		t.Fatal("a bound PROXY listener that never accepted passed readiness")
-	}
-}
-
-func testHTTPSDial(addr net.Addr) httpsProbeDial {
-	return func(ctx context.Context) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", addr.String())
 	}
 }

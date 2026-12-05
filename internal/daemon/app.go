@@ -561,7 +561,7 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	}
 	listener.readiness = readiness
 	if updater != nil {
-		listener.updateHealth = lifecycle.hostInfo
+		listener.updateHealth = updateHealthSnapshot(readiness.ready)
 	}
 	listener.ready = func(readyCtx context.Context) error {
 		servePort := cfg.HTTPSPort

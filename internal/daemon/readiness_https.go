@@ -9,101 +9,29 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"syscall"
 	"time"
 )
 
-// localHTTPSListener feeds the live HTTPS server an in-process TLS connection.
-// The connection has no forwarded identity and the normal HTTPS handler must
-// refuse it. No socket or PROXY trust is added for the probe.
-type localHTTPSListener struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	queue  chan net.Conn
-	addr   net.Addr
-}
-
-func newLocalHTTPSListener(ctx context.Context, addr net.Addr) *localHTTPSListener {
-	ctx, cancel := context.WithCancel(ctx)
-	return &localHTTPSListener{ctx: ctx, cancel: cancel, queue: make(chan net.Conn), addr: addr}
-}
-
-func (l *localHTTPSListener) Accept() (net.Conn, error) {
-	select {
-	case conn := <-l.queue:
-		return conn, nil
-	case <-l.ctx.Done():
-		return nil, net.ErrClosed
-	}
-}
-
-func (l *localHTTPSListener) Close() error {
-	l.cancel()
-	return nil
-}
-
-func (l *localHTTPSListener) Addr() net.Addr { return l.addr }
-
-func (l *localHTTPSListener) connect(ctx context.Context) (net.Conn, error) {
-	client, server := net.Pipe()
-	select {
-	case l.queue <- server:
-		return client, nil
-	case <-ctx.Done():
-	case <-l.ctx.Done():
-	}
-	_ = client.Close()
-	_ = server.Close()
-	return nil, errors.New("connect to the local HTTPS readiness listener: listener or probe closed")
-}
-
-func (r *daemonReadiness) addHTTPSProbe(ctx context.Context, addr net.Addr, name string, proxied bool) *localHTTPSListener {
-	dial := func(ctx context.Context) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "tcp", addr.String()) //nolint:wrapcheck // readiness turns a failed dial into an unhealthy sample
-	}
-	if !proxied {
-		r.probes = append(r.probes, func(ctx context.Context) bool { return respondsOnHTTPS(ctx, name, dial) })
-		return nil
-	}
-	// Verify that the actual bound socket processes an invalid PROXY prelude.
-	// Then check a TLS/HTTP reply from the same server without impersonating a
-	// trusted forwarder. A stalled accept loop cannot satisfy the first test.
-	inProcess := newLocalHTTPSListener(ctx, addr)
+func (r *daemonReadiness) addHTTPSProbe(addr, name string, proxied bool) {
 	r.probes = append(r.probes, func(ctx context.Context) bool {
-		return rejectsInvalidForward(ctx, dial) && respondsOnHTTPS(ctx, name, inProcess.connect)
+		return respondsOnHTTPS(ctx, addr, name, proxied)
 	})
-	return inProcess
 }
 
-type httpsProbeDial func(context.Context) (net.Conn, error)
-
-func rejectsInvalidForward(ctx context.Context, dial httpsProbeDial) bool {
-	conn, err := dial(ctx)
-	if err != nil {
-		return false
-	}
-	defer conn.Close() //nolint:errcheck // probe only
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	if _, err := io.WriteString(conn, "PROXY UNKNOWN\r\n"); err != nil && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
-		return false
-	}
-	var data [1]byte
-	n, err := conn.Read(data[:])
-	return ctx.Err() == nil && n == 0 && (errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET))
-}
-
-func respondsOnHTTPS(ctx context.Context, name string, dial httpsProbeDial) bool {
+func respondsOnHTTPS(ctx context.Context, addr, name string, proxied bool) bool {
 	if name == "" {
 		return false
 	}
-	raw, err := dial(ctx)
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
 	if err != nil {
 		return false
 	}
 	defer raw.Close() //nolint:errcheck // probe only
 	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 	defer stop()
+	if proxied && !writeHTTPSProbeSource(raw) {
+		return false
+	}
 	conn := tls.Client(raw, &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		ServerName:         name,
@@ -111,6 +39,18 @@ func respondsOnHTTPS(ctx context.Context, name string, dial httpsProbeDial) bool
 		VerifyConnection:   checkProbeCertificate(name),
 	})
 	return checkHTTPSRefusal(conn, name)
+}
+
+func writeHTTPSProbeSource(conn net.Conn) bool {
+	local, localOK := conn.LocalAddr().(*net.TCPAddr)
+	remote, remoteOK := conn.RemoteAddr().(*net.TCPAddr)
+	if !localOK || !remoteOK || !local.IP.IsLoopback() || !remote.IP.IsLoopback() {
+		return false
+	}
+	// Authenticate through the real listener and report only our actual
+	// loopback source, which the private HTTPS handler refuses.
+	_, err := fmt.Fprintf(conn, "PROXY TCP4 %s %s %d %d\r\n", local.IP, remote.IP, local.Port, remote.Port)
+	return err == nil
 }
 
 func checkProbeCertificate(name string) func(tls.ConnectionState) error {
