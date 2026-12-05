@@ -583,8 +583,9 @@ def reserve_ordinary_unix_slot(path):
 
 
 def wait_for_commit_with_unix_slot_occupied(proof, marker):
-    record = await_paused_watcher(proof, "trial")
-    pid = record["watcherPid"]
+    waiting = marker.with_suffix(".waiting")
+    record = native_services.wait_for(lambda: proof.trial(phase="trial") if waiting.exists() else None,
+                                      "the watcher did not acknowledge the fixture pause")
     path = str(proof.state / "daemon.sock")
     holder = native_services.wait_for(lambda: reserve_ordinary_unix_slot(path), "ordinary Unix slot never became free")
     with holder:
@@ -594,10 +595,20 @@ def wait_for_commit_with_unix_slot_occupied(proof, marker):
         reply = CONTROL.round_trip(path, {"type": "host.info", "requestId": "update-watch"},
                                    timeout=installed_clock.timeout(2))
         require(reply.get("host", {}).get("ready") is True, "the watcher could not observe a full Unix socket")
-        marker.unlink()
-        proof.signal_owned(pid, installed_native.process_stamp(pid), signal.SIGCONT)
-        return native_services.wait_for(lambda: proof.trial(result="committed"),
-                                        "the trial did not commit while the Unix slot was occupied")
+        waiting.unlink()
+        committed = native_services.wait_for(lambda: committed_trial(proof),
+                                             "the trial did not commit while the Unix slot was occupied")
+        require(committed["deadline"] != record["deadline"], "the watcher did not persist a deadline for the resumed trial")
+        return committed
+
+
+def committed_trial(proof):
+    record = proof.trial()
+    if not record or not record.get("result"):
+        return None
+    require(record["result"] == "committed",
+            f"the held-slot trial ended in {record['result']}: {record.get('reason', '')}")
+    return record
 
 
 def stopped(pid):
@@ -778,15 +789,11 @@ def fixture_pid(proof):
     return int(value) if value else None
 
 
-def await_paused_watcher(proof, phase):
-    def paused():
-        r = proof.trial(phase=phase)
-        return r if r and stopped(r["watcherPid"]) else None
-    return native_services.wait_for(paused, f"watcher did not pause during {phase}")
-
-
 def paused_rolling_back(proof):
-    record = await_paused_watcher(proof, "rolling_back")
+    def paused():
+        r = proof.trial(phase="rolling_back")
+        return r if r and stopped(r["watcherPid"]) else None
+    record = native_services.wait_for(paused, "watcher did not pause during rollback")
     if proof.unit.linux:
         require("Start request repeated too quickly" in unit_journal(proof) and proof.unit.manager.manager_pid() == 0,
                 "systemd did not refuse the candidate at the start limit")

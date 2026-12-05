@@ -3,6 +3,8 @@
 package local
 
 import (
+	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -50,4 +52,37 @@ func fixtureWatchPoint(state, point string) {
 		return
 	}
 	_ = unix.Kill(os.Getpid(), unix.SIGSTOP)
+}
+
+func fixtureTrialHealthPoint(state string, record *trialRecord) error {
+	request := filepath.Join(state, "update", "pause-trial-health")
+	waiting := request + ".waiting"
+	start := time.Now()
+	if err := os.Rename(request, waiting); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("acknowledge fixture health pause: %w", err)
+	}
+	if err := waitForFixtureHealthResume(waiting); err != nil {
+		return err
+	}
+	// The controller, not the daemon under test, owns this delay.
+	record.Deadline = record.Deadline.Add(time.Since(start))
+	return writeTrial(state, *record)
+}
+
+func waitForFixtureHealthResume(waiting string) error {
+	limit := time.Now().Add(2 * time.Minute)
+	for time.Now().Before(limit) {
+		_, err := os.Stat(waiting)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("wait for fixture health resume: %w", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return errors.New("fixture did not release the watcher health pause")
 }
