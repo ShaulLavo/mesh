@@ -72,20 +72,20 @@ func verifyPrevious(executable string, record trialRecord) error {
 	return nil
 }
 
-func watcherCommand(state, executable, mode string) *exec.Cmd {
+func watcherCommand(state, executable, mode string, lock, parent *os.File) *exec.Cmd {
 	cmd := exec.Command(executable+".previous", watchCommand, mode, state, executable) //nolint:gosec // private recovery image verified or just preserved by the lock owner
 	cmd.Stderr = os.Stderr
-	return cmd
-}
-
-func startWatcher(state, executable string, lock, parent *os.File) (*os.Process, error) {
-	cmd := watcherCommand(state, executable, "--supervise")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.ExtraFiles = []*os.File{lock}
 	if parent != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, parent)
 		cmd.Args = append(cmd.Args, "--handoff")
 	}
+	return cmd
+}
+
+func startWatcher(state, executable string, lock, parent *os.File) (*os.Process, error) {
+	cmd := watcherCommand(state, executable, "--supervise", lock, parent)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start Mesh update watcher: %w", err)
 	}
@@ -132,12 +132,7 @@ func superviseWatch(state, executable string, lock, parent *os.File) error {
 		if err := verifyPrevious(executable, record); err != nil {
 			return err
 		}
-		cmd := watcherCommand(state, executable, "--watch")
-		cmd.ExtraFiles = []*os.File{lock}
-		if parent != nil {
-			cmd.ExtraFiles = append(cmd.ExtraFiles, parent)
-			cmd.Args = append(cmd.Args, "--handoff")
-		}
+		cmd := watcherCommand(state, executable, "--watch", lock, parent)
 		if err := cmd.Start(); err != nil {
 			if record.Phase == armed && record.WatcherPID == 0 {
 				return errors.Join(fmt.Errorf("launch Mesh update watcher: %w", err), clearTrial(state))
