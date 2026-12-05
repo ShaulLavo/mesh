@@ -40,12 +40,12 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	activeShutdownGates.Store(server, gate)
 	defer activeShutdownGates.Delete(server)
 
-	var cleanEOF, sawBatch atomic.Bool
+	var cleanEOF atomic.Bool
 	reader := &batchGuardReader{
 		inner:           stdin,
 		batchDisallowed: &gate.batchDisallowed,
 		cleanEOF:        &cleanEOF,
-		sawBatch:        &sawBatch,
+		sawBatch:        &gate.sawBatch,
 		onReadStop:      cancelWriter,
 	}
 	writer := newCancelableWriter(writerCtx, stdout, triggerShutdown)
@@ -85,7 +85,7 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 		// The guard cancels stdout as it rejects a batch, so a reply already in
 		// flight can fail and close the transport before the SDK sees the read
 		// error. Only that cancellation is replaced; other errors stand.
-		if sawBatch.Load() && errors.Is(waitErr, context.Canceled) {
+		if gate.sawBatch.Load() && errors.Is(waitErr, context.Canceled) {
 			return fmt.Errorf("mcp: serve stdio: %w", errBatchDisallowed)
 		}
 		if waitErr != nil {
@@ -104,6 +104,9 @@ type shutdownGate struct {
 	nextID          uint64
 	cancels         map[uint64]context.CancelFunc
 	batchDisallowed atomic.Bool
+	// sawBatch records that the guard rejected a batch, so the session's
+	// shutdown error can be attributed to it.
+	sawBatch atomic.Bool
 }
 
 func newShutdownGate() *shutdownGate {

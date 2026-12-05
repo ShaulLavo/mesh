@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -602,14 +603,17 @@ func (w *brokenAfterFirstWrite) Write(p []byte) (int, error) {
 }
 
 func TestServeStdioKeepsStdoutFailureOverLaterBatch(t *testing.T) {
-	started, cancelled, batchRead := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseHandler)
 	controls := &stubControls{
 		hostsFn: func(ctx context.Context, _ ListHostsRequest) (CallOutcome, error) {
 			close(started)
 			<-ctx.Done()
 			close(cancelled)
 			// Holding the handler keeps the session reading until the guard has the batch.
-			<-batchRead
+			<-release
 			return CallOutcome{}, ctx.Err()
 		},
 	}
@@ -641,12 +645,10 @@ func TestServeStdioKeepsStdoutFailureOverLaterBatch(t *testing.T) {
 	waitClosed(t, stdout.failed, "ping reply was not written")
 	waitClosed(t, cancelled, "stdout failure did not cancel the handler")
 	// The batch arrives after stdout already failed; the earlier failure stays
-	// the cause. A pipe write returns only once the guard has read it.
-	_, err = io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":4,"method":"ping"}]`+"\n")
-	close(batchRead)
-	if err != nil {
-		t.Fatalf("the batch never reached the guard: %v", err)
-	}
+	// the cause.
+	go func() { _, _ = io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":4,"method":"ping"}]`+"\n") }()
+	waitBatchRecorded(t, server)
+	releaseHandler()
 	select {
 	case err := <-done:
 		if !errors.Is(err, errStdoutBroken) {
@@ -654,6 +656,22 @@ func TestServeStdioKeepsStdoutFailureOverLaterBatch(t *testing.T) {
 		}
 	case <-time.After(testenv.HangTimeout):
 		t.Fatal("ServeStdio did not return after stdout failed")
+	}
+}
+
+func waitBatchRecorded(t *testing.T, server *sdkmcp.Server) {
+	t.Helper()
+	raw, ok := activeShutdownGates.Load(server)
+	if !ok {
+		t.Fatal("ServeStdio has no shutdown gate")
+	}
+	gate := raw.(*shutdownGate) //nolint:forcetypeassert // ServeStdio stores only gates
+	deadline := time.Now().Add(testenv.HangTimeout)
+	for !gate.sawBatch.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("the guard never recorded the batch")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
