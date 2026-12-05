@@ -199,3 +199,20 @@ func initialServicePolicy() (domainpolicy.CatalogToken, error) {
 	}
 	return domainpolicy.CatalogToken{Digest: loaded, Generation: domainpolicy.InitialCatalogGeneration}, nil
 }
+
+// The service list is a catalog startup: it publishes an edited domains.json
+// before its first catalog open pins this process's generation.
+func publishEditedServicePolicy() error {
+	config, err := ConfigPath()
+	if err != nil {
+		return err
+	}
+	state, err := paths.StateDirPath()
+	if err != nil {
+		return fmt.Errorf("locate service policy: %w", err)
+	}
+	if err := domainpolicy.PublishEditedPolicy(filepath.Join(filepath.Dir(config), "domains.json"), state); err != nil {
+		return fmt.Errorf("service catalog policy: %w", err)
+	}
+	return nil
+}

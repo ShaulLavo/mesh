@@ -103,19 +103,26 @@ func validateDomain(domain string) error {
 // Initialize runs before command construction and before any listener starts.
 // Missing policy leaves native sessions usable without enabling deployment names.
 func Initialize(path string) error {
-	file, err := os.Open(path) //nolint:gosec // this boundary reads the operator-selected naming configuration
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("domain policy: open: %w", err)
-	}
-	defer file.Close() //nolint:errcheck // parsing decides the result
-	policy, err := Parse(file)
-	if err != nil {
+	policy, present, err := loadPolicyFile(path)
+	if err != nil || !present {
 		return err
 	}
 	return installPolicy(policy)
+}
+
+// loadPolicyFile is the one reader for the operator's domains.json, so startup
+// and catalog publication accept exactly the same files.
+func loadPolicyFile(path string) (Policy, bool, error) {
+	file, err := os.Open(path) //nolint:gosec // this boundary reads the operator-selected naming configuration
+	if errors.Is(err, os.ErrNotExist) {
+		return Policy{}, false, nil
+	}
+	if err != nil {
+		return Policy{}, false, fmt.Errorf("domain policy: open: %w", err)
+	}
+	defer file.Close() //nolint:errcheck // parsing decides the result
+	policy, err := Parse(file)
+	return policy, err == nil, err
 }
 
 func installPolicy(policy Policy) error {

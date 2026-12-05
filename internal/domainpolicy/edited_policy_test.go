@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/shaul/mesh/internal/updategate"
 )
 
 // Each case is a real process, so startup pins its catalog token exactly once.
@@ -16,7 +18,7 @@ func TestEditedPolicyStartup(t *testing.T) {
 		editedPolicyStartup(t, mode)
 		return
 	}
-	for _, mode := range []string{"deployment", "catalog", "read-only", "unchanged", "stale", "busy"} {
+	for _, mode := range []string{"deployment", "catalog", "read-only", "unchanged", "loose-mode", "stale", "busy", "activating"} {
 		t.Run(mode, func(t *testing.T) {
 			command := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestEditedPolicyStartup$")
 			if runtime.GOOS != "linux" {
@@ -56,6 +58,9 @@ func editedPolicyStartup(t *testing.T, mode string) {
 	case "busy":
 		editedPolicyBusy(t, state, path, published)
 		return
+	case "activating":
+		editedPolicyActivating(t, state, path, published)
+		return
 	case "unchanged":
 		if err := InitializeDeployment(path, state, false); err != nil {
 			t.Fatal(err)
@@ -67,8 +72,16 @@ func editedPolicyStartup(t *testing.T, mode string) {
 	switch mode {
 	case "deployment":
 		err = InitializeDeployment(path, state, false)
+	case "loose-mode":
+		// Startup accepts a world-readable file, so publication must too.
+		if err := os.Chmod(path, 0o644); err != nil { //nolint:gosec // the case proves a world-readable policy is accepted
+			t.Fatal(err)
+		}
+		err = InitializeDeployment(path, state, false)
 	case "catalog":
-		err = InitializeCatalogDeployment(path, state)
+		if err = InitializeCatalogDeployment(path, state); err == nil {
+			err = PublishEditedPolicy(path, state)
+		}
 	case "read-only":
 		err = InitializeReadOnlyDeployment(path, state)
 	}
@@ -131,6 +144,43 @@ func editedPolicyBusy(t *testing.T, state, path string, published CatalogPolicy)
 	observed, readErr := ReadCatalogPolicy(state)
 	if readErr != nil || observed.CatalogToken != published.CatalogToken {
 		t.Fatalf("busy publication changed the catalog: %+v %v", observed.CatalogToken, readErr)
+	}
+}
+
+// An update that starts while publication waits for the gate wins: nothing is published.
+func editedPolicyActivating(t *testing.T, state, path string, published CatalogPolicy) {
+	t.Helper()
+	consumerGenerationSavePolicy(t, path, editedAfter)
+	if err := Initialize(path); err != nil {
+		t.Fatal(err)
+	}
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- WithCatalogGate(t.Context(), state, func(*CatalogGate) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	published2 := make(chan error, 1)
+	go func() { published2 <- publishEditedPolicy(path, state) }()
+	if err := os.MkdirAll(filepath.Dir(updategate.Path(state)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(updategate.Path(state), []byte("activate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-published2; err != nil {
+		t.Fatal(err)
+	}
+	observed, err := ReadCatalogPolicy(state)
+	if err != nil || observed.CatalogToken != published.CatalogToken || observed.Pending {
+		t.Fatalf("publication crossed into update activation: %+v %v", observed.CatalogToken, err)
 	}
 }
 

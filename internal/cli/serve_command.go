@@ -297,6 +297,9 @@ func (a *application) serveListCommand() *cobra.Command {
 				}
 				return fmt.Errorf("--timeout must be between 1ns and %s", maximumServiceListTimeout)
 			}
+			if err := publishEditedServicePolicy(); err != nil {
+				return err
+			}
 			if jsonOutput {
 				return a.runAgentServices(cmd, timeout)
 			}

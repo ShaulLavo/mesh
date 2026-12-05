@@ -192,19 +192,9 @@ func initializeDeployment(args []string) error {
 	return initializeInteractiveDeployment(args, path, state)
 }
 
-// The service list reads the catalog, so it publishes an edited domains.json
-// first, except while an update owns the state directory.
+// The service list publishes an edited domains.json itself, after its arguments
+// are valid, so startup only loads the policy.
 func initializeCatalogDeployment(path, state string) error {
-	err := updategate.Check(state)
-	if errors.Is(err, updategate.ErrUpdating) {
-		if err := domainpolicy.InitializeReadOnlyDeployment(path, state); err != nil {
-			return fmt.Errorf("initialize deployment policy during bridge activation: %w", err)
-		}
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read deployment activation fence: %w", err)
-	}
 	if err := domainpolicy.InitializeCatalogDeployment(path, state); err != nil {
 		return fmt.Errorf("initialize service catalog policy: %w", err)
 	}

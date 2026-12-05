@@ -133,8 +133,10 @@ expect_listed client-before "${CLI[@]}"
 CLIENT_GENERATION=$(catalog_generation "$CLIENT_STATE") || fail "client catalog was not seeded"
 ORIGIN_GENERATION=$(catalog_generation "$ORIGIN_STATE") || fail "origin catalog was not seeded"
 
-# The client adds an alias between commands.
+# The client adds an alias between commands. Help publishes nothing.
 printf '%s\n' "$EDITED" >"$CLIENT_CONFIG/domains.json"
+"${CLI[@]}" serve ls --help >/dev/null 2>&1 || fail "serve ls --help failed after an edit"
+[ "$(catalog_generation "$CLIENT_STATE")" = "$CLIENT_GENERATION" ] || fail "serve ls --help published a generation"
 expect_listed client-edited "${CLI[@]}"
 expect_listed client-edited-again "${CLI[@]}"
 [ "$(catalog_generation "$CLIENT_STATE")" = $((CLIENT_GENERATION + 1)) ] || fail "the client edit did not open one generation"
@@ -142,6 +144,8 @@ expect_listed client-edited-again "${CLI[@]}"
 # The origin adds the same alias and restarts; its daemon opens the generation.
 stop_origin
 printf '%s\n' "$EDITED" >"$ORIGIN_CONFIG/domains.json"
+# Startup accepts a world-readable policy file; publication must accept it too.
+chmod 0644 "$ORIGIN_CONFIG/domains.json"
 start_origin "$TEST_ROOT/origin-restarted.log"
 [ "$(catalog_generation "$ORIGIN_STATE")" = $((ORIGIN_GENERATION + 1)) ] || fail "the restarted daemon did not open a generation"
 [ "$(curl --noproxy '*' --silent --max-time 2 "http://127.0.0.11:$CONTROL_PORT/blog/")" = DOMAIN_POLICY_MARKER ] ||

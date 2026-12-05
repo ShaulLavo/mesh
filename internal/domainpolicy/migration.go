@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/shaul/mesh/internal/updategate"
 )
 
 // The pre-policy releases served this namespace. It is used only when an
@@ -32,18 +34,18 @@ func InitializeDeployment(path, stateDir string, deploymentRequested bool) error
 	return nil
 }
 
-// InitializeCatalogDeployment is the service-catalog reader's startup: it
-// persists nothing inferred, but publishes an edited domains.json before this
-// process pins its catalog generation.
+// InitializeCatalogDeployment loads the policy for the service list without
+// persisting anything inferred or pinning a catalog generation. The command calls
+// PublishEditedPolicy once its arguments are valid, and pins when it opens the
+// catalog.
 func InitializeCatalogDeployment(path, stateDir string) error {
-	if err := initializeDeploymentPolicy(path, stateDir, false, false); err != nil {
-		return err
-	}
-	if err := publishEditedPolicy(path, stateDir); err != nil {
-		return err
-	}
-	_, _ = ConsumerCatalogToken(stateDir)
-	return nil
+	return initializeDeploymentPolicy(path, stateDir, false, false)
+}
+
+// PublishEditedPolicy opens a catalog generation for an edited domains.json
+// before this process pins one.
+func PublishEditedPolicy(path, stateDir string) error {
+	return publishEditedPolicy(path, stateDir)
 }
 
 // editedPolicyWait bounds how long startup waits for a catalog writer, such as
@@ -77,7 +79,7 @@ func prepareCatalogGeneration(path, stateDir string, policy Policy) error {
 	ctx, cancel := context.WithTimeout(context.Background(), editedPolicyWait)
 	defer cancel()
 	for {
-		err := WithCatalogGate(ctx, stateDir, func(gate *CatalogGate) error { return prepareSavedPolicy(gate, path, policy) })
+		err := WithCatalogGate(ctx, stateDir, func(gate *CatalogGate) error { return prepareSavedPolicy(gate, path, stateDir, policy) })
 		if !errors.Is(err, ErrPolicyLockBusy) || ctx.Err() != nil {
 			if err != nil {
 				return fmt.Errorf("publish edited domain policy: %w", err)
@@ -87,10 +89,18 @@ func prepareCatalogGeneration(path, stateDir string, policy Policy) error {
 	}
 }
 
-// Only the policy still saved is published. A process that loaded an older file
-// keeps its stale token and reports the change instead of fencing the newer one.
-func prepareSavedPolicy(gate *CatalogGate, path string, policy Policy) error {
-	saved, present, err := ReadSavedPolicy(path)
+// Only the policy still saved is published, and never once an update owns the
+// state directory. A process that loaded an older file keeps its stale token and
+// reports the change instead of fencing the newer one.
+func prepareSavedPolicy(gate *CatalogGate, path, stateDir string, policy Policy) error {
+	err := updategate.Check(stateDir)
+	if errors.Is(err, updategate.ErrUpdating) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read update activation fence: %w", err)
+	}
+	saved, present, err := loadPolicyFile(path)
 	if err != nil {
 		return err
 	}
