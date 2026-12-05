@@ -201,9 +201,12 @@ func initializeInteractiveDeployment(args []string, path, state string) error {
 		return nil
 	}
 	var policyErr error
-	if entryCommand(args) == "daemon" || requested {
+	switch {
+	case entryCommand(args) == "daemon":
+		policyErr = domainpolicy.InitializeDaemonDeployment(path, state, requested)
+	case requested:
 		policyErr = domainpolicy.InitializeDeployment(path, state, requested)
-	} else {
+	default:
 		policyErr = domainpolicy.InitializeReadOnlyDeployment(path, state)
 	}
 	if policyErr != nil {

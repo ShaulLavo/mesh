@@ -456,45 +456,25 @@ func validateCatalogPolicy(policy CatalogPolicy) error {
 // Catalog readers use no authority or component writer lock.
 func SettleSavedPolicy(path, digest string) error {
 	fd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return ErrPublicationPending
+	}
 	if err != nil {
 		return fmt.Errorf("open saved policy directory: %w", err)
 	}
 	dir := os.NewFile(uintptr(fd), filepath.Dir(path))
 	defer func() { _ = dir.Close() }()
-	data, err := readPolicyFile(dir, filepath.Base(path), 65536)
-	if errors.Is(err, os.ErrNotExist) {
-		return ErrPublicationPending
-	}
+	policy, present, err := loadPolicyAt(dir, filepath.Base(path))
 	if err != nil {
 		return err
 	}
-	policy, err := Parse(bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	if policy.Digest() != digest {
+	if !present || policy.Digest() != digest {
 		return ErrPublicationPending
 	}
 	return settlePolicyDirectory(dir)
 }
 
+// ReadSavedPolicy reads domains.json with the same contract as startup.
 func ReadSavedPolicy(path string) (Policy, bool, error) {
-	fd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return Policy{}, false, nil
-	}
-	if err != nil {
-		return Policy{}, false, fmt.Errorf("open saved policy directory: %w", err)
-	}
-	dir := os.NewFile(uintptr(fd), filepath.Dir(path))
-	defer func() { _ = dir.Close() }()
-	data, err := readPolicyFile(dir, filepath.Base(path), 65536)
-	if errors.Is(err, os.ErrNotExist) {
-		return Policy{}, false, nil
-	}
-	if err != nil {
-		return Policy{}, false, err
-	}
-	policy, err := Parse(bytes.NewReader(data))
-	return policy, true, err
+	return loadPolicyFile(path)
 }
