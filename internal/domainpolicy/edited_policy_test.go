@@ -242,14 +242,14 @@ func TestSavedPolicyReadsPathAsGiven(t *testing.T) {
 	}
 	path := filepath.Join(parent, "domains.json")
 	consumerGenerationSavePolicy(t, path, editedAfter)
-	if err := os.Chmod(parent, 0o100); err != nil {
+	if err := os.Chmod(parent, 0o100); err != nil { //nolint:gosec // a search-only directory is the case under test
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) }) //nolint:gosec // directories need search permission
 	if policy, present, err := ReadSavedPolicy(path); err != nil || !present || policy.Digest() != editedAfter.Digest() {
 		t.Fatalf("search-only parent: %+v %v %v", policy, present, err)
 	}
-	if err := os.Chmod(parent, 0o700); err != nil {
+	if err := os.Chmod(parent, 0o700); err != nil { //nolint:gosec // directories need search permission
 		t.Fatal(err)
 	}
 
