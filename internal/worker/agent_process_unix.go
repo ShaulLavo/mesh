@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"net"
 
-	"github.com/shaul/mesh/internal/transport"
+	"github.com/shaul/mesh/internal/sockdiag"
 
 	"golang.org/x/sys/unix"
 )
 
 func (w *Worker) validateAgentCaller(conn net.Conn, pid int) error {
-	peerPID, err := transport.UnixPeerPID(conn)
+	peerPID, err := sockdiag.UnixPeerPID(conn)
 	if err != nil || pid <= 0 || peerPID != pid {
 		return fmt.Errorf("worker: agent helper does not match the local socket peer")
 	}
@@ -31,7 +31,7 @@ func (w *Worker) validateAgentCaller(conn net.Conn, pid int) error {
 }
 
 func validateAgentHookCaller(conn net.Conn, agentPID int) error {
-	peerPID, err := transport.UnixPeerPID(conn)
+	peerPID, err := sockdiag.UnixPeerPID(conn)
 	if err != nil || !hookFromAgent(peerPID, agentPID, readAncestorProcess) {
 		return fmt.Errorf("worker: hook does not come from the registered agent process")
 	}

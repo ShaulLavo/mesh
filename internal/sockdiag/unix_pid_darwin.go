@@ -1,6 +1,6 @@
 //go:build darwin
 
-package transport
+package sockdiag
 
 import (
 	"fmt"

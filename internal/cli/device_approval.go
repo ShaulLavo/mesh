@@ -18,6 +18,7 @@ import (
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/sockdiag"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -170,7 +171,7 @@ func checkApprovalBinding(ctx context.Context, request checkedApproval) error {
 		return fmt.Errorf("connect to existing local daemon: %w", err)
 	}
 	defer func() { _ = stream.Close() }()
-	pid, err := transport.UnixPeerPID(stream)
+	pid, err := sockdiag.UnixPeerPID(stream)
 	if err != nil {
 		return fmt.Errorf("observe local daemon socket peer: %w", err)
 	}
