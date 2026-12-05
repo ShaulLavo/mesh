@@ -9,9 +9,12 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/shaul/mesh/internal/hostprofile"
 )
@@ -110,17 +113,41 @@ func Initialize(path string) error {
 	return installPolicy(policy)
 }
 
-// loadPolicyFile is the one reader for the operator's domains.json, so startup
-// and catalog publication accept exactly the same files.
+// loadPolicyFile is the one reader for the operator's domains.json, so startup,
+// publication and settlement accept exactly the same files.
 func loadPolicyFile(path string) (Policy, bool, error) {
-	file, err := os.Open(path) //nolint:gosec // this boundary reads the operator-selected naming configuration
-	if errors.Is(err, os.ErrNotExist) {
+	fd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return Policy{}, false, nil
+	}
+	if err != nil {
+		return Policy{}, false, fmt.Errorf("domain policy: open directory: %w", err)
+	}
+	dir := os.NewFile(uintptr(fd), filepath.Dir(path))
+	defer dir.Close() //nolint:errcheck // reading decides the result
+	return loadPolicyAt(dir, filepath.Base(path))
+}
+
+// loadPolicyAt never blocks: catalog settlement calls it while holding the
+// catalog lock, so a FIFO or device in place of the file is rejected, not read.
+// Permissions are the operator's choice, as at startup.
+func loadPolicyAt(dir *os.File, name string) (Policy, bool, error) {
+	fd, err := unix.Openat(int(dir.Fd()), name, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
 		return Policy{}, false, nil
 	}
 	if err != nil {
 		return Policy{}, false, fmt.Errorf("domain policy: open: %w", err)
 	}
+	file := os.NewFile(uintptr(fd), name)
 	defer file.Close() //nolint:errcheck // parsing decides the result
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return Policy{}, false, fmt.Errorf("domain policy: inspect: %w", err)
+	}
+	if stat.Mode&unix.S_IFMT != unix.S_IFREG {
+		return Policy{}, false, errors.New("domain policy: not a regular file")
+	}
 	policy, err := Parse(file)
 	return policy, err == nil, err
 }

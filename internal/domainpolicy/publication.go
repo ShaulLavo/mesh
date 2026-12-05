@@ -455,19 +455,19 @@ func validateCatalogPolicy(policy CatalogPolicy) error {
 // SettleSavedPolicy repairs only the directory barriers of already visible bytes.
 // Catalog readers use no authority or component writer lock.
 func SettleSavedPolicy(path, digest string) error {
-	policy, present, err := loadPolicyFile(path)
-	if err != nil {
-		return err
-	}
-	if !present || policy.Digest() != digest {
-		return ErrPublicationPending
-	}
 	fd, err := unix.Open(filepath.Dir(path), unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return fmt.Errorf("open saved policy directory: %w", err)
 	}
 	dir := os.NewFile(uintptr(fd), filepath.Dir(path))
 	defer func() { _ = dir.Close() }()
+	policy, present, err := loadPolicyAt(dir, filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	if !present || policy.Digest() != digest {
+		return ErrPublicationPending
+	}
 	return settlePolicyDirectory(dir)
 }
 

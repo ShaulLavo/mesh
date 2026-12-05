@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/shaul/mesh/internal/updategate"
 )
 
@@ -205,5 +207,27 @@ func consumerGenerationSnapshot(t *testing.T, state, host string) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Settlement runs under the catalog lock, so a FIFO in place of domains.json
+// must fail the read instead of waiting for a writer.
+func TestSettleSavedPolicyRejectsFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "domains.json")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- SettleSavedPolicy(path, editedAfter.Digest()) }()
+	select {
+	case err := <-result:
+		if err == nil || errors.Is(err, ErrPublicationPending) {
+			t.Fatalf("settlement accepted a FIFO: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("settlement blocked on a FIFO")
+	}
+	if _, _, err := loadPolicyFile(path); err == nil {
+		t.Fatal("startup reader accepted a FIFO")
 	}
 }
