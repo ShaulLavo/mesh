@@ -18,7 +18,7 @@ func TestEditedPolicyStartup(t *testing.T) {
 		editedPolicyStartup(t, mode)
 		return
 	}
-	for _, mode := range []string{"deployment", "catalog", "read-only", "unchanged", "loose-mode", "stale", "busy", "activating"} {
+	for _, mode := range []string{"daemon", "deployment-command", "read-only", "unchanged", "loose-mode", "stale", "busy", "activating"} {
 		t.Run(mode, func(t *testing.T) {
 			command := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestEditedPolicyStartup$")
 			if runtime.GOOS != "linux" {
@@ -62,7 +62,7 @@ func editedPolicyStartup(t *testing.T, mode string) {
 		editedPolicyActivating(t, state, path, published)
 		return
 	case "unchanged":
-		if err := InitializeDeployment(path, state, false); err != nil {
+		if err := InitializeDaemonDeployment(path, state, false); err != nil {
 			t.Fatal(err)
 		}
 		editedPolicyExpect(t, state, published.CatalogToken, false)
@@ -70,25 +70,23 @@ func editedPolicyStartup(t *testing.T, mode string) {
 	}
 	consumerGenerationSavePolicy(t, path, editedAfter)
 	switch mode {
-	case "deployment":
-		err = InitializeDeployment(path, state, false)
+	case "daemon":
+		err = InitializeDaemonDeployment(path, state, false)
 	case "loose-mode":
-		// Startup accepts a world-readable file, so publication must too.
+		// Startup accepts a world-readable file, so publication and settlement must too.
 		if err := os.Chmod(path, 0o644); err != nil { //nolint:gosec // the case proves a world-readable policy is accepted
 			t.Fatal(err)
 		}
-		err = InitializeDeployment(path, state, false)
-	case "catalog":
-		if err = InitializeCatalogDeployment(path, state); err == nil {
-			err = PublishEditedPolicy(path, state)
-		}
+		err = InitializeDaemonDeployment(path, state, false)
+	case "deployment-command":
+		err = InitializeDeployment(path, state, true)
 	case "read-only":
 		err = InitializeReadOnlyDeployment(path, state)
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode == "read-only" {
+	if mode == "read-only" || mode == "deployment-command" {
 		editedPolicyExpect(t, state, published.CatalogToken, false)
 		return
 	}
@@ -96,6 +94,9 @@ func editedPolicyStartup(t *testing.T, mode string) {
 	observed, err := ReadCatalogPolicy(state)
 	if err != nil || len(observed.Affected) != 1 || observed.Affected[0] != "host-a" || len(observed.Snapshots) != 0 {
 		t.Fatalf("edited policy kept the previous snapshots: %+v %v", observed, err)
+	}
+	if err := SettleSavedPolicy(path, editedAfter.Digest()); err != nil {
+		t.Fatalf("the published generation cannot settle: %v", err)
 	}
 }
 

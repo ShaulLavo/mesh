@@ -27,25 +27,22 @@ func InitializeDeployment(path, stateDir string, deploymentRequested bool) error
 	if err := initializeDeploymentPolicy(path, stateDir, deploymentRequested, true); err != nil {
 		return err
 	}
+	_, _ = ConsumerCatalogToken(stateDir)
+	return nil
+}
+
+// InitializeDaemonDeployment is the daemon's startup. The operator edits
+// domains.json and restarts the daemon, so it publishes an edited policy before
+// pinning its catalog generation.
+func InitializeDaemonDeployment(path, stateDir string, deploymentRequested bool) error {
+	if err := initializeDeploymentPolicy(path, stateDir, deploymentRequested, true); err != nil {
+		return err
+	}
 	if err := publishEditedPolicy(path, stateDir); err != nil {
 		return err
 	}
 	_, _ = ConsumerCatalogToken(stateDir)
 	return nil
-}
-
-// InitializeCatalogDeployment loads the policy for the service list without
-// persisting anything inferred or pinning a catalog generation. The command calls
-// PublishEditedPolicy once its arguments are valid, and pins when it opens the
-// catalog.
-func InitializeCatalogDeployment(path, stateDir string) error {
-	return initializeDeploymentPolicy(path, stateDir, false, false)
-}
-
-// PublishEditedPolicy opens a catalog generation for an edited domains.json
-// before this process pins one.
-func PublishEditedPolicy(path, stateDir string) error {
-	return publishEditedPolicy(path, stateDir)
 }
 
 // editedPolicyWait bounds how long startup waits for a catalog writer, such as

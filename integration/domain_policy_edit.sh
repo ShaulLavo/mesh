@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/isolate.sh" || exit 1
-# Editing domains.json and restarting opens a new catalog generation, so service
-# listings keep working on a client and the daemon's own catalog advances on restart.
+# Editing domains.json and restarting the daemon opens a new catalog generation,
+# which the next catalog read on that host settles.
 set -uo pipefail
 export NO_COLOR=1
 
@@ -64,6 +64,10 @@ stop_origin() {
 
 catalog_generation() {
   python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["generation"])' "$1/catalog-policy.json"
+}
+
+catalog_pending() {
+  python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pending"])' "$1/catalog-policy.json"
 }
 
 expect_listed() {
@@ -130,16 +134,7 @@ start_origin "$TEST_ROOT/origin.log"
 expect_listed client-before "${CLI[@]}"
 # Any catalog read on the daemon's host pins the catalog to the current policy.
 "${ORIGIN_CLI[@]}" serve ls --timeout 1s >/dev/null 2>&1 || true
-CLIENT_GENERATION=$(catalog_generation "$CLIENT_STATE") || fail "client catalog was not seeded"
 ORIGIN_GENERATION=$(catalog_generation "$ORIGIN_STATE") || fail "origin catalog was not seeded"
-
-# The client adds an alias between commands. Help publishes nothing.
-printf '%s\n' "$EDITED" >"$CLIENT_CONFIG/domains.json"
-"${CLI[@]}" serve ls --help >/dev/null 2>&1 || fail "serve ls --help failed after an edit"
-[ "$(catalog_generation "$CLIENT_STATE")" = "$CLIENT_GENERATION" ] || fail "serve ls --help published a generation"
-expect_listed client-edited "${CLI[@]}"
-expect_listed client-edited-again "${CLI[@]}"
-[ "$(catalog_generation "$CLIENT_STATE")" = $((CLIENT_GENERATION + 1)) ] || fail "the client edit did not open one generation"
 
 # The origin adds the same alias and restarts; its daemon opens the generation.
 stop_origin
@@ -148,8 +143,14 @@ printf '%s\n' "$EDITED" >"$ORIGIN_CONFIG/domains.json"
 chmod 0644 "$ORIGIN_CONFIG/domains.json"
 start_origin "$TEST_ROOT/origin-restarted.log"
 [ "$(catalog_generation "$ORIGIN_STATE")" = $((ORIGIN_GENERATION + 1)) ] || fail "the restarted daemon did not open a generation"
+# A catalog read on the daemon's host settles the generation the daemon opened.
+"${ORIGIN_CLI[@]}" serve ls --timeout 1s >"$TEST_ROOT/origin-settle.out" 2>"$TEST_ROOT/origin-settle.err" || true
+if grep -Fq 'domain policy changed' "$TEST_ROOT/origin-settle.err"; then
+  fail "the daemon's host kept the previous policy: $(<"$TEST_ROOT/origin-settle.err")"
+fi
+[ "$(catalog_pending "$ORIGIN_STATE")" = False ] || fail "the daemon's generation never settled"
 [ "$(curl --noproxy '*' --silent --max-time 2 "http://127.0.0.11:$CONTROL_PORT/blog/")" = DOMAIN_POLICY_MARKER ] ||
   fail "the restarted origin did not restore the route"
 expect_listed client-after-restart "${CLI[@]}"
 
-echo "PASS: an edited domain policy keeps client service listings and advances the restarted daemon's catalog"
+echo "PASS: a restarted daemon publishes an edited domain policy and its host settles it"

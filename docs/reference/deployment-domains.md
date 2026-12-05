@@ -16,10 +16,10 @@ Otherwise Mesh uses `$XDG_CONFIG_HOME/mesh` or `~/.config/mesh`.
 
 The primary domain supplies new app URLs. Aliases accept existing app and
 management URLs during domain overlap. Configuration is immutable during a
-process lifetime; restart each affected process after changing it. The daemon,
-`mesh serve ls` and the commands that publish services or apps open a new
-service-catalog generation for an edited file when they start; until one of
-them has run, commands that read the service catalog report the change.
+process lifetime; restart each affected process after changing it. The daemon
+opens a new service-catalog generation for an edited file when it starts, so
+restart it after an edit; until then, commands that read the service catalog
+report the change.
 
 Before removing a domain, move everything that still uses it: private service
 hosts (`mesh serve --private-host`), temporary apps, and the `sans` and

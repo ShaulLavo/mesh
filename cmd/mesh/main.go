@@ -180,9 +180,6 @@ func initializeDeployment(args []string) error {
 		return fmt.Errorf("deployment state: %w", err)
 	}
 	path := filepath.Join(filepath.Dir(config), "domains.json")
-	if agentapi.Classify(args) == "services.list" {
-		return initializeCatalogDeployment(path, state)
-	}
 	if readOnlyDeploymentCommand(args) {
 		if err := domainpolicy.InitializeReadOnlyDeployment(path, state); err != nil {
 			return fmt.Errorf("initialize read-only deployment policy: %w", err)
@@ -190,15 +187,6 @@ func initializeDeployment(args []string) error {
 		return nil
 	}
 	return initializeInteractiveDeployment(args, path, state)
-}
-
-// The service list publishes an edited domains.json itself, after its arguments
-// are valid, so startup only loads the policy.
-func initializeCatalogDeployment(path, state string) error {
-	if err := domainpolicy.InitializeCatalogDeployment(path, state); err != nil {
-		return fmt.Errorf("initialize service catalog policy: %w", err)
-	}
-	return nil
 }
 
 func initializeInteractiveDeployment(args []string, path, state string) error {
@@ -213,9 +201,12 @@ func initializeInteractiveDeployment(args []string, path, state string) error {
 		return nil
 	}
 	var policyErr error
-	if entryCommand(args) == "daemon" || requested {
+	switch {
+	case entryCommand(args) == "daemon":
+		policyErr = domainpolicy.InitializeDaemonDeployment(path, state, requested)
+	case requested:
 		policyErr = domainpolicy.InitializeDeployment(path, state, requested)
-	} else {
+	default:
 		policyErr = domainpolicy.InitializeReadOnlyDeployment(path, state)
 	}
 	if policyErr != nil {
