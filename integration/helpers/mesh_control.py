@@ -48,24 +48,28 @@ def receive(connection, length, *, deadline_ns=None, response_header=False):
     return result
 
 
+def round_trip_connection(connection, request, *, deadline_ns):
+    payload = json.dumps(request, separators=(",", ":")).encode()
+    connection.settimeout(remaining_socket_time(deadline_ns))
+    connection.sendall(b"\x01" + struct.pack(">I", len(payload)) + payload)
+    header = receive(connection, 5, deadline_ns=deadline_ns, response_header=True)
+    if header[0] != 1:
+        raise RuntimeError(f"unexpected response kind {header[0]}")
+    length = struct.unpack(">I", header[1:])[0]
+    if length > 4 << 20:
+        raise RuntimeError(f"oversized response: {length}")
+    value = json.loads(receive(connection, length, deadline_ns=deadline_ns))
+    remaining_socket_time(deadline_ns)
+    return value
+
+
 def round_trip(socket_path, request, *, timeout=HANG_SECONDS, deadline_ns=None):
     local_deadline = time.monotonic_ns() + int(timeout * 1_000_000_000)
     deadline_ns = min(local_deadline, deadline_ns) if deadline_ns is not None else local_deadline
-    payload = json.dumps(request, separators=(",", ":")).encode()
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(remaining_socket_time(deadline_ns))
         connection.connect(socket_path)
-        connection.settimeout(remaining_socket_time(deadline_ns))
-        connection.sendall(b"\x01" + struct.pack(">I", len(payload)) + payload)
-        header = receive(connection, 5, deadline_ns=deadline_ns, response_header=True)
-        if header[0] != 1:
-            raise RuntimeError(f"unexpected response kind {header[0]}")
-        length = struct.unpack(">I", header[1:])[0]
-        if length > 4 << 20:
-            raise RuntimeError(f"oversized response: {length}")
-        value = json.loads(receive(connection, length, deadline_ns=deadline_ns))
-        remaining_socket_time(deadline_ns)
-        return value
+        return round_trip_connection(connection, request, deadline_ns=deadline_ns)
 
 
 def request_id(operation):

@@ -12,7 +12,6 @@ import re
 import shutil
 import signal
 import socket
-import struct
 import subprocess
 import sys
 import tempfile
@@ -351,9 +350,12 @@ class Proof:
     def running(self, expected, previous=0):
         try:
             pid = self.unit.manager.manager_pid()
-            if not pid or pid == previous or installed_native.peer_pid(self.state / "daemon.sock") != pid:
+            if not pid or pid == previous:
                 return None
-            host = self.control("host.info").get("host")
+            reply = installed_native.control_for_peer(self, pid, "host.info")
+            host = reply.get("host") if reply is not None else None
+        except installed_clock.ClockExpired:
+            raise
         except (OSError, RuntimeError):
             return None
         if host is None:
@@ -382,7 +384,10 @@ class Proof:
         self.client_environment = installed_native.prepare_client(self)
         self.open(self.remote_id, "--", str(HELPERS / "window_shell.sh"))
         self.terminal.expect(TERM.PROMPT)
-        sessions = self.control("session.list")["sessions"]
+        reply = installed_native.control_when_slot_free(self, "session.list")
+        if "sessions" not in reply:
+            raise RuntimeError(f"session.list failed during fixture setup: {reply}")
+        sessions = reply["sessions"]
         require(len(sessions) == 1, "fixture must own one live terminal session")
         self.session = sessions[0]["id"]
         identity = self.observe_session(self.state / "s" / self.session)
@@ -509,7 +514,7 @@ class Proof:
         return path
 
     def update(self):
-        return native_services.command([str(self.binary), "update"], self.environment).stdout.strip()
+        return installed_native.run_update_when_slot_free(self.binary, self.environment)
 
     def withhold_ssh_at_next_start(self):
         status = Path(self.environment["MESH_FAKE_TAILSCALE_STATUS"])
@@ -565,17 +570,16 @@ def run_good(proof, origin, old, new, asset, files, record, first_hop):
 
 
 def reserve_ordinary_unix_slot(path):
+    deadline_ns = installed_clock.parent_deadline(2)
     connection = socket.socket(socket.AF_UNIX)
     valid = False
     try:
-        connection.settimeout(installed_clock.timeout(2))
+        connection.settimeout(CONTROL.remaining_socket_time(deadline_ns))
         connection.connect(path)
-        request = json.dumps({"type": "host.info", "requestId": "hold-the-sole-slot"}).encode()
-        connection.sendall(b"\x01" + struct.pack(">I", len(request)) + request)
-        header = CONTROL.receive(connection, 5)
-        length = struct.unpack(">I", header[1:])[0]
-        require(header[0] == 1 and length < 4 << 20, "invalid host.info reply on the occupied Unix slot")
-        valid = json.loads(CONTROL.receive(connection, length))["type"] == "host.info.result"
+        reply = CONTROL.round_trip_connection(
+            connection, {"type": "host.info", "requestId": "hold-the-sole-slot"}, deadline_ns=deadline_ns
+        )
+        valid = reply["type"] == "host.info.result"
         return connection if valid else None
     finally:
         if not valid:

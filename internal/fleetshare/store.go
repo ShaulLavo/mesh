@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
@@ -164,16 +165,16 @@ func validateEnrollment(entry enrollment, seen map[string]bool) error {
 	return validateHosts(entry.Hosts)
 }
 
-func replaceSnapshot(ctx context.Context, configDir string, source enrollment, hosts []protocol.FleetHost) error {
+func replaceSnapshot(ctx context.Context, configDir string, source enrollment, hosts []protocol.FleetHost, limit time.Duration) error {
 	if err := validateHosts(hosts); err != nil {
 		return err
 	}
 	hosts = cloneHosts(hosts)
 	source = enrollment{Peer: Peer{Identity: source.Identity}, Generation: source.Generation}
-	return updateState(ctx, configDir, func(state *book) error {
+	return updateStateWithPublisher(ctx, configDir, func(state *book) error {
 		replaceCurrentSnapshot(state, source, hosts)
 		return nil
-	})
+	}, publishBook, limit)
 }
 
 func cloneHosts(hosts []protocol.FleetHost) []protocol.FleetHost {

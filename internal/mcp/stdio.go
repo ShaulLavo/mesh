@@ -45,9 +45,10 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 		inner:           stdin,
 		batchDisallowed: &gate.batchDisallowed,
 		cleanEOF:        &cleanEOF,
+		claimCause:      gate.claimCause,
 		onReadStop:      cancelWriter,
 	}
-	writer := newCancelableWriter(writerCtx, stdout, triggerShutdown)
+	writer := newCancelableWriter(writerCtx, stdout, gate.claimCause, triggerShutdown)
 	transport := &stdioShutdownTransport{
 		inner:        &sdkmcp.IOTransport{Reader: reader, Writer: writer},
 		cleanEOF:     &cleanEOF,
@@ -76,17 +77,29 @@ func ServeStdio(ctx context.Context, server *sdkmcp.Server, stdin io.ReadCloser,
 	case waitErr := <-ssClosed:
 		triggerShutdown()
 		_ = writer.Close()
-		if writeErr := writer.writeError(); writeErr != nil {
-			return fmt.Errorf("mcp: serve stdio: %w", writeErr)
-		}
-		if waitErr != nil {
-			if cleanEOF.Load() && errors.Is(waitErr, context.Canceled) {
-				return nil
-			}
-			return fmt.Errorf("mcp: serve stdio: %w", waitErr)
-		}
+		return selectStdioError(waitErr, gate.shutdownCause(), cleanEOF.Load())
+	}
+}
+
+func selectStdioError(waitErr, cause error, cleanEOF bool) error {
+	// A genuine stdout failure claimed before shutdown stays the cause even if a
+	// later batch or cancellation closes the session.
+	if cause != nil && !errors.Is(cause, errBatchDisallowed) {
+		return fmt.Errorf("mcp: serve stdio: %w", cause)
+	}
+	// The guard cancels stdout as it rejects a batch, so a reply already in
+	// flight can fail and close the transport before the SDK sees the read
+	// error. Only that cancellation is replaced; other errors stand.
+	if errors.Is(cause, errBatchDisallowed) && errors.Is(waitErr, context.Canceled) {
+		return fmt.Errorf("mcp: serve stdio: %w", errBatchDisallowed)
+	}
+	if waitErr == nil {
 		return nil
 	}
+	if cleanEOF && errors.Is(waitErr, context.Canceled) {
+		return nil
+	}
+	return fmt.Errorf("mcp: serve stdio: %w", waitErr)
 }
 
 type shutdownGate struct {
@@ -95,10 +108,29 @@ type shutdownGate struct {
 	nextID          uint64
 	cancels         map[uint64]context.CancelFunc
 	batchDisallowed atomic.Bool
+	// cause records the first fatal stdio cause (errBatchDisallowed or a
+	// genuine stdout write failure).
+	cause error
 }
 
 func newShutdownGate() *shutdownGate {
 	return &shutdownGate{cancels: make(map[uint64]context.CancelFunc)}
+}
+
+func (g *shutdownGate) claimCause(err error) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed || g.cause != nil {
+		return false
+	}
+	g.cause = err
+	return true
+}
+
+func (g *shutdownGate) shutdownCause() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.cause
 }
 
 func (g *shutdownGate) register(cancel context.CancelFunc) func() {
@@ -197,12 +229,12 @@ func toolOperationName(tool string) string {
 
 // batchGuardReader enforces MCP's post-2025-06-18 ban on JSON-RPC array batches
 // at the byte stream boundary and observes raw stdin EOF/read stops so backpressured
-// stdout writes unblock even while the SDK's read loop is blocked in a synchronous
-// error reply.
+// stdout writes unblock as soon as reading ends.
 type batchGuardReader struct {
 	inner           io.ReadCloser
 	batchDisallowed *atomic.Bool
 	cleanEOF        *atomic.Bool
+	claimCause      func(error) bool
 	onReadStop      func()
 
 	depth      int
@@ -219,6 +251,7 @@ func (r *batchGuardReader) Read(p []byte) (int, error) {
 	}
 	n, err := r.inner.Read(p)
 	if n > 0 && r.hasDisallowedBatch(p[:n]) {
+		r.claimCause(errBatchDisallowed)
 		r.onReadStop()
 		return 0, errBatchDisallowed
 	}
@@ -377,6 +410,7 @@ type writeResult struct {
 // immediately unblock a backpressured pipe without mutating borrowed slices.
 type cancelableWriter struct {
 	shutdown       context.Context
+	claimCause     func(error) bool
 	cancelShutdown func()
 	dst            io.Writer
 
@@ -384,14 +418,12 @@ type cancelableWriter struct {
 	replies   chan writeResult
 	stop      chan struct{}
 	closeOnce sync.Once
-
-	errMu    sync.Mutex
-	writeErr error
 }
 
-func newCancelableWriter(shutdown context.Context, dst io.Writer, cancelShutdown func()) *cancelableWriter {
+func newCancelableWriter(shutdown context.Context, dst io.Writer, claimCause func(error) bool, cancelShutdown func()) *cancelableWriter {
 	w := &cancelableWriter{
 		shutdown:       shutdown,
+		claimCause:     claimCause,
 		cancelShutdown: cancelShutdown,
 		dst:            dst,
 		reqs:           make(chan []byte),
@@ -428,30 +460,22 @@ func (w *cancelableWriter) Write(p []byte) (int, error) {
 	select {
 	case res := <-w.replies:
 		if res.err != nil {
-			w.recordWriteError(res.err)
+			if err := w.shutdown.Err(); err != nil {
+				return 0, fmt.Errorf("write stdio: %w", err)
+			}
+			// A write error that loses to an already-claimed cause (such as a
+			// rejected batch before onReadStop cancels writerCtx) takes the
+			// canceled-write path so it cannot surface through the SDK as a new
+			// failure.
+			if !w.claimCause(res.err) {
+				return 0, fmt.Errorf("write stdio: %w", context.Canceled)
+			}
 			w.cancelShutdown()
 		}
 		return res.n, res.err
 	case <-w.shutdown.Done():
 		return 0, fmt.Errorf("write stdio: %w", w.shutdown.Err())
 	}
-}
-
-func (w *cancelableWriter) recordWriteError(err error) {
-	if w.shutdown.Err() != nil {
-		return
-	}
-	w.errMu.Lock()
-	if w.writeErr == nil {
-		w.writeErr = err
-	}
-	w.errMu.Unlock()
-}
-
-func (w *cancelableWriter) writeError() error {
-	w.errMu.Lock()
-	defer w.errMu.Unlock()
-	return w.writeErr
 }
 
 func (w *cancelableWriter) Close() error {
