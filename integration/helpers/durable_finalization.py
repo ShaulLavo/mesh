@@ -36,10 +36,10 @@ def scenario(fixture, stage, crash):
             denied = exchange(fixture, bound("remove", r))
             assert denied["type"] == "error" and directory.exists(), denied
             hold.unlink()
+            eventually(lambda: not fixture.alive(worker), "released finalizer did not exit")
             removed = exchange(fixture, bound("remove", r))
             assert removed["executionReceipt"]["removal"] == "removed", removed
             assert not directory.exists()
-            eventually(lambda: not fixture.alive(worker), "released finalizer did not exit")
     finally:
         if hold.exists():
             hold.unlink()
