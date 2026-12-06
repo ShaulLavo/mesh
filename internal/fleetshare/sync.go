@@ -17,17 +17,21 @@ import (
 	"github.com/shaul/mesh/internal/transport"
 )
 
-const pullLimit = 5 * time.Second
+const (
+	syncLockLimit = 10 * time.Second
+	pullLimit     = 5 * time.Second
+)
 
 type syncLimits struct {
-	pull   time.Duration
-	commit time.Duration
+	syncLock time.Duration
+	pull     time.Duration
+	commit   time.Duration
 }
 
 // Sync replaces complete snapshots from each enrolled controller. Failed pulls
 // keep the last durable snapshot available through restarts and outages.
 func Sync(ctx context.Context, configDir, stateDir string) error {
-	return syncWithLimits(ctx, configDir, stateDir, syncLimits{pull: pullLimit, commit: lockLimit})
+	return syncWithLimits(ctx, configDir, stateDir, syncLimits{syncLock: syncLockLimit, pull: pullLimit, commit: lockLimit})
 }
 
 func syncWithLimits(ctx context.Context, configDir, stateDir string, limits syncLimits) error {
@@ -45,7 +49,7 @@ func syncWithLimits(ctx context.Context, configDir, stateDir string, limits sync
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	if err := acquireLockFor(ctx, lock, 10*time.Second); err != nil {
+	if err := acquireLockFor(ctx, lock, limits.syncLock); err != nil {
 		return fmt.Errorf("fleet: wait for connection sync: %w", err)
 	}
 	defer func() { _ = unix.Flock(int(lock.Fd()), unix.LOCK_UN) }()

@@ -29,7 +29,7 @@ import (
 	"github.com/shaul/mesh/internal/transport"
 )
 
-var fixtureSyncLimits = syncLimits{pull: testenv.HangTimeout, commit: testenv.HangTimeout}
+var fixtureSyncLimits = syncLimits{syncLock: testenv.HangTimeout, pull: testenv.HangTimeout, commit: testenv.HangTimeout}
 
 type controllerFixture struct {
 	dir     string
