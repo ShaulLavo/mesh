@@ -17,13 +17,20 @@ import (
 	"github.com/shaul/mesh/internal/transport"
 )
 
+const pullLimit = 5 * time.Second
+
+type syncLimits struct {
+	pull   time.Duration
+	commit time.Duration
+}
+
 // Sync replaces complete snapshots from each enrolled controller. Failed pulls
 // keep the last durable snapshot available through restarts and outages.
 func Sync(ctx context.Context, configDir, stateDir string) error {
-	return syncWithLimit(ctx, configDir, stateDir, lockLimit)
+	return syncWithLimits(ctx, configDir, stateDir, syncLimits{pull: pullLimit, commit: lockLimit})
 }
 
-func syncWithLimit(ctx context.Context, configDir, stateDir string, commitLimit time.Duration) error {
+func syncWithLimits(ctx context.Context, configDir, stateDir string, limits syncLimits) error {
 	peers, err := Peers(configDir)
 	if err != nil || len(peers) == 0 {
 		return err
@@ -44,10 +51,10 @@ func syncWithLimit(ctx context.Context, configDir, stateDir string, commitLimit 
 	defer func() { _ = unix.Flock(int(lock.Fd()), unix.LOCK_UN) }()
 	// The lock covers observation and publication. A slower earlier pull cannot
 	// overwrite a newer snapshot written by another daemon or CLI process.
-	return syncLocked(ctx, configDir, stateDir, commitLimit)
+	return syncLocked(ctx, configDir, stateDir, limits)
 }
 
-func syncLocked(ctx context.Context, configDir, stateDir string, commitLimit time.Duration) error {
+func syncLocked(ctx context.Context, configDir, stateDir string, limits syncLimits) error {
 	state, err := readState(configDir)
 	if err != nil || len(state.Peers) == 0 {
 		return err
@@ -56,14 +63,14 @@ func syncLocked(ctx context.Context, configDir, stateDir string, commitLimit tim
 	if err != nil {
 		return fmt.Errorf("fleet: load controller identity: %w", err)
 	}
-	run := syncRun{configDir: configDir, key: key, commitLimit: commitLimit}
+	run := syncRun{configDir: configDir, key: key, limits: limits}
 	return run.syncSources(ctx, state.Peers)
 }
 
 type syncRun struct {
-	configDir   string
-	key         ed25519.PrivateKey
-	commitLimit time.Duration
+	configDir string
+	key       ed25519.PrivateKey
+	limits    syncLimits
 }
 
 func (r syncRun) syncSources(ctx context.Context, sources []enrollment) error {
@@ -95,13 +102,13 @@ func (r syncRun) startSource(ctx context.Context, workers *sync.WaitGroup, slots
 }
 
 func (r syncRun) syncSource(ctx context.Context, source enrollment) error {
-	pull, cancel := context.WithTimeout(ctx, 5*time.Second)
+	pull, cancel := context.WithTimeout(ctx, r.limits.pull)
 	defer cancel()
 	hosts, err := fetch(pull, r.key, source.Peer)
 	if err != nil {
 		return fmt.Errorf("fleet: pull controller %s: %w", source.Identity, err)
 	}
-	return replaceSnapshot(ctx, r.configDir, source, hosts, r.commitLimit)
+	return replaceSnapshot(ctx, r.configDir, source, hosts, r.limits.commit)
 }
 
 func fetch(ctx context.Context, key ed25519.PrivateKey, peer Peer) ([]protocol.FleetHost, error) {

@@ -29,6 +29,8 @@ import (
 	"github.com/shaul/mesh/internal/transport"
 )
 
+var fixtureSyncLimits = syncLimits{pull: testenv.HangTimeout, commit: testenv.HangTimeout}
+
 type controllerFixture struct {
 	dir     string
 	state   string
@@ -220,7 +222,7 @@ func TestPullCannotRestoreRemovedOrReenrolledController(t *testing.T) {
 		return []protocol.FleetHost{testHost(1)}, nil
 	}
 	finished := make(chan error, 1)
-	go func() { finished <- Sync(t.Context(), a.dir, a.state) }()
+	go func() { finished <- syncWithLimits(t.Context(), a.dir, a.state, fixtureSyncLimits) }()
 	select {
 	case <-started:
 	case <-time.After(testenv.HangTimeout):
@@ -935,14 +937,14 @@ func TestConcurrentSyncKeepsNewestSnapshotWhenSourceGoesOffline(t *testing.T) {
 	var workers sync.WaitGroup
 	results := make(chan error, 2)
 	t.Cleanup(func() { unblock(); cancel(); workers.Wait() })
-	workers.Go(func() { results <- Sync(ctx, a.dir, a.state) })
+	workers.Go(func() { results <- syncWithLimits(ctx, a.dir, a.state, fixtureSyncLimits) })
 	select {
 	case <-started:
 	case <-ctx.Done():
 		t.Fatal("first sync did not capture the old source snapshot")
 	}
 	requireSyncLockHeld(t, a.dir)
-	workers.Go(func() { results <- Sync(ctx, a.dir, a.state) })
+	workers.Go(func() { results <- syncWithLimits(ctx, a.dir, a.state, fixtureSyncLimits) })
 	unblock()
 	workers.Wait()
 	close(results)
@@ -2019,7 +2021,7 @@ func TestEightSourceChangedSyncAndIdenticalSync(t *testing.T) {
 	result := make(chan error, 1)
 	var workers sync.WaitGroup
 	t.Cleanup(func() { unblock(); _ = lock.Close(); cancel(); workers.Wait() })
-	workers.Go(func() { result <- syncWithLimit(ctx, owner.dir, owner.state, testenv.HangTimeout) })
+	workers.Go(func() { result <- syncWithLimits(ctx, owner.dir, owner.state, fixtureSyncLimits) })
 	for range 8 {
 		waitSignal(t, ready)
 	}
@@ -2087,7 +2089,7 @@ func TestEightSourceSyncCommitsAcceptedBatchWithEveryBarrier(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error, 1)
 	var workers sync.WaitGroup
-	workers.Go(func() { result <- syncWithLimit(ctx, owner.dir, owner.state, testenv.HangTimeout) })
+	workers.Go(func() { result <- syncWithLimits(ctx, owner.dir, owner.state, fixtureSyncLimits) })
 	t.Cleanup(func() { unblock(); openPublicationGates(observed); cancel(); workers.Wait() })
 	waitSignal(t, observed.gates[1].entered)
 	unblock()
