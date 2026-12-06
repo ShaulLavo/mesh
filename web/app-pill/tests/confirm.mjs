@@ -113,24 +113,28 @@ async function verifyDesktop(browser) {
   }
 }
 
+async function verifyMobileAction(page, submissions, device, action) {
+  await page.goto(`${manager}/confirm?id=7k3d&action=${action}`);
+  const button = page.getByRole('button', { name: `Confirm ${action}` });
+  if (action === 'delete') await page.locator('#confirm-id').fill('7k3d');
+  const bounds = await button.boundingBox();
+  assert(bounds);
+  const tap = () => page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  const before = submissions();
+  await tap();
+  await page.clock.runFor(750);
+  assert.equal(submissions(), before, 'Early tap must not submit');
+  assert(await button.isDisabled(), 'Early tap must not arm a later timer activation');
+  await tap();
+  await page.getByText('Confirmed', { exact: true }).waitFor({ timeout: 1000 });
+  assert.equal(submissions(), before + 1, `${device}: one tap after the delay must submit exactly once`);
+}
+
 async function verifyMobile(browser, device) {
   const { context, page, submissions } = await fixtureContext(browser, playwright.devices[device]);
   try {
     for (const action of ['renew', 'delete']) {
-      await page.goto(`${manager}/confirm?id=7k3d&action=${action}`);
-      const button = page.getByRole('button', { name: `Confirm ${action}` });
-      if (action === 'delete') await page.locator('#confirm-id').fill('7k3d');
-      const bounds = await button.boundingBox();
-      assert(bounds);
-      const tap = () => page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-      const before = submissions();
-      await tap();
-      await page.clock.runFor(750);
-      assert.equal(submissions(), before, 'Early tap must not submit');
-      assert(await button.isDisabled(), 'Early tap must not arm a later timer activation');
-      await tap();
-      await page.getByText('Confirmed', { exact: true }).waitFor({ timeout: 1000 });
-      assert.equal(submissions(), before + 1, `${device}: one tap after the delay must submit exactly once`);
+      await verifyMobileAction(page, submissions, device, action);
     }
   } finally {
     await context.close();
@@ -207,7 +211,7 @@ async function checkEscapedPage(page, name, value) {
   assert(await page.locator('#confirm-action').isDisabled());
 }
 
-for (const engine of (process.env.MESH_CONFIRM_ENGINES || 'chromium,webkit').split(',')) {
+async function verifyEngine(engine) {
   const browser = await playwright[engine].launch({ headless: true,
     ...(engine === 'chromium' && process.env.MESH_CHROMIUM_EXECUTABLE
       ? { executablePath: process.env.MESH_CHROMIUM_EXECUTABLE } : {}),
@@ -222,4 +226,8 @@ for (const engine of (process.env.MESH_CONFIRM_ENGINES || 'chromium,webkit').spl
   } finally {
     await browser.close();
   }
+}
+
+for (const engine of (process.env.MESH_CONFIRM_ENGINES || 'chromium,webkit').split(',')) {
+  await verifyEngine(engine);
 }

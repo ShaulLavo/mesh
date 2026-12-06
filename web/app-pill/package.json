@@ -3,12 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
-    "deadcode": "knip",
+    "build": "standards tsc -p tsconfig.json && vite build",
+    "deadcode": "standards knip",
     "dev": "vite --host 127.0.0.1",
-    "duplicates": "jscpd --threshold 0",
-    "lint": "oxlint --deny-warnings src tests vite.config.ts",
-    "quality": "pnpm run lint && pnpm run deadcode && pnpm run duplicates",
+    "duplicates": "standards dupes",
+    "lint": "standards oxlint src tests vite.config.ts",
+    "structure": "standards structure",
+    "quality": "pnpm run lint && pnpm run deadcode && pnpm run duplicates && pnpm run structure",
     "test": "node --test tests/dock.test.mjs",
     "test:browser": "pnpm build && node tests/browser.mjs && node tests/snap.mjs"
   },
@@ -16,11 +17,9 @@
     "solid-js": "1.9.12"
   },
   "devDependencies": {
-    "jscpd": "5.4.1",
-    "knip": "6.41.0",
-    "oxlint": "1.88.0",
+    "@shaulavo/standards": "0.2.0",
     "playwright": "1.63.0",
-    "typescript": "5.9.3",
+    "typescript": "7.0.2",
     "vite": "7.3.1",
     "vite-plugin-solid": "2.11.10"
   },

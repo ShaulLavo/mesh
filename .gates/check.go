@@ -15,6 +15,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/ShaulLavo/standards/go/baseline"
+	"github.com/ShaulLavo/standards/go/tools"
 )
 
 const (
@@ -65,14 +68,24 @@ type findingKey struct {
 	Source   string `json:"source,omitempty"`
 }
 
-type entry struct {
-	findingKey
-	Count  int    `json:"count"`
-	Reason string `json:"reason"`
+func (k findingKey) CanonicalKey() string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode([6]string{k.Gate, k.File, k.Rule, k.Text, k.Function, k.Source}); err != nil {
+		panic(err)
+	}
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
-type baseline struct {
-	Version int     `json:"version"`
+type entry struct {
+	Key       string `json:"key"`
+	Allowance int    `json:"allowance"`
+	Reason    string `json:"reason"`
+	findingKey
+}
+
+type baselineDoc struct {
 	Entries []entry `json:"entries"`
 }
 
@@ -358,28 +371,63 @@ func collect(reports, root string) (map[findingKey]int, error) {
 	return c.counts, nil
 }
 
-func readBaseline(path string) (map[findingKey]entry, error) {
-	var data baseline
-	if err := readJSON(path, &data); err != nil {
-		return nil, err
+func readBaselineBytes(data []byte) (map[findingKey]entry, map[string]findingKey, error) {
+	var doc baselineDoc
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, nil, fmt.Errorf("parse baseline: %w", err)
 	}
-	if data.Version != 2 {
-		return nil, errors.New("unsupported baseline version")
+	if doc.Entries == nil {
+		return nil, nil, errors.New("baseline must contain an entries array")
 	}
-	entries := make(map[findingKey]entry)
-	for _, item := range data.Entries {
-		if !slices.Contains(gateNames, item.Gate) || item.File == "" || item.Rule == "" || item.Text == "" || item.Count < 1 || strings.TrimSpace(item.Reason) == "" {
-			return nil, fmt.Errorf("invalid baseline entry or missing reason: %s [%s]", item.File, item.Rule)
+	entries := make(map[findingKey]entry, len(doc.Entries))
+	byKey := make(map[string]findingKey, len(doc.Entries))
+	for _, item := range doc.Entries {
+		if !slices.Contains(gateNames, item.Gate) || item.File == "" || item.Rule == "" || item.Text == "" || item.Allowance < 1 || strings.TrimSpace(item.Reason) == "" {
+			return nil, nil, fmt.Errorf("invalid baseline entry or missing reason: %s [%s]", item.File, item.Rule)
 		}
 		if item.Text != normalizeText(item.Rule, item.Text) {
-			return nil, fmt.Errorf("unnormalized baseline key: %s [%s]", item.File, item.Rule)
+			return nil, nil, fmt.Errorf("unnormalized baseline key: %s [%s]", item.File, item.Rule)
+		}
+		expectedKey := item.CanonicalKey()
+		if item.Key != expectedKey {
+			return nil, nil, fmt.Errorf("baseline key mismatch for %s [%s]", item.File, item.Rule)
 		}
 		if _, exists := entries[item.findingKey]; exists {
-			return nil, fmt.Errorf("duplicate baseline entry: %s [%s]", item.File, item.Rule)
+			return nil, nil, fmt.Errorf("duplicate baseline entry: %s [%s]", item.File, item.Rule)
 		}
 		entries[item.findingKey] = item
+		byKey[item.Key] = item.findingKey
 	}
-	return entries, nil
+	return entries, byKey, nil
+}
+
+func readBaseline(path string) (map[findingKey]entry, error) {
+	data, err := readRegularFile(path)
+	if err != nil {
+		return nil, err
+	}
+	entries, _, err := readBaselineBytes(data)
+	return entries, err
+}
+
+func readRegularFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("baseline %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("baseline %s: must be a regular file", path)
+	}
+	directory, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("baseline directory %s: %w", path, err)
+	}
+	defer func() { _ = directory.Close() }()
+	data, err := directory.ReadFile(filepath.Base(path))
+	if err != nil {
+		return nil, fmt.Errorf("baseline %s: %w", path, err)
+	}
+	return data, nil
 }
 
 func keyText(key findingKey) string {
@@ -396,22 +444,20 @@ func sortedKeys[V any](values map[findingKey]V) []findingKey {
 }
 
 func writeBaseline(path string, entries map[findingKey]entry) error {
-	var buffer bytes.Buffer
-	buffer.WriteString("{\n  \"version\": 2,\n  \"entries\": [\n")
-	for i, key := range sortedKeys(entries) {
-		if i != 0 {
-			buffer.WriteString(",\n")
-		}
-		var row bytes.Buffer
-		encoder := json.NewEncoder(&row)
-		encoder.SetEscapeHTML(false)
-		if err := encoder.Encode(entries[key]); err != nil {
-			return fmt.Errorf("baseline entry %s: %w", key.File, err)
-		}
-		buffer.WriteString("    ")
-		buffer.Write(bytes.TrimSuffix(row.Bytes(), []byte("\n")))
+	keys := sortedKeys(entries)
+	list := make([]entry, 0, len(keys))
+	for _, key := range keys {
+		item := entries[key]
+		item.Key = key.CanonicalKey()
+		list = append(list, item)
 	}
-	buffer.WriteString("\n  ]\n}\n")
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(baselineDoc{Entries: list}); err != nil {
+		return fmt.Errorf("marshal baseline: %w", err)
+	}
 	if err := os.WriteFile(path, buffer.Bytes(), 0o600); err != nil {
 		return fmt.Errorf("baseline %s: %w", path, err)
 	}
@@ -427,9 +473,9 @@ func (s *stringList) Set(value string) error {
 }
 
 type options struct {
-	reports, root, baseline string
-	update, partial         bool
-	packages, shellFiles    stringList
+	reports, root, gitRoot, baseline string
+	update, partial                  bool
+	packages, shellFiles             stringList
 }
 
 func (o options) includes(key findingKey) bool {
@@ -446,22 +492,61 @@ func (o options) includes(key findingKey) bool {
 	}
 }
 
-func differences(actual map[findingKey]int, entries map[findingKey]entry, o options) (map[findingKey]int, map[findingKey]int) {
-	added, removed := make(map[findingKey]int), make(map[findingKey]int)
-	for key, count := range actual {
-		if o.includes(key) && count > entries[key].Count {
-			added[key] = count - entries[key].Count
+func buildScan(actual map[findingKey]int, o options) (baseline.ValidScan, map[string]findingKey, error) {
+	byKey := make(map[string]findingKey, len(actual))
+	records := make([]baseline.ScanRecord, 0, len(actual))
+	for _, key := range sortedKeys(actual) {
+		if !o.includes(key) {
+			continue
 		}
+		canonical := key.CanonicalKey()
+		byKey[canonical] = key
+		records = append(records, baseline.ScanRecord{Key: canonical, Measure: actual[key]})
 	}
-	// Partial package graphs can suppress cross-package clone and reachability reports.
-	if !o.partial {
-		for key, item := range entries {
-			if item.Count > actual[key] {
-				removed[key] = item.Count - actual[key]
+	coverage := baseline.CoverageFull
+	if o.partial {
+		coverage = baseline.CoveragePartial
+	}
+	valid, diags := baseline.ValidateScan(baseline.ScanResult{
+		Inputs:   1,
+		Coverage: coverage,
+		Records:  records,
+	})
+	if len(diags) != 0 {
+		return baseline.ValidScan{}, nil, fmt.Errorf("invalid scan: %s", diags[0].Message)
+	}
+	return valid, byKey, nil
+}
+
+func classifyDiagnostics(
+	diags []baseline.Diagnostic,
+	actual map[findingKey]int,
+	entries map[findingKey]entry,
+	byKey map[string]findingKey,
+	o options,
+) (map[findingKey]int, map[findingKey]int, []baseline.Diagnostic) {
+	added, removed := make(map[findingKey]int), make(map[findingKey]int)
+	var growthDiags []baseline.Diagnostic
+	for _, d := range diags {
+		key, ok := byKey[d.Key]
+		switch d.Code {
+		case "unlisted", "over-allowance":
+			growthDiags = append(growthDiags, d)
+			if ok && o.includes(key) {
+				added[key] = actual[key] - entries[key].Allowance
+			}
+		case "not-at-base", "raised":
+			growthDiags = append(growthDiags, d)
+			if ok {
+				added[key] = max(1, entries[key].Allowance)
+			}
+		case "stale":
+			if ok {
+				removed[key] = entries[key].Allowance - actual[key]
 			}
 		}
 	}
-	return added, removed
+	return added, removed, growthDiags
 }
 
 func printFindings(out io.Writer, label string, values map[findingKey]int) {
@@ -486,50 +571,144 @@ func gateCount(values map[findingKey]int, gate string, o options) int {
 	return count
 }
 
+func resolveGitBaseline(o options, absBaseline string) ([]byte, error) {
+	gitRoot := o.gitRoot
+	if gitRoot == "" {
+		gitRoot = o.root
+	}
+	absGitRoot, err := filepath.Abs(gitRoot)
+	if err != nil {
+		return nil, fmt.Errorf("git root %s: %w", gitRoot, err)
+	}
+	target := absBaseline
+	if rel, relErr := filepath.Rel(o.root, absBaseline); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		target = filepath.Join(absGitRoot, rel)
+	}
+	baseBytes, err := baseline.ReadAtBase(absGitRoot, target, baseline.EnvironMap())
+	if err != nil {
+		return nil, fmt.Errorf("read base baseline: %w", err)
+	}
+	return baseBytes, nil
+}
+
+func mergeKeyMaps(a, b map[string]findingKey) map[string]findingKey {
+	merged := make(map[string]findingKey, len(a)+len(b))
+	for k, v := range a {
+		merged[k] = v
+	}
+	for k, v := range b {
+		merged[k] = v
+	}
+	return merged
+}
+
 func check(o options, out, diagnostic io.Writer) (int, error) {
 	actual, err := collect(o.reports, o.root)
 	if err != nil {
 		return 2, err
 	}
-	entries, err := readBaseline(o.baseline)
+	absBaseline, err := filepath.Abs(o.baseline)
+	if err != nil {
+		return 2, fmt.Errorf("baseline %s: %w", o.baseline, err)
+	}
+	currentBytes, err := readRegularFile(absBaseline)
 	if err != nil {
 		return 2, err
 	}
-	added, removed := differences(actual, entries, o)
-	printFindings(diagnostic, "NEW", added)
-	if o.update && len(added) > 0 {
-		_, _ = fmt.Fprintln(diagnostic, "REFUSED: --update-baseline cannot add findings; no baseline was changed")
+	entries, entryKeys, err := readBaselineBytes(currentBytes)
+	if err != nil {
+		return 2, err
 	}
-	if o.update && len(added) == 0 {
-		if err := reduceBaseline(o.baseline, entries, actual, removed); err != nil {
+	validScan, scanKeys, err := buildScan(actual, o)
+	if err != nil {
+		return 2, err
+	}
+	baseBytes, err := resolveGitBaseline(o, absBaseline)
+	if err != nil {
+		return 2, err
+	}
+	cmp := baseline.Compare(validScan, currentBytes, baseBytes)
+	if cmp.Verdict == "invalid" {
+		for _, d := range cmp.Diagnostics {
+			_, _ = fmt.Fprintln(diagnostic, d.Message)
+		}
+		return 2, errors.New("invalid baseline comparison")
+	}
+	byKey := mergeKeyMaps(entryKeys, scanKeys)
+	added, removed, growthDiags := classifyDiagnostics(cmp.Diagnostics, actual, entries, byKey, o)
+	return applyCheckOutcome(o, absBaseline, currentBytes, baseBytes, validScan, actual, added, removed, growthDiags, out, diagnostic)
+}
+
+func printBaseDiagnostics(diagnostic io.Writer, growthDiags []baseline.Diagnostic) {
+	for _, d := range growthDiags {
+		if d.Code == "not-at-base" || d.Code == "raised" {
+			_, _ = fmt.Fprintf(diagnostic, "BASE: %s\n", d.Message)
+		}
+	}
+}
+
+func updateBaselineOutcome(
+	absBaseline string,
+	currentBytes, baseBytes []byte,
+	validScan baseline.ValidScan,
+	removed map[findingKey]int,
+	growthDiags []baseline.Diagnostic,
+	out, diagnostic io.Writer,
+) error {
+	if len(growthDiags) > 0 {
+		_, _ = fmt.Fprintln(diagnostic, "REFUSED: --update-baseline cannot add findings; no baseline was changed")
+		return nil
+	}
+	if len(removed) > 0 {
+		if err := shrinkBaselineFile(absBaseline, currentBytes, validScan, baseBytes); err != nil {
+			return err
+		}
+	}
+	_, _ = fmt.Fprintf(out, "baseline: removed %d findings; added 0\n", gateCount(removed, "", options{}))
+	return nil
+}
+
+func applyCheckOutcome(
+	o options,
+	absBaseline string,
+	currentBytes, baseBytes []byte,
+	validScan baseline.ValidScan,
+	actual, added, removed map[findingKey]int,
+	growthDiags []baseline.Diagnostic,
+	out, diagnostic io.Writer,
+) (int, error) {
+	printFindings(diagnostic, "NEW", added)
+	printBaseDiagnostics(diagnostic, growthDiags)
+	if o.update {
+		if err := updateBaselineOutcome(absBaseline, currentBytes, baseBytes, validScan, removed, growthDiags, out, diagnostic); err != nil {
 			return 2, err
 		}
-		_, _ = fmt.Fprintf(out, "baseline: removed %d findings; added 0\n", gateCount(removed, "", options{}))
-	}
-	if !o.update {
+	} else {
 		printFindings(diagnostic, "STALE (run scripts/gates.sh --update-baseline)", removed)
 	}
 	printTotals(out, actual, added, removed, o)
-	if len(added) > 0 || (len(removed) > 0 && !o.update) {
+	if len(growthDiags) > 0 || (len(removed) > 0 && !o.update) {
 		return 1, nil
 	}
 	return 0, nil
 }
 
-func reduceBaseline(path string, entries map[findingKey]entry, actual, removed map[findingKey]int) error {
-	if len(removed) == 0 {
+func shrinkBaselineFile(path string, current []byte, scan baseline.ValidScan, base []byte) error {
+	shrunk, invalidComp := baseline.Shrink(scan, current)
+	if invalidComp != nil {
+		return errors.New(invalidComp.Diagnostics[0].Message)
+	}
+	if bytes.Equal(shrunk, current) {
 		return nil
 	}
-	for key := range removed {
-		if actual[key] == 0 {
-			delete(entries, key)
-			continue
-		}
-		item := entries[key]
-		item.Count = actual[key]
-		entries[key] = item
+	verify := baseline.Compare(scan, shrunk, base)
+	if verify.Verdict != "pass" {
+		return fmt.Errorf("shrunk baseline did not pass comparison (%s)", verify.Verdict)
 	}
-	return writeBaseline(path, entries)
+	if err := os.WriteFile(path, shrunk, 0o600); err != nil { // #nosec G703 -- Explicit operator-selected baseline file.
+		return fmt.Errorf("baseline %s: %w", path, err)
+	}
+	return nil
 }
 
 func printTotals(out io.Writer, actual, added, removed map[findingKey]int, o options) {
@@ -547,10 +726,20 @@ func printTotals(out io.Writer, actual, added, removed map[findingKey]int, o opt
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "golangci-bin" {
+		bin, err := tools.ResolveGolangciLint("")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gates: golangci-bin: %v\n", err)
+			os.Exit(2)
+		}
+		fmt.Println(bin)
+		return
+	}
 	var o options
 	flag.StringVar(&o.reports, "reports", "", "tool report directory")
 	flag.StringVar(&o.root, "root", ".", "repository root")
-	flag.StringVar(&o.baseline, "baseline", ".gates/baseline.json", "reasoned baseline")
+	flag.StringVar(&o.gitRoot, "git-root", "", "Git repository root for baseline base lookup (defaults to --root)")
+	flag.StringVar(&o.baseline, "baseline", ".baselines/gates.json", "reasoned baseline")
 	flag.BoolVar(&o.update, "update-baseline", false, "remove fixed findings, refusing additions")
 	flag.BoolVar(&o.partial, "partial", false, "check only selected packages and shell files")
 	flag.Var(&o.packages, "package", "selected package directory; repeatable")

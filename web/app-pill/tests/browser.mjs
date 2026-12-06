@@ -172,19 +172,23 @@ async function checkExplicitMountAndDispose(browser, name) {
   }
 }
 
+async function runBrowserEngine(name, engine) {
+  const options = name === 'chromium' && process.env.MESH_CHROMIUM_EXECUTABLE
+    ? { executablePath: process.env.MESH_CHROMIUM_EXECUTABLE }
+    : {};
+  const browser = await engine.launch({ headless: true, ...options });
+  try {
+    await checkInteractions(browser, name, 'no-preference');
+    await checkInteractions(browser, name, 'reduce');
+    await checkExplicitMountAndDispose(browser, name);
+  } finally {
+    await browser.close();
+  }
+}
+
 try {
   for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
-    const options = name === 'chromium' && process.env.MESH_CHROMIUM_EXECUTABLE
-      ? { executablePath: process.env.MESH_CHROMIUM_EXECUTABLE }
-      : {};
-    const browser = await engine.launch({ headless: true, ...options });
-    try {
-      await checkInteractions(browser, name, 'no-preference');
-      await checkInteractions(browser, name, 'reduce');
-      await checkExplicitMountAndDispose(browser, name);
-    } finally {
-      await browser.close();
-    }
+    await runBrowserEngine(name, engine);
   }
 } finally {
   await close();

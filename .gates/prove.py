@@ -18,13 +18,47 @@ CLEAN = "package main\n\nfunc main() {}\n"
 
 def run_gates(root, evidence, name, *arguments):
     reports = evidence / name
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "GITHUB_EVENT_NAME", "GITHUB_SHA", "GITHUB_EVENT_PATH")}
     result = subprocess.run(
         ["bash", "scripts/gates.sh", "--report-dir", str(reports), *arguments],
-        cwd=root, capture_output=True, text=True, check=False,
+        cwd=root, env=env, capture_output=True, text=True, check=False,
     )
     output = result.stdout + result.stderr
     (evidence / f"{name}.txt").write_text(output)
     return result.returncode, output, reports
+
+
+def baseline_entry(gate, file, rule, text, function="", source="", allowance=1, reason=""):
+    key = json.dumps([gate, file, rule, text, function, source], separators=(",", ":"))
+    item = {
+        "key": key,
+        "allowance": allowance,
+        "reason": reason,
+        "gate": gate,
+        "file": file,
+        "rule": rule,
+        "text": text,
+        "function": function,
+    }
+    if source:
+        item["source"] = source
+    return item
+
+
+def commit_baseline(root, baseline, entries):
+    baseline.write_text(json.dumps({"entries": entries}, indent=2) + "\n")
+    git_env = {
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_AUTHOR_NAME": "Proof",
+        "GIT_AUTHOR_EMAIL": "proof@example.invalid",
+        "GIT_COMMITTER_NAME": "Proof",
+        "GIT_COMMITTER_EMAIL": "proof@example.invalid",
+    }
+    subprocess.run(["git", "add", ".baselines/gates.json"], cwd=root, env=git_env, check=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-qm", "baseline"], cwd=root, env=git_env, check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], cwd=root, env=git_env, check=True)
 
 
 def expect(result, status, message):
@@ -44,17 +78,28 @@ def write_go(root, content):
 
 
 def prove(root, evidence):
-    for directory in ("cmd/mesh", "cmd/mesh-update-assets", "internal", "scripts/install", "integration", ".gates", "third_party"):
+    for directory in ("cmd/mesh", "cmd/mesh-update-assets", "internal", "scripts/install", "integration", ".gates", ".baselines", "third_party"):
         (root / directory).mkdir(parents=True, exist_ok=True)
-    (root / "go.mod").write_text("module github.com/shaul/mesh\n\ngo 1.27.0\n")
+    (root / "go.mod").write_text("module github.com/shaul/mesh\n\ngo 1.27.0\n\nrequire github.com/ShaulLavo/standards/go v0.2.0\n")
+    shutil.copyfile(ROOT / "go.sum", root / "go.sum")
     for name in ("check.go", "check_test.go"):
         shutil.copyfile(ROOT / ".gates" / name, root / ".gates" / name)
     shutil.copyfile(ROOT / "scripts/gates.sh", root / "scripts/gates.sh")
     shutil.copyfile(ROOT / "scripts/check-dependencies.py", root / "scripts/check-dependencies.py")
     (root / "third_party/dependencies.json").write_text("[]\n")
     shutil.copyfile(ROOT / ".golangci.yml", root / ".golangci.yml")
-    baseline = root / ".gates/baseline.json"
-    baseline.write_text(json.dumps({"version": 2, "entries": []}))
+    git_env = {
+        "PATH": os.environ["PATH"],
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_AUTHOR_NAME": "Proof",
+        "GIT_AUTHOR_EMAIL": "proof@example.invalid",
+        "GIT_COMMITTER_NAME": "Proof",
+        "GIT_COMMITTER_EMAIL": "proof@example.invalid",
+    }
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, env=git_env, check=True)
+    baseline = root / ".baselines/gates.json"
+    commit_baseline(root, baseline, [])
     write_go(root, CLEAN)
     (root / "cmd/mesh-update-assets/main.go").write_text(
         'package main\n\nfunc main() { println(boundaryValue()) }\n\nfunc boundaryValue() int { return 1 }\n')
@@ -63,17 +108,16 @@ def prove(root, evidence):
     # Goconst ignores call arguments by default; composite literals are analyzed.
     write_go(root, 'package main\nfunc main() { values := []string{"stable", "stable", "stable"}; println(values) }\n')
     expect(run_gates(root, evidence, "constant-new"), 1, "[goconst]")
-    baseline.write_text(json.dumps({"version": 2, "entries": [{
-        "gate": "golangci", "file": "cmd/mesh/main.go", "rule": "goconst",
-        "text": "string `stable`", "function": "", "count": 1,
-        "reason": "Deliberate fixture exception: diagnostic occurrence counts do not identify a finding.",
-    }]}))
+    commit_baseline(root, baseline, [baseline_entry(
+        "golangci", "cmd/mesh/main.go", "goconst", "string `stable`",
+        reason="Deliberate fixture exception: diagnostic occurrence counts do not identify a finding.",
+    )])
     expect(run_gates(root, evidence, "constant-baselined"), 0, "golangci: PASS")
     write_go(root, 'package main\nfunc main() { values := []string{"stable", "stable", "stable", "stable"}; println(values) }\n')
     expect(run_gates(root, evidence, "constant-more-occurrences"), 0, "golangci: PASS")
     write_go(root, 'package main\nfunc main() { values := []string{"stable", "stable", "stable", "stable", "new-literal", "new-literal", "new-literal"}; println(values) }\n')
     expect(run_gates(root, evidence, "constant-different-literal"), 1, "[goconst] string `new-literal`")
-    baseline.write_text(json.dumps({"version": 2, "entries": []}))
+    commit_baseline(root, baseline, [])
     write_go(root, CLEAN)
 
     fixtures = {
@@ -127,12 +171,11 @@ install -m 0755 "$source_binary" "$binary_tmp"
     issues = json.loads((shell_new[2] / "shellcheck.json").read_text())
     if len(issues) != 2 or any(issue["code"] != 2086 for issue in issues):
         raise RuntimeError("replacement fixture must produce exactly two SC2086 findings")
-    baseline.write_text(json.dumps({"version": 2, "entries": [{
-        "gate": "shellcheck", "file": issue["file"], "rule": "SC2086",
-        "text": issue["message"], "function": "",
-        "source": original_shell.splitlines()[issue["line"] - 1].strip(), "count": 1,
-        "reason": "Deliberate fixture exception for this exported-environment statement only.",
-    } for issue in issues]}))
+    commit_baseline(root, baseline, [baseline_entry(
+        "shellcheck", issue["file"], "SC2086", issue["message"],
+        source=original_shell.splitlines()[issue["line"] - 1].strip(),
+        reason="Deliberate fixture exception for this exported-environment statement only.",
+    ) for issue in issues])
     expect(run_gates(root, evidence, "shell-statements-baselined"), 0, "shellcheck: PASS")
     replacement_shell = original_shell.replace(
         'export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$remote_uid}',
@@ -147,7 +190,7 @@ install -m 0755 "$source_binary" "$binary_tmp"
     if baseline.read_bytes() != before:
         raise RuntimeError("replacement changed the baseline despite refusal")
     exported_shell.unlink()
-    baseline.write_text(json.dumps({"version": 2, "entries": []}))
+    commit_baseline(root, baseline, [])
 
     planted_python = root / "scripts/planted.py"
     planted_python.write_text("import os\n")
@@ -164,13 +207,17 @@ install -m 0755 "$source_binary" "$binary_tmp"
     for issue in json.loads((refused[2] / "golangci.json").read_text())["Issues"] or []:
         file = issue["Pos"]["Filename"]
         function = "abandonedValue"
-        entries.append({"gate": "golangci", "file": file, "rule": issue["FromLinter"], "text": issue["Text"], "function": function, "count": 1})
+        entries.append(baseline_entry(
+            "golangci", file, issue["FromLinter"], issue["Text"], function=function,
+            reason="Deliberate test fixture exception; removed in the next assertion.",
+        ))
     for package in json.loads((refused[2] / "deadcode.json").read_text()) or []:
         for function in package["Funcs"]:
-            entries.append({"gate": "deadcode", "file": function["Position"]["File"], "rule": "unreachable", "text": function["Name"], "function": "", "count": 1})
-    for entry in entries:
-        entry["reason"] = "Deliberate test fixture exception; removed in the next assertion."
-    baseline.write_text(json.dumps({"version": 2, "entries": entries}))
+            entries.append(baseline_entry(
+                "deadcode", function["Position"]["File"], "unreachable", function["Name"],
+                reason="Deliberate test fixture exception; removed in the next assertion.",
+            ))
+    commit_baseline(root, baseline, entries)
     expect(run_gates(root, evidence, "reasoned-exception"), 0, "deadcode: PASS")
     write_go(root, CLEAN)
     expect(run_gates(root, evidence, "stale-exception"), 1, "STALE (run scripts/gates.sh --update-baseline)")

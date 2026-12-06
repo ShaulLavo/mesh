@@ -41,11 +41,12 @@ func TestNonGoReplacementIsNewAndUpdateRefuses(t *testing.T) {
 			}
 			entries := make(map[findingKey]entry)
 			for key, count := range actual {
-				entries[key] = entry{findingKey: key, Count: count, Reason: "Existing statement deferred; unrelated replacements are not admitted."}
+				entries[key] = entry{Key: key.CanonicalKey(), Allowance: count, Reason: "Existing statement deferred; unrelated replacements are not admitted.", findingKey: key}
 			}
 			if err := writeBaseline(o.baseline, entries); err != nil {
 				t.Fatal(err)
 			}
+			commitFixtureBase(t, o.root)
 			expectCheck(t, o, 0)
 			writeFile(t, filepath.Join(o.root, tc.file), tc.after)
 			nonGoReport(t, o, tc.gate, tc.file, tc.afterLines)

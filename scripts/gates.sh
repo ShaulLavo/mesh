@@ -41,8 +41,8 @@ require_version() {
 }
 require_tool go
 require_tool gofmt
-require_version golangci-lint 'version 2\.14\.0([[:space:]]|$)'
 require_version shellcheck '^version: 0\.11\.0$'
+golangci_bin=$(go run ./.gates golangci-bin)
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/mesh-gates.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
@@ -85,7 +85,7 @@ if (( fast )); then
   cd "$scratch/index"
   check_integration_isolation
   packages=()
-  arguments=(--partial)
+  arguments=(--partial --git-root "$repo_root")
   while IFS= read -r -d '' file; do
     [[ $file != third_party/* ]] || continue
     if [[ $file == *.sh && -f $file ]]; then
@@ -135,7 +135,7 @@ if (( ${#packages[@]} )); then
   go vet "${packages[@]}"
   echo 'vet: PASS'
   status=0
-  golangci-lint run --allow-serial-runners --output.json.path="$report_dir/golangci.json" --output.text.path="$report_dir/golangci.txt" \
+  "$golangci_bin" run --allow-serial-runners --output.json.path="$report_dir/golangci.json" --output.text.path="$report_dir/golangci.txt" \
     "${packages[@]}" || status=$?
   if (( status > 1 )) || [[ ! -s $report_dir/golangci.json ]]; then
     echo "golangci: ERROR (tool exit $status)" >&2

@@ -29,6 +29,22 @@ await new Promise((resolve, reject) => {
 });
 const origin = `http://127.0.0.1:${server.address().port}`;
 const manager = `http://localhost:${server.address().port}`;
+async function verifyOversizedElement(browser, origin, element) {
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(`${origin}/${element}`);
+  assert.equal(await page.locator('script[data-mesh-app]').count(), 0, `${element}: overflow must skip the pill`);
+  const text = await page.locator(element).first().textContent();
+  assert(text.includes('a'.repeat(300 << 10)), `${element}: app token must remain intact`);
+  assert(!text.includes('data-mesh-app'), `${element}: pill must not become raw text`);
+  if (element === 'script') assert.equal(await page.evaluate(() => window.appOK && window.appData.length === (300 << 10)), true);
+  if (element === 'style') assert.equal(await page.locator('body').evaluate(node => getComputedStyle(node).color), 'rgb(1, 2, 3)');
+  assert.deepEqual(errors, [], `${element}: app must not throw`);
+  await page.close();
+  console.log(`Chromium: oversized headless ${element} intact, no unsafe pill`);
+}
+
 let browser;
 try {
   fixtures = JSON.parse(execFileSync('go', ['run', './internal/apppill/testdata/browser-fixtures.go', manager], {
@@ -36,19 +52,7 @@ try {
   }));
   browser = await chromium.launch({ headless: true, ...(process.env.MESH_CHROMIUM_EXECUTABLE ? { executablePath: process.env.MESH_CHROMIUM_EXECUTABLE } : {}) });
   for (const element of ['script', 'style', 'textarea', 'title'].filter(name => !process.argv[2] || process.argv[2] === name)) {
-    const page = await browser.newPage();
-    const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
-    await page.goto(`${origin}/${element}`);
-    assert.equal(await page.locator('script[data-mesh-app]').count(), 0, `${element}: overflow must skip the pill`);
-    const text = await page.locator(element).first().textContent();
-    assert(text.includes('a'.repeat(300 << 10)), `${element}: app token must remain intact`);
-    assert(!text.includes('data-mesh-app'), `${element}: pill must not become raw text`);
-    if (element === 'script') assert.equal(await page.evaluate(() => window.appOK && window.appData.length === (300 << 10)), true);
-    if (element === 'style') assert.equal(await page.locator('body').evaluate(node => getComputedStyle(node).color), 'rgb(1, 2, 3)');
-    assert.deepEqual(errors, [], `${element}: app must not throw`);
-    await page.close();
-    console.log(`Chromium: oversized headless ${element} intact, no unsafe pill`);
+    await verifyOversizedElement(browser, origin, element);
   }
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);

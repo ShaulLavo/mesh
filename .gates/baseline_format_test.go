@@ -2,47 +2,68 @@ package main
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/ShaulLavo/standards/go/baseline"
 )
 
-func TestCommittedBaselineUsesCanonicalFormat(t *testing.T) {
-	entries, err := readBaseline("baseline.json")
+func TestCommittedBaselineValidatesAgainstSharedSchema(t *testing.T) {
+	path := filepath.Join("..", ".baselines", "gates.json")
+	entries, err := readBaseline(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "baseline.json")
-	if err := writeBaseline(path, entries); err != nil {
-		t.Fatal(err)
+	if len(entries) == 0 {
+		t.Fatal("expected non-empty committed baseline")
 	}
-	if bytesAt(t, path) != bytesAt(t, "baseline.json") {
-		t.Fatal("committed baseline is not in the updater's canonical format")
+	data := []byte(bytesAt(t, path))
+	records := make([]baseline.ScanRecord, 0, len(entries))
+	for _, key := range sortedKeys(entries) {
+		records = append(records, baseline.ScanRecord{Key: key.CanonicalKey(), Measure: entries[key].Allowance})
+	}
+	scan, diags := baseline.ValidateScan(baseline.ScanResult{Inputs: 1, Coverage: baseline.CoverageFull, Records: records})
+	if len(diags) != 0 {
+		t.Fatalf("unexpected scan diagnostics: %v", diags)
+	}
+	if cmp := baseline.Compare(scan, data, data); cmp.Verdict != "pass" {
+		t.Fatalf("committed baseline failed shared schema comparison: %+v", cmp)
 	}
 }
 
-func TestStaleRemovalChangesOnlyItsCanonicalLine(t *testing.T) {
-	entries := map[findingKey]entry{sampleKey(): sampleEntry(1)}
+func TestStaleRemovalPreservesRemainingEntriesAndMetadata(t *testing.T) {
+	first := sampleEntry(1)
 	second := sampleEntry(1)
 	second.File = "second.go"
-	entries[second.findingKey] = second
-	key := sortedKeys(entries)[0]
-	actual := make(map[findingKey]int, len(entries))
-	for candidate, item := range entries {
-		if candidate != key {
-			actual[candidate] = item.Count
-		}
+	second.Key = second.CanonicalKey()
+	entries := map[findingKey]entry{
+		first.findingKey:  first,
+		second.findingKey: second,
 	}
-	path := filepath.Join(t.TempDir(), "baseline.json")
+	path := filepath.Join(t.TempDir(), "gates.json")
 	if err := writeBaseline(path, entries); err != nil {
 		t.Fatal(err)
 	}
-	before := bytesAt(t, path)
-	if err := reduceBaseline(path, entries, actual, map[findingKey]int{key: entries[key].Count}); err != nil {
+	before := []byte(bytesAt(t, path))
+	scan, diags := baseline.ValidateScan(baseline.ScanResult{
+		Inputs:   1,
+		Coverage: baseline.CoverageFull,
+		Records:  []baseline.ScanRecord{{Key: second.Key, Measure: 1}},
+	})
+	if len(diags) != 0 {
+		t.Fatalf("unexpected scan diagnostics: %v", diags)
+	}
+	if err := shrinkBaselineFile(path, before, scan, before); err != nil {
 		t.Fatal(err)
 	}
-	lines := strings.SplitAfter(before, "\n")
-	want := strings.Join(append(lines[:3], lines[4:]...), "")
-	if bytesAt(t, path) != want {
-		t.Fatal("one stale removal changed more than its canonical baseline line")
+	after, err := readBaseline(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 1 {
+		t.Fatalf("after shrink len = %d, want 1", len(after))
+	}
+	kept, ok := after[second.findingKey]
+	if !ok || kept.Reason != second.Reason || kept.Allowance != 1 {
+		t.Fatalf("kept entry mutated: %+v", kept)
 	}
 }

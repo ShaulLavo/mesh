@@ -43,7 +43,7 @@ go vet ./...
 concurrently. Each script uses a separate state directory. Any change to session
 lifecycle, attach, or kill must keep all scripts passing. Add a script for new
 behavior that needs protection. `scripts/gates.sh` runs the lint baseline; see
-`docs/development.md` before editing `.gates/baseline.json`.
+`docs/development.md` before editing `.baselines/gates.json`.
 
 ## Layout
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -17,18 +18,51 @@ func sampleKey() findingKey {
 }
 
 func sampleEntry(count int) entry {
-	return entry{findingKey: sampleKey(), Count: count, Reason: "Existing clone; extraction is assigned to Phase 4."}
+	key := sampleKey()
+	return entry{Key: key.CanonicalKey(), Allowance: count, Reason: "Existing clone; extraction is assigned to Phase 4.", findingKey: key}
 }
 
 func writeFile(t *testing.T, path, content string) {
 	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
 
+func runGitFixture(t *testing.T, root string, args ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", args...) // #nosec G204 -- Fixed git command in isolated test repository.
+	cmd.Dir = root
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_AUTHOR_NAME=Test",
+		"GIT_AUTHOR_EMAIL=test@example.invalid",
+		"GIT_COMMITTER_NAME=Test",
+		"GIT_COMMITTER_EMAIL=test@example.invalid",
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+func commitFixtureBase(t *testing.T, root string) {
+	t.Helper()
+	runGitFixture(t, root, "add", ".baselines/gates.json")
+	runGitFixture(t, root, "commit", "--allow-empty", "-m", "baseline")
+	runGitFixture(t, root, "update-ref", "refs/remotes/origin/main", "HEAD")
+}
+
 func fixture(t *testing.T) options {
 	t.Helper()
+	t.Setenv("GITHUB_ACTIONS", "")
+	t.Setenv("GITHUB_EVENT_NAME", "")
+	t.Setenv("GITHUB_SHA", "")
+	t.Setenv("GITHUB_EVENT_PATH", "")
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, sampleFile), "package sample\n\n"+sampleSource+"\n")
 	for _, gate := range gateNames {
@@ -38,10 +72,15 @@ func fixture(t *testing.T) options {
 		}
 		writeFile(t, filepath.Join(root, gate+".json"), content)
 	}
-	path := filepath.Join(root, "baseline.json")
+	path := filepath.Join(root, ".baselines", "gates.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeBaseline(path, nil); err != nil {
 		t.Fatal(err)
 	}
+	runGitFixture(t, root, "init", "-b", "main")
+	commitFixtureBase(t, root)
 	return options{root: root, reports: root, baseline: path}
 }
 
@@ -76,6 +115,7 @@ func admit(t *testing.T, o options, count int) {
 	if err := writeBaseline(o.baseline, map[findingKey]entry{sampleKey(): sampleEntry(count)}); err != nil {
 		t.Fatal(err)
 	}
+	commitFixtureBase(t, o.root)
 }
 
 func bytesAt(t *testing.T, path string) string {
@@ -138,8 +178,8 @@ func TestCountsOnlyDecrease(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if entries[sampleKey()].Count != min(actual, 2) {
-				t.Fatal("unexpected count after update")
+			if entries[sampleKey()].Allowance != min(actual, 2) {
+				t.Fatal("unexpected allowance after update")
 			}
 		})
 	}
@@ -186,12 +226,14 @@ func TestChangedSourceIsNewFinding(t *testing.T) {
 }
 
 func TestInvalidBaselines(t *testing.T) {
+	validKey := findingKey{Gate: "golangci", File: "sample.go", Rule: "dupl", Text: "clone"}.CanonicalKey()
+	ruffKey := findingKey{Gate: "ruff", File: "sample.py", Rule: "F401", Text: "unused"}.CanonicalKey()
 	for name, content := range map[string]string{
-		"reason":    `{"version":2,"entries":[{"gate":"golangci","file":"sample.go","rule":"dupl","text":"clone","count":1,"reason":" "}]}`,
-		"count":     `{"version":2,"entries":[{"gate":"golangci","file":"sample.go","rule":"dupl","text":"clone","count":0,"reason":"existing"}]}`,
-		"line key":  `{"version":2,"entries":[{"gate":"golangci","file":"sample.go","rule":"dupl","text":"clone sample.go:3","count":1,"reason":"existing"}]}`,
-		"version":   `{"version":3,"entries":[]}`,
-		"duplicate": `{"version":2,"entries":[{"gate":"ruff","file":"sample.py","rule":"F401","text":"unused","count":1,"reason":"existing"},{"gate":"ruff","file":"sample.py","rule":"F401","text":"unused","count":1,"reason":"existing"}]}`,
+		"reason":    fmt.Sprintf(`{"entries":[{"key":%q,"allowance":1,"reason":" ","gate":"golangci","file":"sample.go","rule":"dupl","text":"clone"}]}`, validKey),
+		"allowance": fmt.Sprintf(`{"entries":[{"key":%q,"allowance":0,"reason":"existing","gate":"golangci","file":"sample.go","rule":"dupl","text":"clone"}]}`, validKey),
+		"line key":  fmt.Sprintf(`{"entries":[{"key":%q,"allowance":1,"reason":"existing","gate":"golangci","file":"sample.go","rule":"dupl","text":"clone sample.go:3"}]}`, findingKey{Gate: "golangci", File: "sample.go", Rule: "dupl", Text: "clone sample.go:3"}.CanonicalKey()),
+		"key match": `{"entries":[{"key":"wrong","allowance":1,"reason":"existing","gate":"golangci","file":"sample.go","rule":"dupl","text":"clone"}]}`,
+		"duplicate": fmt.Sprintf(`{"entries":[{"key":%q,"allowance":1,"reason":"existing","gate":"ruff","file":"sample.py","rule":"F401","text":"unused"},{"key":%q,"allowance":1,"reason":"existing","gate":"ruff","file":"sample.py","rule":"F401","text":"unused"}]}`, ruffKey, ruffKey),
 	} {
 		t.Run(name, func(t *testing.T) {
 			o := fixture(t)

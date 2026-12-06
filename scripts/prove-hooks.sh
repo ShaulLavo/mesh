@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_SHA GITHUB_EVENT_PATH
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 evidence=${1:?usage: prove-hooks.sh EVIDENCE_DIR}
@@ -18,6 +19,7 @@ git -C "$scratch/repo" config user.name 'Hook fixture'
 git -C "$scratch/repo" config user.email 'hook-fixture@example.invalid'
 git -C "$scratch/repo" add .
 git -C "$scratch/repo" -c core.hooksPath=/dev/null commit -qm 'Fixture source'
+git -C "$scratch/repo" update-ref refs/remotes/origin/main HEAD
 git -C "$scratch/repo" worktree add -qb hook-proof "$scratch/worktree"
 cp "$(command -v lefthook)" "$scratch/fixture-lefthook"
 (cd "$scratch/repo" && "$scratch/fixture-lefthook" install)
@@ -78,7 +80,7 @@ rm internal/session/hook_format.go
 git add -u internal/session/hook_format.go
 
 mkdir "$scratch/limited-tools"
-for tool in bash sh git dirname cat grep uname tr sed go gofmt golangci-lint; do
+for tool in bash sh git dirname cat grep uname tr sed go gofmt; do
   ln -s "$(command -v "$tool")" "$scratch/limited-tools/$tool"
 done
 printf '\n// Missing-tool fixture.\n' >>internal/session/ring.go
