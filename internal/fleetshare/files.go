@@ -114,10 +114,10 @@ func readState(configDir string) (book, error) {
 }
 
 func updateState(ctx context.Context, configDir string, operation func(*book) error) error {
-	return updateStateWithPublisher(ctx, configDir, operation, publishBook)
+	return updateStateWithPublisher(ctx, configDir, operation, publishBook, lockLimit)
 }
 
-func updateStateWithPublisher(ctx context.Context, configDir string, operation func(*book) error, publish publisher) error {
+func updateStateWithPublisher(ctx context.Context, configDir string, operation func(*book) error, publish publisher, limit time.Duration) error {
 	dir, err := openDirectory(configDir, true)
 	if err != nil || dir == nil {
 		return err
@@ -133,11 +133,11 @@ func updateStateWithPublisher(ctx context.Context, configDir string, operation f
 		return err
 	}
 	defer leave()
-	return c.await(ctx, dir, lock, operation, publish)
+	return c.await(ctx, dir, lock, operation, publish, limit)
 }
 
-func (c *committer) await(ctx context.Context, dir, lock *os.File, operation func(*book) error, publish publisher) error {
-	window, cancel := context.WithTimeout(ctx, lockLimit)
+func (c *committer) await(ctx context.Context, dir, lock *os.File, operation func(*book) error, publish publisher, limit time.Duration) error {
+	window, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	m := c.submit(window, operation)
 	err := pollLock(window, func() (bool, error) { return c.tryCommit(dir, lock, m, publish) })

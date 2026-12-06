@@ -25,6 +25,7 @@ import (
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -222,7 +223,7 @@ func TestPullCannotRestoreRemovedOrReenrolledController(t *testing.T) {
 	go func() { finished <- Sync(t.Context(), a.dir, a.state) }()
 	select {
 	case <-started:
-	case <-time.After(3 * time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("pull did not reach controller callback")
 	}
 	if err := Remove(a.dir, b.host.ID); err != nil {
@@ -255,7 +256,7 @@ func TestRunPullsAtStartupAndRetriesChangedLocalBooks(t *testing.T) {
 
 func waitHosts(t *testing.T, dir, id string) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(testenv.HangTimeout)
 	for time.Now().Before(deadline) {
 		hosts, err := Hosts(dir)
 		if err == nil && len(hosts) == 1 && hosts[0].ID == id {
@@ -410,7 +411,7 @@ func (p *snapshotPublisher) replace(ctx context.Context, hosts []protocol.FleetH
 	return updateStateWithPublisher(ctx, p.dir, func(state *book) error {
 		replaceCurrentSnapshot(state, p.source, hosts)
 		return nil
-	}, p.publish)
+	}, p.publish, testenv.HangTimeout)
 }
 
 func (p *snapshotPublisher) requireCounts(t *testing.T, publishes, fileSyncs, dirSyncs int) {
@@ -721,7 +722,7 @@ func testFailedAcknowledgementWrite(t *testing.T, failure error) {
 	}
 	t.Cleanup(func() { _ = dir.Close() })
 	lock := openSnapshotLock(t, p.dir)
-	if err := acquireLockFor(t.Context(), lock, lockLimit); err != nil {
+	if err := acquireLockFor(t.Context(), lock, testenv.HangTimeout); err != nil {
 		t.Fatal(err)
 	}
 	if err := publishBook(dir, lock, contents); err != nil {
@@ -756,7 +757,7 @@ func TestBookEqualityTracksGenerationAndInPlaceChanges(t *testing.T) {
 		state.Peers[0].Endpoint = "wss://controller.example/mesh"
 		state.Peers[0].Hosts[0].Addresses[0] = "100.64.0.99"
 		return nil
-	}, p.publish)
+	}, p.publish, testenv.HangTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -930,7 +931,7 @@ func TestConcurrentSyncKeepsNewestSnapshotWhenSourceGoesOffline(t *testing.T) {
 		}
 		return []protocol.FleetHost{newest}, nil
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	var workers sync.WaitGroup
 	results := make(chan error, 2)
 	t.Cleanup(func() { unblock(); cancel(); workers.Wait() })
@@ -1083,7 +1084,7 @@ func (lock queuedPublicationLock) Sync() error {
 
 func (p *queuedPublisher) start(ctx context.Context, operation func(*book) error) <-chan error {
 	result := make(chan error, 1)
-	p.workers.Go(func() { result <- updateStateWithPublisher(ctx, p.dir, operation, p.publish) })
+	p.workers.Go(func() { result <- updateStateWithPublisher(ctx, p.dir, operation, p.publish, testenv.HangTimeout) })
 	return result
 }
 
@@ -1098,7 +1099,7 @@ func waitSignal(t *testing.T, signal <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(5 * time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("fixture signal timed out")
 	}
 }
@@ -1108,7 +1109,7 @@ func queuedResult(t *testing.T, result <-chan error) error {
 	select {
 	case err := <-result:
 		return err
-	case <-time.After(5 * time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("queued result timed out")
 		return nil
 	}
@@ -1133,7 +1134,7 @@ func pendingMutations(t *testing.T, configDir string) int {
 
 func waitPending(t *testing.T, configDir string, want int) {
 	t.Helper()
-	deadline := time.NewTimer(5 * time.Second)
+	deadline := time.NewTimer(testenv.HangTimeout)
 	defer deadline.Stop()
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
@@ -1402,7 +1403,7 @@ func testWaitingMutation(t *testing.T, canceled bool) {
 	p := newQueuedPublisher(t, 1)
 	holder := p.start(t.Context(), queueEnrollment(0))
 	waitSignal(t, p.gates[1].entered)
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	ctx, cancel := waitingMutationContext(t.Context(), canceled)
 	defer cancel()
 	var results []<-chan error
 	for i := 1; i < 16; i++ {
@@ -1435,6 +1436,13 @@ func testWaitingMutation(t *testing.T, canceled bool) {
 	}
 }
 
+func waitingMutationContext(parent context.Context, canceled bool) (context.Context, context.CancelFunc) {
+	if canceled {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, 50*time.Millisecond)
+}
+
 func TestSeparateProcessWriterHelper(t *testing.T) {
 	if os.Getenv("MESH_GROUP_COMMIT_CHILD") == "" {
 		t.Skip("child process fixture")
@@ -1448,7 +1456,7 @@ func TestSeparateProcessWriterHelper(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "contended"), []byte("flock"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateState(t.Context(), dir, queueEnrollment(1)); err != nil {
+	if err := updateStateWithPublisher(t.Context(), dir, queueEnrollment(1), publishBook, testenv.HangTimeout); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1477,7 +1485,7 @@ func TestSeparateProcessWritersBothPersist(t *testing.T) {
 			_ = cmd.Wait()
 		}
 	})
-	deadline := time.NewTimer(5 * time.Second)
+	deadline := time.NewTimer(testenv.HangTimeout)
 	defer deadline.Stop()
 	for {
 		if _, err := os.Stat(filepath.Join(p.dir, "contended")); err == nil {
@@ -2004,7 +2012,7 @@ func TestEightSourceChangedSyncAndIdenticalSync(t *testing.T) {
 		}
 	}
 	lock := openSnapshotLock(t, owner.dir)
-	if err := acquireLockFor(t.Context(), lock, lockLimit); err != nil {
+	if err := acquireLockFor(t.Context(), lock, testenv.HangTimeout); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
