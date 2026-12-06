@@ -9,12 +9,17 @@ import os
 from pathlib import Path
 import signal
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, call, patch
 
+from fixtures import installed_clock, installed_native, native_services
 import native_socket_runner as runner
 
 
@@ -415,6 +420,158 @@ class BinaryTest(unittest.TestCase):
         alarm = "50ms" if mode == "HANG" else runner.ALARM
         with patch.object(runner, "ALARM", alarm), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, "failed"):
             asyncio.run(runner.run_shards(shards, environment, io.StringIO()))
+
+
+class SingleSlotControlServer:
+    """Minimal framed Unix socket server with one slot to reproduce cap contention."""
+
+    def __init__(self, path, replies, *, on_cap_refusal=None):
+        self.path = path
+        self.replies = list(replies)
+        self.on_cap_refusal = on_cap_refusal
+        self.accepted = 0
+        self.cap_refusals = 0
+        self.requests = []
+        self._slot = threading.Semaphore(1)
+        self._stopped = threading.Event()
+        self._workers = []
+        self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.settimeout(0.05)
+        self.listener.bind(str(path))
+        self.listener.listen(8)
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_args):
+        self._stopped.set()
+        self.listener.close()
+        self.thread.join(timeout=2)
+        for worker in self._workers:
+            worker.join(timeout=2)
+
+    def _serve(self):
+        while self.replies and not self._stopped.is_set():
+            try:
+                conn, _ = self.listener.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self.accepted += 1
+            if self.on_cap_refusal is None:
+                self._slot.acquire()
+                self._handle(conn)
+                continue
+            if not self._slot.acquire(blocking=False):
+                self._refuse_capped(conn)
+                continue
+            worker = threading.Thread(target=self._handle, args=(conn,), daemon=True)
+            self._workers.append(worker)
+            worker.start()
+
+    def _refuse_capped(self, conn):
+        self.cap_refusals += 1
+        with conn:
+            conn.settimeout(1)
+            if _read_frame(conn) is None:
+                return
+            _write_frame(conn, {"type": "error", "message": "daemon: Unix control connection cap (1) reached"})
+        if self.on_cap_refusal is not None:
+            self.on_cap_refusal()
+
+    def _handle(self, conn):
+        try:
+            with conn:
+                conn.settimeout(1)
+                frame = _read_frame(conn)
+                if frame is None:
+                    return
+                self.requests.append(frame)
+                _write_frame(conn, self.replies.pop(0))
+                if frame.get("hold"):
+                    conn.recv(1)
+        finally:
+            self._slot.release()
+
+
+def _read_frame(conn):
+    header = _recv_exact(conn, 5)
+    if not header:
+        return None
+    length = struct.unpack(">I", header[1:])[0]
+    payload = _recv_exact(conn, length)
+    return json.loads(payload) if payload else None
+
+
+def _write_frame(conn, value):
+    reply = json.dumps(value).encode()
+    conn.sendall(b"\x01" + struct.pack(">I", len(reply)) + reply)
+
+
+def _recv_exact(conn, length):
+    buf = b""
+    while len(buf) < length:
+        chunk = conn.recv(length - len(buf))
+        if not chunk:
+            return b""
+        buf += chunk
+    return buf
+
+
+class UnixSlotContentionTest(unittest.TestCase):
+    def test_control_for_peer_uses_one_connection_and_rejects_mismatched_pid(self):
+        with tempfile.TemporaryDirectory(prefix="mesh-peer-", dir="/tmp") as directory:
+            state = Path(directory)
+            fake = SimpleNamespace(state=state)
+            replies = [{"type": "host.info.result", "host": {"id": "host-1"}}]
+            with SingleSlotControlServer(state / "daemon.sock", replies) as server, installed_clock.Clock(10).activate():
+                self.assertIsNone(installed_native.control_for_peer(fake, os.getpid() + 1, "host.info"))
+                reply = installed_native.control_for_peer(fake, os.getpid(), "host.info")
+        self.assertEqual(reply, {"type": "host.info.result", "host": {"id": "host-1"}})
+        self.assertEqual(server.accepted, 2)
+        self.assertEqual(len(server.requests), 1)
+
+    def test_control_when_slot_free_retries_cap_refusal_and_propagates_other_errors(self):
+        with tempfile.TemporaryDirectory(prefix="mesh-cap-", dir="/tmp") as directory:
+            state = Path(directory)
+            fake = SimpleNamespace(state=state)
+            holder = socket.socket(socket.AF_UNIX)
+            replies = [
+                {"type": "host.info.result", "host": {"id": "host-1"}},
+                {"type": "session.list.result", "sessions": [{"id": "ABCD"}]},
+                {"type": "error", "message": "daemon: internal error"},
+            ]
+            with SingleSlotControlServer(state / "daemon.sock", replies, on_cap_refusal=holder.close) as server, \
+                    installed_clock.Clock(10).activate():
+                holder.settimeout(2)
+                holder.connect(str(state / "daemon.sock"))
+                deadline_ns = installed_clock.parent_deadline(2)
+                held = installed_native.controls.round_trip_connection(
+                    holder, {"type": "host.info", "requestId": "hold", "hold": True}, deadline_ns=deadline_ns
+                )
+                self.assertEqual(held["type"], "host.info.result")
+                ok = installed_native.control_when_slot_free(fake, "session.list")
+                other = installed_native.control_when_slot_free(fake, "host.info")
+            holder.close()
+        self.assertGreaterEqual(server.cap_refusals, 1)
+        self.assertEqual(ok["sessions"], [{"id": "ABCD"}])
+        self.assertEqual(other, {"type": "error", "message": "daemon: internal error"})
+
+    def test_run_update_when_slot_free_retries_only_explicit_cap_refusal(self):
+        cap = subprocess.CompletedProcess(["mesh", "update"], 1, "", "Error: daemon: Unix control connection cap (1) reached\n")
+        ok = subprocess.CompletedProcess(["mesh", "update"], 0, "Mesh will check for an update.\n", "")
+        other = subprocess.CompletedProcess(["mesh", "update"], 1, "", "Error: daemon is not ready\n")
+        with installed_clock.Clock(10).activate(), patch.object(native_services, "command", side_effect=[cap, ok]) as mocked:
+            output = installed_native.run_update_when_slot_free("mesh", {})
+        self.assertEqual(output, "Mesh will check for an update.")
+        self.assertEqual(mocked.call_count, 2)
+        with installed_clock.Clock(10).activate(), patch.object(native_services, "command", side_effect=[other]) as mocked:
+            with self.assertRaisesRegex(RuntimeError, "daemon is not ready"):
+                installed_native.run_update_when_slot_free("mesh", {})
+        self.assertEqual(mocked.call_count, 1)
 
 
 if __name__ == "__main__":
