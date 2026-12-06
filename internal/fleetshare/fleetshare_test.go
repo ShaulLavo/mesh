@@ -301,7 +301,7 @@ func TestUnchangedFleetOperationsKeepPublishedFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := state.Peers[0]
-	if err := replaceSnapshot(t.Context(), dir, source, []protocol.FleetHost{host}); err != nil {
+	if err := replaceSnapshot(t.Context(), dir, source, []protocol.FleetHost{host}, lockLimit); err != nil {
 		t.Fatal(err)
 	}
 	before := fleetBookInfo(t, dir)
@@ -311,7 +311,7 @@ func TestUnchangedFleetOperationsKeepPublishedFile(t *testing.T) {
 	if !os.SameFile(before, fleetBookInfo(t, dir)) {
 		t.Error("identical enrollment replaced the published file")
 	}
-	if err := replaceSnapshot(t.Context(), dir, source, []protocol.FleetHost{host}); err != nil {
+	if err := replaceSnapshot(t.Context(), dir, source, []protocol.FleetHost{host}, lockLimit); err != nil {
 		t.Fatal(err)
 	}
 	if !os.SameFile(before, fleetBookInfo(t, dir)) {
@@ -1959,7 +1959,7 @@ func TestReplaceSnapshotOwnsCopiedInputAfterWithdrawal(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	result := make(chan error, 1)
-	p.workers.Go(func() { result <- replaceSnapshot(ctx, p.dir, state.Peers[0], hosts) })
+	p.workers.Go(func() { result <- replaceSnapshot(ctx, p.dir, state.Peers[0], hosts, testenv.HangTimeout) })
 	waitPending(t, p.dir, 1)
 	c, leave, dir := joinTestCommitter(t, p.dir)
 	defer func() { leave(); _ = dir.Close() }()
@@ -2019,7 +2019,7 @@ func TestEightSourceChangedSyncAndIdenticalSync(t *testing.T) {
 	result := make(chan error, 1)
 	var workers sync.WaitGroup
 	t.Cleanup(func() { unblock(); _ = lock.Close(); cancel(); workers.Wait() })
-	workers.Go(func() { result <- Sync(ctx, owner.dir, owner.state) })
+	workers.Go(func() { result <- syncWithLimit(ctx, owner.dir, owner.state, testenv.HangTimeout) })
 	for range 8 {
 		waitSignal(t, ready)
 	}
@@ -2087,7 +2087,7 @@ func TestEightSourceSyncCommitsAcceptedBatchWithEveryBarrier(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	result := make(chan error, 1)
 	var workers sync.WaitGroup
-	workers.Go(func() { result <- Sync(ctx, owner.dir, owner.state) })
+	workers.Go(func() { result <- syncWithLimit(ctx, owner.dir, owner.state, testenv.HangTimeout) })
 	t.Cleanup(func() { unblock(); openPublicationGates(observed); cancel(); workers.Wait() })
 	waitSignal(t, observed.gates[1].entered)
 	unblock()

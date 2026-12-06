@@ -20,6 +20,10 @@ import (
 // Sync replaces complete snapshots from each enrolled controller. Failed pulls
 // keep the last durable snapshot available through restarts and outages.
 func Sync(ctx context.Context, configDir, stateDir string) error {
+	return syncWithLimit(ctx, configDir, stateDir, lockLimit)
+}
+
+func syncWithLimit(ctx context.Context, configDir, stateDir string, commitLimit time.Duration) error {
 	peers, err := Peers(configDir)
 	if err != nil || len(peers) == 0 {
 		return err
@@ -40,10 +44,10 @@ func Sync(ctx context.Context, configDir, stateDir string) error {
 	defer func() { _ = unix.Flock(int(lock.Fd()), unix.LOCK_UN) }()
 	// The lock covers observation and publication. A slower earlier pull cannot
 	// overwrite a newer snapshot written by another daemon or CLI process.
-	return syncLocked(ctx, configDir, stateDir)
+	return syncLocked(ctx, configDir, stateDir, commitLimit)
 }
 
-func syncLocked(ctx context.Context, configDir, stateDir string) error {
+func syncLocked(ctx context.Context, configDir, stateDir string, commitLimit time.Duration) error {
 	state, err := readState(configDir)
 	if err != nil || len(state.Peers) == 0 {
 		return err
@@ -52,10 +56,17 @@ func syncLocked(ctx context.Context, configDir, stateDir string) error {
 	if err != nil {
 		return fmt.Errorf("fleet: load controller identity: %w", err)
 	}
-	return syncSources(ctx, configDir, key, state.Peers)
+	run := syncRun{configDir: configDir, key: key, commitLimit: commitLimit}
+	return run.syncSources(ctx, state.Peers)
 }
 
-func syncSources(ctx context.Context, configDir string, key ed25519.PrivateKey, sources []enrollment) error {
+type syncRun struct {
+	configDir   string
+	key         ed25519.PrivateKey
+	commitLimit time.Duration
+}
+
+func (r syncRun) syncSources(ctx context.Context, sources []enrollment) error {
 	var workers sync.WaitGroup
 	slots := make(chan struct{}, 8)
 	results := make(chan error, len(sources))
@@ -64,7 +75,7 @@ func syncSources(ctx context.Context, configDir string, key ed25519.PrivateKey, 
 		case <-ctx.Done():
 			results <- ctx.Err()
 		case slots <- struct{}{}:
-			startSource(ctx, &workers, slots, results, configDir, key, source)
+			r.startSource(ctx, &workers, slots, results, source)
 		}
 	}
 	workers.Wait()
@@ -76,21 +87,21 @@ func syncSources(ctx context.Context, configDir string, key ed25519.PrivateKey, 
 	return errors.Join(failures...)
 }
 
-func startSource(ctx context.Context, workers *sync.WaitGroup, slots chan struct{}, results chan<- error, configDir string, key ed25519.PrivateKey, source enrollment) {
+func (r syncRun) startSource(ctx context.Context, workers *sync.WaitGroup, slots chan struct{}, results chan<- error, source enrollment) {
 	workers.Go(func() {
 		defer func() { <-slots }()
-		results <- syncSource(ctx, configDir, key, source)
+		results <- r.syncSource(ctx, source)
 	})
 }
 
-func syncSource(ctx context.Context, configDir string, key ed25519.PrivateKey, source enrollment) error {
+func (r syncRun) syncSource(ctx context.Context, source enrollment) error {
 	pull, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	hosts, err := fetch(pull, key, source.Peer)
+	hosts, err := fetch(pull, r.key, source.Peer)
 	if err != nil {
 		return fmt.Errorf("fleet: pull controller %s: %w", source.Identity, err)
 	}
-	return replaceSnapshot(ctx, configDir, source, hosts)
+	return replaceSnapshot(ctx, r.configDir, source, hosts, r.commitLimit)
 }
 
 func fetch(ctx context.Context, key ed25519.PrivateKey, peer Peer) ([]protocol.FleetHost, error) {
