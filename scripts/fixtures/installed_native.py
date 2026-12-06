@@ -3,6 +3,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import struct
 import subprocess
@@ -62,11 +63,18 @@ def control(self, operation, **fields):
     return controls.round_trip(str(self.state / "daemon.sock"), {"type": operation, "requestId": "installed-native", **fields}, timeout=installed_clock.timeout(), deadline_ns=deadline_ns)
 
 
-UNIX_CAP_ERROR = "Unix control connection cap ("
+UNIX_CAP_MESSAGE = re.compile(r"^daemon: Unix control connection cap \([1-9][0-9]*\) reached$")
+UNIX_CAP_UPDATE_STDERR = re.compile(
+    r"^cli: daemon rejected update: daemon: Unix control connection cap \([1-9][0-9]*\) reached$"
+)
 
 
 def is_unix_cap_reply(reply):
-    return reply.get("type") == "error" and UNIX_CAP_ERROR in reply.get("message", "")
+    return reply.get("type") == "error" and bool(UNIX_CAP_MESSAGE.fullmatch(reply.get("message", "")))
+
+
+def is_unix_cap_update_failure(result):
+    return result.returncode != 0 and bool(UNIX_CAP_UPDATE_STDERR.fullmatch(result.stderr.strip()))
 
 
 def control_when_slot_free(self, operation, **fields):
@@ -82,7 +90,7 @@ def run_update_when_slot_free(binary, environment):
         result = native_services.command([str(binary), "update"], environment, check=False)
         if result.returncode == 0:
             return (result.stdout.strip(),)
-        if UNIX_CAP_ERROR in result.stderr:
+        if is_unix_cap_update_failure(result):
             return None
         detail = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError(f"mesh update failed ({result.returncode}): {detail}")
