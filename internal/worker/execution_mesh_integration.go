@@ -17,7 +17,9 @@ func holdExecutionBoundary(dir, stage string) {
 	if err := os.WriteFile(hold+".reached", []byte(stage), 0600); err != nil {
 		return
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	// Match the integration hang cap so a slow host never releases the hold
+	// before the fixture finishes asserting that removal is still denied.
+	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(hold); err != nil {
 			return
