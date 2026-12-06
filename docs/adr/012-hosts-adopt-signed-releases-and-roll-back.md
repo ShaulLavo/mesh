@@ -24,7 +24,10 @@ The previous executable supervises one trial recorded in
 image survived an interruption. An unready baseline cannot start a trial.
 The trial commits when one daemon PID answers for one minute on the expected
 digest with its configured listeners ready. Unix control, Tailnet control, and
-SSH must reply. The private HTTPS probe uses the bound loopback listener and
+SSH must reply. On macOS, Tailscale IPv6 (`fd7a:115c:a1e0::/48`) listeners are
+verified as bound and accepting because local self-connections to the host's
+own Tailscale IPv6 address time out; Tailscale IPv4 listeners still answer
+active probes. The private HTTPS probe uses the bound loopback listener and
 expects the normal refusal of that source. With PROXY enabled, it reports its
 actual loopback address and passes the existing forwarder verification. App
 hosts also require app-domain certificates. These checks do not measure a
