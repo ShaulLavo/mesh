@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 const (
@@ -579,4 +581,224 @@ func (n *notifySecondWriteCloser) Write(p []byte) (int, error) {
 		return written, fmt.Errorf("write test stdout: %w", err)
 	}
 	return written, nil
+}
+
+// brokenAfterFirstWrite accepts the initialize reply, then fails like a closed
+// stdout and reports that failure once.
+type brokenAfterFirstWrite struct {
+	writes atomic.Int32
+	failed chan struct{}
+}
+
+var errStdoutBroken = errors.New("stdout broken")
+
+func (w *brokenAfterFirstWrite) Write(p []byte) (int, error) {
+	if w.writes.Add(1) == 1 {
+		return len(p), nil
+	}
+	if w.writes.Load() == 2 {
+		close(w.failed)
+	}
+	return 0, errStdoutBroken
+}
+
+func TestServeStdioKeepsStdoutFailureOverLaterBatch(t *testing.T) {
+	started, cancelled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	releaseHandler := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseHandler)
+	controls := &stubControls{
+		hostsFn: func(ctx context.Context, _ ListHostsRequest) (CallOutcome, error) {
+			close(started)
+			<-ctx.Done()
+			close(cancelled)
+			// Holding the handler keeps the session reading until the guard has the batch.
+			<-release
+			return CallOutcome{}, ctx.Err()
+		},
+	}
+	server, err := NewServer(ServerOptions{Version: "0.1.0-test", Controls: controls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverIn, clientOut := io.Pipe()
+	stdout := &brokenAfterFirstWrite{failed: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeStdio(t.Context(), server, serverIn, stdout)
+	}()
+	t.Cleanup(func() { _ = clientOut.Close() })
+
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"broken","version":"1"}}}`,
+		`{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"mesh_hosts","arguments":{}}}`,
+	} {
+		if _, err := io.WriteString(clientOut, line+"\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waitClosed(t, started, "hosts handler did not start")
+	if _, err := io.WriteString(clientOut, `{"jsonrpc":"2.0","id":3,"method":"ping"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitClosed(t, stdout.failed, "ping reply was not written")
+	waitClosed(t, cancelled, "stdout failure did not cancel the handler")
+	// The batch arrives after stdout already failed; the earlier failure stays
+	// the cause.
+	batchDelivered := make(chan struct{})
+	go func() {
+		defer close(batchDelivered)
+		_, _ = io.WriteString(clientOut, `[{"jsonrpc":"2.0","id":4,"method":"ping"}]`+"\n")
+	}()
+	waitClosed(t, batchDelivered, "batch input did not finish")
+	releaseHandler()
+	select {
+	case err := <-done:
+		if !errors.Is(err, errStdoutBroken) {
+			t.Fatalf("ServeStdio err = %v, want the stdout failure", err)
+		}
+	case <-time.After(testenv.HangTimeout):
+		t.Fatal("ServeStdio did not return after stdout failed")
+	}
+}
+
+func TestSelectStdioErrorPrecedence(t *testing.T) {
+	errInvalidFrame := errors.New("invalid JSON frame")
+	canceledWrite := fmt.Errorf("write stdio: %w", context.Canceled)
+
+	cases := []struct {
+		name     string
+		waitErr  error
+		cause    error
+		cleanEOF bool
+		want     error
+	}{
+		{
+			name:    "stdout_failure_beats_later_batch_wait_error",
+			waitErr: errBatchDisallowed,
+			cause:   errStdoutBroken,
+			want:    errStdoutBroken,
+		},
+		{
+			name:    "stdout_failure_beats_canceled_write",
+			waitErr: canceledWrite,
+			cause:   errStdoutBroken,
+			want:    errStdoutBroken,
+		},
+		{
+			name:     "stdout_failure_beats_clean_eof",
+			waitErr:  canceledWrite,
+			cause:    errStdoutBroken,
+			cleanEOF: true,
+			want:     errStdoutBroken,
+		},
+		{
+			name:    "batch_cause_replaces_canceled_write",
+			waitErr: canceledWrite,
+			cause:   errBatchDisallowed,
+			want:    errBatchDisallowed,
+		},
+		{
+			name:    "batch_cause_preserves_other_session_error",
+			waitErr: errInvalidFrame,
+			cause:   errBatchDisallowed,
+			want:    errInvalidFrame,
+		},
+		{
+			name:     "clean_eof_suppresses_canceled_write",
+			waitErr:  canceledWrite,
+			cleanEOF: true,
+			want:     nil,
+		},
+		{
+			name:    "canceled_wait_without_batch_or_eof_stands",
+			waitErr: context.Canceled,
+			want:    context.Canceled,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := selectStdioError(tc.waitErr, tc.cause, tc.cleanEOF)
+			if tc.want == nil {
+				if got != nil {
+					t.Fatalf("selectStdioError() = %v, want nil", got)
+				}
+				return
+			}
+			if !errors.Is(got, tc.want) {
+				t.Fatalf("selectStdioError() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+type alwaysFailWriter struct {
+	err error
+}
+
+func (w alwaysFailWriter) Write(_ []byte) (int, error) {
+	return 0, w.err
+}
+
+func TestCancelableWriterLosesToRecordedBatchBeforeCancel(t *testing.T) {
+	gate := newShutdownGate()
+	if !gate.claimCause(errBatchDisallowed) {
+		t.Fatal("expected batch rejection to claim shutdown cause")
+	}
+
+	var shutdownCalls atomic.Int32
+	// Keep writerCtx live to exercise the window between claimCause and onReadStop.
+	writer := newCancelableWriter(t.Context(), alwaysFailWriter{err: errStdoutBroken}, gate.claimCause, func() {
+		shutdownCalls.Add(1)
+	})
+	t.Cleanup(func() { _ = writer.Close() })
+
+	_, err := writer.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}` + "\n"))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Write err = %v, want context.Canceled when batch already claimed cause", err)
+	}
+	if errors.Is(err, errStdoutBroken) {
+		t.Fatalf("Write err = %v, must not surface losing stdout error", err)
+	}
+	if !errors.Is(gate.shutdownCause(), errBatchDisallowed) {
+		t.Fatalf("shutdownCause() = %v, want %v", gate.shutdownCause(), errBatchDisallowed)
+	}
+	if got := shutdownCalls.Load(); got != 0 {
+		t.Fatalf("cancelShutdown called %d times for losing write, want 0", got)
+	}
+}
+
+func TestCancelableWriterClaimsFirstStdoutFailure(t *testing.T) {
+	gate := newShutdownGate()
+	var shutdownCalls atomic.Int32
+	writer := newCancelableWriter(t.Context(), alwaysFailWriter{err: errStdoutBroken}, gate.claimCause, func() {
+		shutdownCalls.Add(1)
+		gate.close()
+	})
+	t.Cleanup(func() { _ = writer.Close() })
+
+	_, err := writer.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{}}` + "\n"))
+	if !errors.Is(err, errStdoutBroken) {
+		t.Fatalf("Write err = %v, want %v", err, errStdoutBroken)
+	}
+	if gate.claimCause(errBatchDisallowed) {
+		t.Fatal("later batch rejection must not overwrite recorded stdout failure")
+	}
+	if !errors.Is(gate.shutdownCause(), errStdoutBroken) {
+		t.Fatalf("shutdownCause() = %v, want %v", gate.shutdownCause(), errStdoutBroken)
+	}
+	if got := shutdownCalls.Load(); got != 1 {
+		t.Fatalf("cancelShutdown called %d times, want 1", got)
+	}
+}
+
+func waitClosed(t *testing.T, ch <-chan struct{}, message string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(testenv.HangTimeout):
+		t.Fatal(message)
+	}
 }
