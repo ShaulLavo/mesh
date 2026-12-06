@@ -894,7 +894,7 @@ def prove(source, target, key, public, record, assets=ASSETS, case="good", first
         require(old.get("updateKey") == fingerprint, "previous trial image does not report the embedded key")
     asset, files = signed_assets(target, new, key)
     root = create_root()
-    clock = installed_clock.Clock(hang_seconds=125 if case == "hard-hang" else 90)
+    clock = installed_clock.Clock()
     record.update(case=case, fromTag=old["version"], toTag=new["version"], platform=new["platform"])
     try:
         with clock.activate(watchdog=True):
