@@ -6,7 +6,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,13 +41,31 @@ func (r *daemonReadiness) ready() bool {
 }
 
 func (r *daemonReadiness) addNetworkProbes(cfg listenerConfig) {
+	r.addNetworkProbesForOS(runtime.GOOS, cfg)
+}
+
+func (r *daemonReadiness) addNetworkProbesForOS(goos string, cfg listenerConfig) {
 	for _, address := range cfg.tailnetAddrs {
+		if !selfDialableTailnetAddress(goos, address) {
+			continue
+		}
 		endpoint := url.URL{Scheme: "http", Host: net.JoinHostPort(address.String(), strconv.Itoa(int(cfg.tailnetPort))), Path: cfg.webSocketPath}
 		r.probes = append(r.probes, func(ctx context.Context) bool { return respondsOnControl(ctx, endpoint.String()) })
 	}
 	for _, ssh := range cfg.sshConfigs {
-		r.probes = append(r.probes, func(ctx context.Context) bool { return respondsOnSSH(ctx, ssh.Addr) })
+		if addrPort, err := netip.ParseAddrPort(ssh.Addr); err == nil && !selfDialableTailnetAddress(goos, addrPort.Addr()) {
+			continue
+		}
+		address := ssh.Addr
+		r.probes = append(r.probes, func(ctx context.Context) bool { return respondsOnSSH(ctx, address) })
 	}
+}
+
+func selfDialableTailnetAddress(goos string, address netip.Addr) bool {
+	// macOS Tailscale assigns fd7a:115c:a1e0::/48 on utun; remote peers reach
+	// those bound listeners while local TCP dials to the host's own address
+	// time out. Binding and active Accept loops remain enforced by expected.
+	return goos != "darwin" || !tailscaleIPv6Prefix.Contains(address.Unmap())
 }
 
 var controlProbeClient = &http.Client{
