@@ -13,10 +13,13 @@ keep running and clients can reconnect to the same sessions. The update
 commits after the same daemon answers for one minute. The Unix control socket
 must answer, configured Tailnet control and SSH listeners must reply, and
 private HTTPS must answer a bounded local request and pass the Tailscale
-forwarding and certificate checks. On macOS, Tailscale IPv6 listeners are
-verified as bound and accepting because local self-connections to the host's
-own Tailscale IPv6 address time out; Tailscale IPv4 listeners still answer
-active probes. On a PROXY listener, the probe uses its
+forwarding and certificate checks. On macOS, readiness verifies that Tailscale
+IPv6 listeners have bound and entered their accept loop because local
+self-connections to the host's own Tailscale IPv6 address time out; Tailscale
+IPv4 listeners still answer active probes. A macOS host running an older daemon
+that reports not ready for this reason needs one manual `mesh daemon install`
+from a release containing this fix before `mesh update` can run normally. On a
+PROXY listener, the probe uses its
 actual loopback address through the normal forwarder verification and expects
 the private route to refuse that source. Hosts serving apps also check the
 app-domain certificates. The probe does not connect through Tailscale from

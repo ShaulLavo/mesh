@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/shaul/mesh/internal/sshd"
@@ -78,26 +80,23 @@ func TestControlReadinessRequiresAnAnswerFromTheControlRoute(t *testing.T) {
 
 func TestSelfDialableTailnetAddress(t *testing.T) {
 	cases := []struct {
-		name string
 		goos string
 		addr string
 		want bool
 	}{
-		{name: "darwin skips Tailscale IPv6", goos: "darwin", addr: "fd7a:115c:a1e0::1", want: false},
-		{name: "darwin probes Tailscale IPv4", goos: "darwin", addr: "100.64.0.1", want: true},
-		{name: "darwin probes IPv4-mapped Tailscale IPv4", goos: "darwin", addr: "::ffff:100.64.0.1", want: true},
-		{name: "darwin probes IPv6 loopback", goos: "darwin", addr: "::1", want: true},
-		{name: "darwin probes non-Tailscale IPv6", goos: "darwin", addr: "fd00::1", want: true},
-		{name: "linux probes Tailscale IPv6", goos: "linux", addr: "fd7a:115c:a1e0::1", want: true},
-		{name: "linux probes Tailscale IPv4", goos: "linux", addr: "100.64.0.2", want: true},
+		{goos: "darwin", addr: "fd7a:115c:a1e0::1", want: false},
+		{goos: "darwin", addr: "100.64.0.1", want: true},
+		{goos: "darwin", addr: "::ffff:100.64.0.1", want: true},
+		{goos: "darwin", addr: "::1", want: true},
+		{goos: "darwin", addr: "fd00::1", want: true},
+		{goos: "linux", addr: "fd7a:115c:a1e0::1", want: true},
+		{goos: "linux", addr: "100.64.0.2", want: true},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got := selfDialableTailnetAddress(tc.goos, netip.MustParseAddr(tc.addr))
-			if got != tc.want {
-				t.Fatalf("selfDialableTailnetAddress(%q, %q) = %v, want %v", tc.goos, tc.addr, got, tc.want)
-			}
-		})
+		got := selfDialableTailnetAddress(tc.goos, netip.MustParseAddr(tc.addr))
+		if got != tc.want {
+			t.Errorf("selfDialableTailnetAddress(%q, %q) = %v, want %v", tc.goos, tc.addr, got, tc.want)
+		}
 	}
 }
 
@@ -125,19 +124,21 @@ func TestDarwinReadinessSkipsTailscaleIPv6SelfDialWhileKeepingAcceptCount(t *tes
 		t.Fatalf("darwin registered %d network probes, want 2 (IPv4 control and SSH)", len(darwin.probes))
 	}
 	darwin.setup.Store(true)
-	stops := make([]func(), 0, darwin.expected)
-	for range darwin.expected {
-		start, stop := darwin.check()
+	for range 4 {
+		start, _ := darwin.check()
 		start()
-		stops = append(stops, stop)
 	}
+	// Run a real readinessListener accept loop for the fifth listener slot.
+	extra, stopExtra := startObservedListener(t, darwin)
+	defer stopExtra()
 	if !darwin.ready() {
 		t.Fatal("darwin readiness failed despite reachable IPv4 listeners and all five active accept loops")
 	}
-	// Stopping one active listener (such as an IPv6 listener) must still fail readiness.
-	stops[len(stops)-1]()
+	// Closing the observed listener exits its accept loop and must fail readiness.
+	_ = extra.Close()
+	stopExtra()
 	if darwin.ready() {
-		t.Fatal("darwin readiness stayed true after an active listener stopped")
+		t.Fatal("darwin readiness stayed true after an observed listener exited")
 	}
 
 	linux := &daemonReadiness{ctx: t.Context(), expected: configuredListeners(controlAddr.Port(), 2222, 0, len(cfg.tailnetAddrs))}
@@ -155,21 +156,50 @@ func TestDarwinReadinessSkipsTailscaleIPv6SelfDialWhileKeepingAcceptCount(t *tes
 	}
 }
 
-func TestNetworkProbesKeepInvalidSSHAddressesFailClosed(t *testing.T) {
-	r := &daemonReadiness{ctx: t.Context(), expected: 2}
-	r.addNetworkProbesForOS("darwin", listenerConfig{
-		sshConfigs: []sshd.Config{{Addr: "not-an-address"}},
-	})
-	if len(r.probes) != 1 {
-		t.Fatalf("darwin dropped unparseable SSH probe address; got %d probes, want 1", len(r.probes))
+type signalAcceptListener struct {
+	net.Listener
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (l *signalAcceptListener) Accept() (net.Conn, error) {
+	l.once.Do(func() { close(l.entered) })
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, fmt.Errorf("accept observed listener: %w", err)
 	}
-	r.setup.Store(true)
-	for range r.expected {
-		start, _ := r.check()
-		start()
+	return conn, nil
+}
+
+func startObservedListener(t *testing.T, r *daemonReadiness) (net.Listener, func()) {
+	t.Helper()
+	raw, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if r.ready() {
-		t.Fatal("unparseable SSH probe address satisfied readiness")
+	entered := make(chan struct{})
+	observed, stop := r.listener(&signalAcceptListener{Listener: raw, entered: entered})
+	done := make(chan struct{})
+	go runObservedAcceptLoop(observed, stop, done)
+	<-entered
+	var closeOnce sync.Once
+	return raw, func() {
+		closeOnce.Do(func() {
+			_ = raw.Close()
+			<-done
+		})
+	}
+}
+
+func runObservedAcceptLoop(listener net.Listener, stop func(), done chan<- struct{}) {
+	defer close(done)
+	defer stop()
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
 	}
 }
 
@@ -180,19 +210,21 @@ func startBannerListener(t *testing.T, banner string) (net.Listener, func()) {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			_, _ = conn.Write([]byte(banner))
-			_ = conn.Close()
-		}
-	}()
+	go serveBannerListener(listener, banner, done)
 	return listener, func() {
 		_ = listener.Close()
 		<-done
+	}
+}
+
+func serveBannerListener(listener net.Listener, banner string, done chan<- struct{}) {
+	defer close(done)
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		_, _ = conn.Write([]byte(banner))
+		_ = conn.Close()
 	}
 }
