@@ -430,7 +430,9 @@ class ScriptedControlServer:
         self.steps = list(steps)
         self.accepted = 0
         self.requests = []
+        self._stopped = threading.Event()
         self.listener = socket.socket(socket.AF_UNIX)
+        self.listener.settimeout(0.05)
         self.listener.bind(str(path))
         self.listener.listen(8)
         self.thread = threading.Thread(target=self._serve, daemon=True)
@@ -440,6 +442,11 @@ class ScriptedControlServer:
         return self
 
     def __exit__(self, *_args):
+        self._stopped.set()
+        try:
+            self.listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         self.listener.close()
         self.thread.join(timeout=2)
 
@@ -447,7 +454,9 @@ class ScriptedControlServer:
         held = []
         try:
             for action, reply in self.steps:
-                conn, _ = self.listener.accept()
+                conn = self._accept()
+                if conn is None:
+                    return
                 self.accepted += 1
                 self._run_step(conn, action, reply, held)
         except OSError:
@@ -455,6 +464,15 @@ class ScriptedControlServer:
         finally:
             for conn in held:
                 conn.close()
+
+    def _accept(self):
+        while not self._stopped.is_set():
+            try:
+                conn, _ = self.listener.accept()
+                return conn
+            except TimeoutError:
+                continue
+        return None
 
     def _run_step(self, conn, action, reply, held):
         conn.settimeout(5)
@@ -551,6 +569,24 @@ class UnixSlotContentionTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "permission denied"):
                 installed_native.run_update_when_slot_free("mesh", {})
         self.assertEqual(mocked.call_count, 1)
+
+    def test_scripted_server_teardown_joins_worker_and_closes_held_socket_on_early_exit(self):
+        steps = [
+            ("hold", {"type": "host.info.result", "host": {"id": "host-1"}}),
+            ("release-held", {"type": "error", "message": "daemon: Unix control connection cap (1) reached"}),
+        ]
+        with tempfile.TemporaryDirectory(prefix="mesh-early-", dir="/tmp") as directory, \
+                socket.socket(socket.AF_UNIX) as holder:
+            path = Path(directory) / "daemon.sock"
+            with ScriptedControlServer(path, steps) as server, installed_clock.Clock(10).activate():
+                holder.settimeout(2)
+                holder.connect(str(path))
+                held = installed_native.controls.round_trip_connection(
+                    holder, {"type": "host.info", "requestId": "hold"}, deadline_ns=installed_clock.parent_deadline(2)
+                )
+                self.assertEqual(held["type"], "host.info.result")
+            self.assertFalse(server.thread.is_alive())
+            self.assertEqual(holder.recv(1), b"")
 
 
 if __name__ == "__main__":
