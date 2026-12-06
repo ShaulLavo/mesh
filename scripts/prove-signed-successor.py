@@ -351,9 +351,10 @@ class Proof:
     def running(self, expected, previous=0):
         try:
             pid = self.unit.manager.manager_pid()
-            if not pid or pid == previous or installed_native.peer_pid(self.state / "daemon.sock") != pid:
+            if not pid or pid == previous:
                 return None
-            host = self.control("host.info").get("host")
+            reply = installed_native.control_for_peer(self, pid, "host.info")
+            host = reply.get("host") if reply is not None else None
         except (OSError, RuntimeError):
             return None
         if host is None:

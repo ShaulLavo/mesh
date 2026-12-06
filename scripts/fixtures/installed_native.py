@@ -35,13 +35,17 @@ def cleanup_all(actions):
         raise RuntimeError("; ".join(failures))
 
 
+def socket_peer_pid(connection):
+    if sys.platform == "darwin":
+        return connection.getsockopt(0, 2)
+    return struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+
+
 def peer_pid(path):
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(installed_clock.timeout())
         connection.connect(str(path))
-        if sys.platform == "darwin":
-            return connection.getsockopt(0, 2)
-        return struct.unpack("3i", connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
+        return socket_peer_pid(connection)
 
 
 def process_stamp(pid):
@@ -58,6 +62,18 @@ def control(self, operation, **fields):
     return controls.round_trip(str(self.state / "daemon.sock"), {"type": operation, "requestId": "installed-native", **fields}, timeout=installed_clock.timeout(), deadline_ns=deadline_ns)
 
 
+def control_for_peer(self, expected_pid, operation, **fields):
+    deadline_ns = installed_clock.parent_deadline()
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(controls.remaining_socket_time(deadline_ns))
+        connection.connect(str(self.state / "daemon.sock"))
+        if socket_peer_pid(connection) != expected_pid:
+            return None
+        return controls.round_trip_connection(
+            connection, {"type": operation, "requestId": "installed-native", **fields}, deadline_ns=deadline_ns
+        )
+
+
 def prepare_client(self):
     config = self.root / "cc"
     config.mkdir()
@@ -67,7 +83,9 @@ def prepare_client(self):
     client_id = json.loads(result.stdout)["id"]
     subprocess.run([str(self.binary), "device", "approve", "--allow-root", "--", client_id],
         env=self.environment, capture_output=True, text=True, check=True, timeout=installed_clock.timeout())
-    host = self.control("host.info")["host"]
+    host = native_services.wait_for(
+        lambda: self.control("host.info").get("host"), "daemon did not answer host.info after device approval"
+    )
     self.remote_id = host["id"]
     path = config / "hosts.json"
     path.write_text(json.dumps({"version": 1, "hosts": [{"id": host["id"], "meshIdentity": host["meshIdentity"],
