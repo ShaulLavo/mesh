@@ -17,7 +17,7 @@
     "solid-js": "1.9.12"
   },
   "devDependencies": {
-    "@shaulavo/standards": "0.2.0",
+    "@shaulavo/standards": "0.2.1",
     "playwright": "1.63.0",
     "typescript": "7.0.2",
     "vite": "7.3.1",

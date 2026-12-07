@@ -537,9 +537,6 @@ func classifyDiagnostics(
 			}
 		case "not-at-base", "raised":
 			growthDiags = append(growthDiags, d)
-			if ok {
-				added[key] = max(1, entries[key].Allowance)
-			}
 		case "stale":
 			if ok {
 				removed[key] = entries[key].Allowance - actual[key]
@@ -582,7 +579,7 @@ func resolveGitBaseline(o options, absBaseline string) ([]byte, error) {
 	}
 	target := absBaseline
 	if rel, relErr := filepath.Rel(o.root, absBaseline); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		target = filepath.Join(absGitRoot, rel)
+		target = rel
 	}
 	baseBytes, err := baseline.ReadAtBase(absGitRoot, target, baseline.EnvironMap())
 	if err != nil {
@@ -639,12 +636,15 @@ func check(o options, out, diagnostic io.Writer) (int, error) {
 	return applyCheckOutcome(o, absBaseline, currentBytes, baseBytes, validScan, actual, added, removed, growthDiags, out, diagnostic)
 }
 
-func printBaseDiagnostics(diagnostic io.Writer, growthDiags []baseline.Diagnostic) {
+func printBaseDiagnostics(diagnostic io.Writer, growthDiags []baseline.Diagnostic) int {
+	violations := 0
 	for _, d := range growthDiags {
 		if d.Code == "not-at-base" || d.Code == "raised" {
+			violations++
 			_, _ = fmt.Fprintf(diagnostic, "BASE: %s\n", d.Message)
 		}
 	}
+	return violations
 }
 
 func updateBaselineOutcome(
@@ -678,7 +678,7 @@ func applyCheckOutcome(
 	out, diagnostic io.Writer,
 ) (int, error) {
 	printFindings(diagnostic, "NEW", added)
-	printBaseDiagnostics(diagnostic, growthDiags)
+	baseViolations := printBaseDiagnostics(diagnostic, growthDiags)
 	if o.update {
 		if err := updateBaselineOutcome(absBaseline, currentBytes, baseBytes, validScan, removed, growthDiags, out, diagnostic); err != nil {
 			return 2, err
@@ -686,7 +686,7 @@ func applyCheckOutcome(
 	} else {
 		printFindings(diagnostic, "STALE (run scripts/gates.sh --update-baseline)", removed)
 	}
-	printTotals(out, actual, added, removed, o)
+	printTotals(out, actual, added, removed, baseViolations, o)
 	if len(growthDiags) > 0 || (len(removed) > 0 && !o.update) {
 		return 1, nil
 	}
@@ -711,7 +711,7 @@ func shrinkBaselineFile(path string, current []byte, scan baseline.ValidScan, ba
 	return nil
 }
 
-func printTotals(out io.Writer, actual, added, removed map[findingKey]int, o options) {
+func printTotals(out io.Writer, actual, added, removed map[findingKey]int, baseViolations int, o options) {
 	for _, gate := range gateNames {
 		if o.partial && gate != golangciGate && gate != shellcheckGate {
 			continue
@@ -722,6 +722,9 @@ func printTotals(out io.Writer, actual, added, removed map[findingKey]int, o opt
 			status = "FAIL"
 		}
 		_, _ = fmt.Fprintf(out, "%s: %s (%d findings, %d new, %d stale)\n", gate, status, gateCount(actual, gate, o), newCount, stale)
+	}
+	if baseViolations > 0 {
+		_, _ = fmt.Fprintf(out, "baseline: FAIL (%d policy violations)\n", baseViolations)
 	}
 }
 

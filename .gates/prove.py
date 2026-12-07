@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -77,10 +78,17 @@ def write_go(root, content):
     subprocess.run(["gofmt", "-w", str(path)], check=True)
 
 
+def standards_go_version():
+    match = re.search(r"github\.com/ShaulLavo/standards/go\s+(v\S+)", (ROOT / "go.mod").read_text())
+    if not match:
+        raise RuntimeError("go.mod does not pin github.com/ShaulLavo/standards/go")
+    return match.group(1)
+
+
 def prove(root, evidence):
     for directory in ("cmd/mesh", "cmd/mesh-update-assets", "internal", "scripts/install", "integration", ".gates", ".baselines", "third_party"):
         (root / directory).mkdir(parents=True, exist_ok=True)
-    (root / "go.mod").write_text("module github.com/shaul/mesh\n\ngo 1.27.0\n\nrequire github.com/ShaulLavo/standards/go v0.2.0\n")
+    (root / "go.mod").write_text(f"module github.com/shaul/mesh\n\ngo 1.27.0\n\nrequire github.com/ShaulLavo/standards/go {standards_go_version()}\n")
     shutil.copyfile(ROOT / "go.sum", root / "go.sum")
     for name in ("check.go", "check_test.go"):
         shutil.copyfile(ROOT / ".gates" / name, root / ".gates" / name)

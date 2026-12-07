@@ -42,7 +42,6 @@ require_version() {
 require_tool go
 require_tool gofmt
 require_version shellcheck '^version: 0\.11\.0$'
-golangci_bin=$(go run ./.gates golangci-bin)
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/mesh-gates.XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
@@ -134,6 +133,7 @@ echo 'gofmt: PASS'
 if (( ${#packages[@]} )); then
   go vet "${packages[@]}"
   echo 'vet: PASS'
+  golangci_bin=$(go run ./.gates golangci-bin)
   status=0
   "$golangci_bin" run --allow-serial-runners --output.json.path="$report_dir/golangci.json" --output.text.path="$report_dir/golangci.txt" \
     "${packages[@]}" || status=$?

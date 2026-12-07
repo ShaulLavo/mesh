@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -286,5 +288,46 @@ func TestOtherToolReports(t *testing.T) {
 	if err != nil || len(actual) != 3 {
 		t.Fatalf("tool reports = %v, %v", actual, err)
 	}
+}
 
+func TestBaselineGrowthReportedSeparatelyFromNewScanFindings(t *testing.T) {
+	o := fixture(t)
+	key := findingKey{Gate: deadcodeGate, File: "sample.go", Rule: "unreachable", Text: "deadFn"}
+	if err := writeBaseline(o.baseline, map[findingKey]entry{
+		key: {
+			Key:        key.CanonicalKey(),
+			Allowance:  1,
+			Reason:     "existing deadcode allowance",
+			findingKey: key,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	commitFixtureBase(t, o.root)
+	// Raise the allowance from 1 -> 2 without any scan findings (partial scan skips deadcode).
+	if err := writeBaseline(o.baseline, map[findingKey]entry{
+		key: {
+			Key:        key.CanonicalKey(),
+			Allowance:  2,
+			Reason:     "raised deadcode allowance",
+			findingKey: key,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	o.partial = true
+	var out, diagnostic bytes.Buffer
+	status, err := check(o, &out, &diagnostic)
+	if err != nil || status != 1 {
+		t.Fatalf("expected status 1 for raised baseline, got %d, %v", status, err)
+	}
+	if strings.Contains(diagnostic.String(), "NEW:") {
+		t.Fatalf("raised baseline must not be reported as NEW scan finding:\n%s", diagnostic.String())
+	}
+	if !strings.Contains(diagnostic.String(), "BASE:") {
+		t.Fatalf("expected BASE policy diagnostic:\n%s", diagnostic.String())
+	}
+	if !strings.Contains(out.String(), "baseline: FAIL (1 policy violations)") {
+		t.Fatalf("expected explicit baseline FAIL summary:\n%s", out.String())
+	}
 }

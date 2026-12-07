@@ -63,6 +63,19 @@ printf '\n// Hook timing fixture.\n' >>internal/session/ring.go
 git add internal/session/ring.go
 attempt normal-change 0 'golangci: PASS'
 
+cat >scripts/hook-shell-clean.sh <<'SH'
+#!/usr/bin/env bash
+value="fixture value"
+echo "$value"
+SH
+printf '\n// Worktree isolation fixture.\n' >>internal/session/ring.go
+git add scripts/hook-shell-clean.sh internal/session/ring.go
+# Unstaged syntax errors in .gates or an unstaged deletion of the baseline must not block a clean staged commit.
+printf 'not valid go syntax\n' >.gates/check.go
+rm .baselines/gates.json
+attempt unstaged-worktree-isolation 0 'golangci: PASS'
+git checkout -- .gates/check.go .baselines/gates.json
+
 cat >scripts/hook-shell.sh <<'SH'
 #!/usr/bin/env bash
 value="fixture value"

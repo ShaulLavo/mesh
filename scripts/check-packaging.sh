@@ -105,7 +105,7 @@ check_source_contract() {
   contains .github/workflows/ci.yml './scripts/verify.sh'
   contains .github/workflows/ci.yml 'govulncheck@v1.7.0'
   contains .github/workflows/ci.yml 'go run ./.gates golangci-bin'
-  contains go.mod 'github.com/ShaulLavo/standards/go v0.2.0'
+  contains go.mod 'github.com/ShaulLavo/standards/go v0.2.1'
   # The linters must be enabled AND still doing their job. Grepping for names
   # under `enable:` misses the settings that decide what they actually check: a
   # staticcheck.checks list without `all`, or an exclusions rule covering

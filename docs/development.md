@@ -31,8 +31,10 @@ lefthook install
 ```
 
 `mise.toml` pins Go 1.27.4, ShellCheck 0.11.0, Lefthook 2.1.15, and Ruff 0.16.9.
-`golangci-lint` is resolved and SHA-256-verified from the pinned `github.com/ShaulLavo/standards/go`
-module via `go run ./.gates golangci-bin`. Use `mise exec -- lefthook install` if your shell does
+`golangci-lint` is resolved from the pinned `github.com/ShaulLavo/standards/go`
+module via `go run ./.gates golangci-bin`: if a binary matching the pinned version
+is already on PATH it is reused, otherwise the pinned release archive is downloaded
+and verified against its SHA-256 checksum. Use `mise exec -- lefthook install` if your shell does
 not activate mise. CI verifies the ShellCheck, Ruff, and Lefthook release checksums.
 Lefthook is a development tool, not a Go module dependency.
 

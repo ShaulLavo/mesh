@@ -13,8 +13,8 @@ importers:
         version: 1.9.12
     devDependencies:
       '@shaulavo/standards':
-        specifier: 0.2.0
-        version: 0.2.0(vite@7.3.1(jiti@2.7.0)(lightningcss@1.32.0)(yaml@2.9.1))
+        specifier: 0.2.1
+        version: 0.2.1(vite@7.3.1(jiti@2.7.0)(lightningcss@1.32.0)(yaml@2.9.1))
       playwright:
         specifier: 1.63.0
         version: 1.63.0
@@ -1073,8 +1073,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@shaulavo/standards@0.2.0':
-    resolution: {integrity: sha512-n1/fRL9AdixdZsV/ytbhW5psbr5Tyc9lo++1l/HJPwwY2Vk5A/3MPYlKhTMpVY8bULDrHQriunrhS8zx9KCBWw==}
+  '@shaulavo/standards@0.2.1':
+    resolution: {integrity: sha512-EkgzlMYXaFkd5t1Fqnu2X/qGlCx5pWEQYjf1QWDXNTnad1IsgWqiRYTRWRgJhDvE3WrNdxF10TTeUg3+Nkb3RA==}
     engines: {node: '>=22.12'}
     hasBin: true
 
@@ -2340,7 +2340,7 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.63.5':
     optional: true
 
-  '@shaulavo/standards@0.2.0(vite@7.3.1(jiti@2.7.0)(lightningcss@1.32.0)(yaml@2.9.1))':
+  '@shaulavo/standards@0.2.1(vite@7.3.1(jiti@2.7.0)(lightningcss@1.32.0)(yaml@2.9.1))':
     dependencies:
       '@tsconfig/bun': 1.0.12
       '@tsconfig/node24': 24.0.6
