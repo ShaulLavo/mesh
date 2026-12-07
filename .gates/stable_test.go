@@ -20,11 +20,12 @@ func TestVolatileMessagesHaveStableIdentity(t *testing.T) {
 			}
 			entries := make(map[findingKey]entry)
 			for key, count := range first {
-				entries[key] = entry{findingKey: key, Count: count, Reason: "Existing finding; diagnostics must not churn its identity."}
+				entries[key] = entry{Key: key.CanonicalKey(), Allowance: count, Reason: "Existing finding; diagnostics must not churn its identity.", findingKey: key}
 			}
 			if err := writeBaseline(o.baseline, entries); err != nil {
 				t.Fatal(err)
 			}
+			commitFixtureBase(t, o.root)
 			ruleIssueReport(t, o, tc.rule, sampleFile, tc.second, 3, 1)
 			expectCheck(t, o, 0)
 		})
@@ -47,11 +48,12 @@ func TestAlignmentAndRepresentativeOccurrenceDoNotChangeIdentity(t *testing.T) {
 			}
 			entries := make(map[findingKey]entry)
 			for key, count := range actual {
-				entries[key] = entry{findingKey: key, Count: count, Reason: "Existing finding; formatting does not fix it."}
+				entries[key] = entry{Key: key.CanonicalKey(), Allowance: count, Reason: "Existing finding; formatting does not fix it.", findingKey: key}
 			}
 			if err := writeBaseline(o.baseline, entries); err != nil {
 				t.Fatal(err)
 			}
+			commitFixtureBase(t, o.root)
 			writeFile(t, o.root+"/"+sampleFile, "package sample\n\nfunc sample() {\n _ = struct{ A, Longer string }{\n A:      \"boot-a\",\n Longer: \"other\",\n }\n}\n")
 			ruleIssueReport(t, o, rule, sampleFile, text, 5, 1)
 			expectCheck(t, o, 0)

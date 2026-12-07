@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_SHA GITHUB_EVENT_PATH
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 evidence=${1:?usage: prove-hooks.sh EVIDENCE_DIR}
@@ -18,6 +19,7 @@ git -C "$scratch/repo" config user.name 'Hook fixture'
 git -C "$scratch/repo" config user.email 'hook-fixture@example.invalid'
 git -C "$scratch/repo" add .
 git -C "$scratch/repo" -c core.hooksPath=/dev/null commit -qm 'Fixture source'
+git -C "$scratch/repo" update-ref refs/remotes/origin/main HEAD
 git -C "$scratch/repo" worktree add -qb hook-proof "$scratch/worktree"
 cp "$(command -v lefthook)" "$scratch/fixture-lefthook"
 (cd "$scratch/repo" && "$scratch/fixture-lefthook" install)
@@ -61,6 +63,19 @@ printf '\n// Hook timing fixture.\n' >>internal/session/ring.go
 git add internal/session/ring.go
 attempt normal-change 0 'golangci: PASS'
 
+cat >scripts/hook-shell-clean.sh <<'SH'
+#!/usr/bin/env bash
+value="fixture value"
+echo "$value"
+SH
+printf '\n// Worktree isolation fixture.\n' >>internal/session/ring.go
+git add scripts/hook-shell-clean.sh internal/session/ring.go
+# Unstaged syntax errors in .gates or an unstaged deletion of the baseline must not block a clean staged commit.
+printf 'not valid go syntax\n' >.gates/check.go
+rm .baselines/gates.json
+attempt unstaged-worktree-isolation 0 'golangci: PASS'
+git checkout -- .gates/check.go .baselines/gates.json
+
 cat >scripts/hook-shell.sh <<'SH'
 #!/usr/bin/env bash
 value="fixture value"
@@ -78,7 +93,7 @@ rm internal/session/hook_format.go
 git add -u internal/session/hook_format.go
 
 mkdir "$scratch/limited-tools"
-for tool in bash sh git dirname cat grep uname tr sed go gofmt golangci-lint; do
+for tool in bash sh git dirname cat grep uname tr sed go gofmt; do
   ln -s "$(command -v "$tool")" "$scratch/limited-tools/$tool"
 done
 printf '\n// Missing-tool fixture.\n' >>internal/session/ring.go

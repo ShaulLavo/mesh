@@ -19,7 +19,8 @@ go vet ./...
 Run `./scripts/gates.sh` for formatting, vet, golangci-lint, deadcode, ShellCheck,
 Ruff, and the bootstrap and terminal dependency contracts. Go analysis targets
 Linux/amd64 with CGO disabled so the checked-in baseline is independent of the
-machine running it. The baseline checker uses only the Go standard library.
+machine running it. The baseline checker uses `github.com/ShaulLavo/standards/go`
+for schema validation, base-ref shrink enforcement, and the pinned `golangci-lint` binary.
 Python 3 is needed for the existing release tools and the CI-only planted-violation proof.
 
 From the repository root, install the pinned tools and hooks once:
@@ -29,16 +30,19 @@ mise install
 lefthook install
 ```
 
-`mise.toml` pins Go 1.27.4, golangci-lint 2.14.0, ShellCheck 0.11.0, Lefthook
-2.1.15, and Ruff 0.16.9. Use `mise exec -- lefthook install` if your shell does
+`mise.toml` pins Go 1.27.4, ShellCheck 0.11.0, Lefthook 2.1.15, and Ruff 0.16.9.
+`golangci-lint` is resolved from the pinned `github.com/ShaulLavo/standards/go`
+module via `go run ./.gates golangci-bin`: if a binary matching the pinned version
+is already on PATH it is reused, otherwise the pinned release archive is downloaded
+and verified against its SHA-256 checksum. Use `mise exec -- lefthook install` if your shell does
 not activate mise. CI verifies the ShellCheck, Ruff, and Lefthook release checksums.
 Lefthook is a development tool, not a Go module dependency.
 
 Pre-commit runs `gates.sh --fast`. It checks gofmt on staged Go files, vet and
 golangci findings in their packages, and ShellCheck on staged shell files.
 It inspects an isolated snapshot of the Git index, so unstaged changes cannot
-hide staged violations or block an unrelated commit. Only Go, golangci-lint,
-ShellCheck, and Lefthook are needed for this hook. Missing or mismatched tools
+hide staged violations or block an unrelated commit. Only Go,
+ShellCheck, and Lefthook are needed in PATH for this hook. Missing or mismatched tools
 fail with an install hint. Full scans alone enforce removal of stale baseline
 entries because partial package graphs can omit cross-package findings.
 
@@ -49,7 +53,7 @@ from the worktree where Git runs it. Pre-push runs the full gates command and
 also requires Ruff. Full gates run in CI. Deadcode runs through
 `go run golang.org/x/tools/cmd/deadcode@v0.49.0` without changing `go.mod`.
 
-`.gates/baseline.json` records existing findings with reasons and occurrence counts.
+`.baselines/gates.json` records existing findings with reasons and occurrence allowances.
 Go lint keys use file, rule, normalized diagnostic, and enclosing Go function, not a
 source-line fingerprint. Diagnostic line numbers, complexity scores, and contextcheck
 SSA closure ordinals are omitted; callee paths and literal digits remain significant.

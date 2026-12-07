@@ -23,6 +23,12 @@ const scenarios = [
   ['Safari toolbar shown and pinch offset', { left: 30, top: 120, width: 360, height: 644 }, { top: 0, right: 0, bottom: 34, left: 0 }],
 ];
 
+function assertPillClearsEdges(box, viewport, insets, edge, ratio) {
+  for (const side of edges) {
+    assert(gapTo(side, box, viewport, insets) >= GAP, `${edge} ${ratio}: pill clears ${side}`);
+  }
+}
+
 for (const [name, viewport, insets] of scenarios) {
   test(`${name}: the dot and the pill keep one gap on every edge`, () => {
     for (const edge of edges) {
@@ -33,8 +39,9 @@ for (const [name, viewport, insets] of scenarios) {
         assert.equal(gapTo(edge, { left: center.x, top: center.y, width: 0, height: 0 }, viewport, insets), DOT_LINE, `${edge} ${ratio}: dot center sits on the dock line`);
         const size = pillSize(edge);
         const pill = placePill({ edge, ratio }, size, viewport, insets);
-        assert.equal(gapTo(edge, { left: pill.x, top: pill.y, ...size }, viewport, insets), GAP, `${edge} ${ratio}: pill keeps the gap`);
-        for (const side of edges) assert(gapTo(side, { left: pill.x, top: pill.y, ...size }, viewport, insets) >= GAP, `${edge} ${ratio}: pill clears ${side}`);
+        const box = { left: pill.x, top: pill.y, ...size };
+        assert.equal(gapTo(edge, box, viewport, insets), GAP, `${edge} ${ratio}: pill keeps the gap`);
+        assertPillClearsEdges(box, viewport, insets, edge, ratio);
       }
     }
   });

@@ -92,53 +92,65 @@ async function setExpanded(page, expanded) {
   await settle(page);
 }
 
+function assertTargetsNonOverlapping(targets, label) {
+  for (const [index, target] of targets.entries()) {
+    assert.deepEqual([target.width, target.height], [TARGET, TARGET], `${label}: target ${index} is ${target.width}x${target.height}, want ${TARGET}px`);
+    for (const other of targets.slice(index + 1)) {
+      const apart = Math.max(other.left - target.right, target.left - other.right, other.top - target.bottom, target.top - other.bottom);
+      assert(apart >= -0.5, `${label}: touch targets overlap by ${-apart}px`);
+    }
+  }
+}
+
+function assertEdgeRests(rests, edge, expanded, label) {
+  const [, first] = rests[0];
+  for (const [path, result] of rests) {
+    assert(Math.abs(result.shell[edge] - first.shell[edge]) < 0.5, `${label}: ${path} rests ${result.shell[edge]}px from the edge, drag rests ${first.shell[edge]}px`);
+    assert(Math.min(result.shell.top, result.shell.bottom, result.shell.left, result.shell.right) === result.shell[edge], `${label}: ${path} docks to ${edge}`);
+  }
+  const [, rest] = rests.at(-1);
+  assert(Math.abs(rest.target[edge] + TARGET / 2 - DOT_LINE) < 0.5, `${label}: dot center ${rest.target[edge] + TARGET / 2}px from the edge, want ${DOT_LINE}`);
+  assert(Math.abs(rest.dot.x - rest.target.x) < 0.5 && Math.abs(rest.dot.y - rest.target.y) < 0.5, `${label}: the dot is centered in its target`);
+  assert.deepEqual([rest.targets[0].width, rest.targets[0].height], [TARGET, TARGET], `${label}: the dot keeps a ${TARGET}px target`);
+  assert.equal(rest.chevrons, 0, `${label}: no arrow`);
+  if (!expanded) return;
+  assert(Math.abs(rest.panel[edge] - GAP) < 0.5, `${label}: pill ${rest.panel[edge]}px from the edge, want ${GAP}`);
+  assert(rest.dotVisible, `${label}: the open pill keeps its dot`);
+  const panelThickness = edge === 'top' || edge === 'bottom' ? rest.panelHeight : rest.panelWidth;
+  assert.equal(panelThickness, TARGET, `${label}: the open pill is one ${TARGET}px target thick`);
+  assertTargetsNonOverlapping(rest.targets, label);
+}
+
+async function checkEdgeRests(page, engine, orientation, size, expanded, edge) {
+  const state = expanded ? 'expanded' : 'collapsed';
+  const rests = [];
+  const record = async path => {
+    const result = await measure(page);
+    assert.equal(result.closed, !expanded, `${engine} ${orientation} ${state} ${edge} ${path}: state unchanged`);
+    rests.push([path, result]);
+  };
+  await drag(page, edge, expanded, size); await record('drag');
+  await flick(page, edge); await record('flick');
+  await keyboardDock(page, edge); await record('keyboard');
+  await page.setViewportSize({ width: size.width - 1, height: size.height }); await settle(page);
+  await page.setViewportSize(size); await settle(page); await record('resize');
+  await page.reload(); await page.locator('floating-pill .shell').waitFor(); await settle(page);
+  await setExpanded(page, expanded); await record('reload');
+  assertEdgeRests(rests, edge, expanded, `${engine} ${orientation} ${state} ${edge}`);
+  if (artifacts && (edge === 'right' || (orientation === 'portrait' && edge === 'bottom'))) {
+    await page.screenshot({ path: resolve(artifacts, `${engine}-${orientation}-${state}-${edge}.png`) });
+  }
+}
+
 async function checkOrientation(browser, engine, orientation, size) {
   await withFixturePage(browser, { viewport: size, hasTouch: true, deviceScaleFactor: 2 }, async (page, errors) => {
     await page.goto(origin);
     await page.locator('floating-pill .shell').waitFor();
     await settle(page);
     for (const expanded of [false, true]) {
-      const state = expanded ? 'expanded' : 'collapsed';
       await setExpanded(page, expanded);
       for (const edge of ['top', 'bottom', 'left', 'right']) {
-        const rests = [];
-        const record = async path => {
-          const result = await measure(page);
-          assert.equal(result.closed, !expanded, `${engine} ${orientation} ${state} ${edge} ${path}: state unchanged`);
-          rests.push([path, result]);
-        };
-        await drag(page, edge, expanded, size); await record('drag');
-        await flick(page, edge); await record('flick');
-        await keyboardDock(page, edge); await record('keyboard');
-        await page.setViewportSize({ width: size.width - 1, height: size.height }); await settle(page);
-        await page.setViewportSize(size); await settle(page); await record('resize');
-        await page.reload(); await page.locator('floating-pill .shell').waitFor(); await settle(page);
-        await setExpanded(page, expanded); await record('reload');
-        const label = `${engine} ${orientation} ${state} ${edge}`;
-        const [, first] = rests[0];
-        for (const [path, result] of rests) {
-          assert(Math.abs(result.shell[edge] - first.shell[edge]) < 0.5, `${label}: ${path} rests ${result.shell[edge]}px from the edge, drag rests ${first.shell[edge]}px`);
-          assert(Math.min(result.shell.top, result.shell.bottom, result.shell.left, result.shell.right) === result.shell[edge], `${label}: ${path} docks to ${edge}`);
-        }
-        const [, rest] = rests.at(-1);
-        assert(Math.abs(rest.target[edge] + TARGET / 2 - DOT_LINE) < 0.5, `${label}: dot center ${rest.target[edge] + TARGET / 2}px from the edge, want ${DOT_LINE}`);
-        assert(Math.abs(rest.dot.x - rest.target.x) < 0.5 && Math.abs(rest.dot.y - rest.target.y) < 0.5, `${label}: the dot is centered in its target`);
-        assert.deepEqual([rest.targets[0].width, rest.targets[0].height], [TARGET, TARGET], `${label}: the dot keeps a ${TARGET}px target`);
-        assert.equal(rest.chevrons, 0, `${label}: no arrow`);
-        if (expanded) {
-          assert(Math.abs(rest.panel[edge] - GAP) < 0.5, `${label}: pill ${rest.panel[edge]}px from the edge, want ${GAP}`);
-          assert(rest.dotVisible, `${label}: the open pill keeps its dot`);
-          const panelThickness = edge === 'top' || edge === 'bottom' ? rest.panelHeight : rest.panelWidth;
-          assert.equal(panelThickness, TARGET, `${label}: the open pill is one ${TARGET}px target thick`);
-          for (const [index, target] of rest.targets.entries()) {
-            assert.deepEqual([target.width, target.height], [TARGET, TARGET], `${label}: target ${index} is ${target.width}x${target.height}, want ${TARGET}px`);
-            for (const other of rest.targets.slice(index + 1)) {
-              const apart = Math.max(other.left - target.right, target.left - other.right, other.top - target.bottom, target.top - other.bottom);
-              assert(apart >= -0.5, `${label}: touch targets overlap by ${-apart}px`);
-            }
-          }
-        }
-        if (artifacts && (edge === 'right' || (orientation === 'portrait' && edge === 'bottom'))) await page.screenshot({ path: resolve(artifacts, `${engine}-${orientation}-${state}-${edge}.png`) });
+        await checkEdgeRests(page, engine, orientation, size, expanded, edge);
       }
     }
     await setExpanded(page, false);
@@ -273,18 +285,22 @@ async function checkAnchoring(browser, engine, reducedMotion) {
   });
 }
 
+async function runSnapEngine(engine, type) {
+  const options = engine === 'chromium' && process.env.MESH_CHROMIUM_EXECUTABLE ? { executablePath: process.env.MESH_CHROMIUM_EXECUTABLE } : {};
+  const browser = await type.launch({ headless: true, ...options });
+  try {
+    await checkAnchoring(browser, engine, 'no-preference');
+    await checkAnchoring(browser, engine, 'reduce');
+    await checkOrientation(browser, engine, 'portrait', { width: 390, height: 844 });
+    await checkOrientation(browser, engine, 'landscape', { width: 844, height: 390 });
+  } finally {
+    await browser.close();
+  }
+}
+
 try {
   for (const [engine, type] of [['chromium', chromium], ['webkit', webkit]]) {
-    const options = engine === 'chromium' && process.env.MESH_CHROMIUM_EXECUTABLE ? { executablePath: process.env.MESH_CHROMIUM_EXECUTABLE } : {};
-    const browser = await type.launch({ headless: true, ...options });
-    try {
-      await checkAnchoring(browser, engine, 'no-preference');
-      await checkAnchoring(browser, engine, 'reduce');
-      await checkOrientation(browser, engine, 'portrait', { width: 390, height: 844 });
-      await checkOrientation(browser, engine, 'landscape', { width: 844, height: 390 });
-    } finally {
-      await browser.close();
-    }
+    await runSnapEngine(engine, type);
   }
 } finally {
   await close();
