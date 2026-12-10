@@ -45,6 +45,56 @@ func TestAgentPreservesNativeArgumentsAndExit(t *testing.T) {
 	}
 }
 
+// A version manager shim is a PATH symlink to one multicall binary that
+// dispatches on argv[0]. Mesh must run the PATH entry, not the link target.
+func TestAgentRunsMulticallShimByItsPathName(t *testing.T) {
+	root := t.TempDir()
+	installation := filepath.Join(root, "manager")
+	shims := filepath.Join(root, "shims")
+	for _, directory := range []string{installation, shims} {
+		if err := os.Mkdir(directory, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	multicall := filepath.Join(installation, "manager")
+	script := "#!/bin/sh\ncase \"$(basename \"$0\")\" in\nclaude) ;;\n*) printf 'dispatched as %s\\n' \"$0\" >&2; exit 9 ;;\nesac\n" +
+		"if [ \"$1\" = --version ]; then printf '2.1.0 (Claude Code)\\n'; exit 0; fi\nprintf '<%s>\\n' \"$@\"\n"
+	if err := os.WriteFile(multicall, []byte(script), 0o700); err != nil { //nolint:gosec // private executable fixture must be runnable by this test
+		t.Fatal(err)
+	}
+	shim := filepath.Join(shims, "claude")
+	if err := os.Symlink(multicall, shim); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", shims+":"+os.Getenv("PATH"))
+	t.Setenv("HOME", root)
+
+	command := NewCommand(Dependencies{})
+	var output, diagnostics bytes.Buffer
+	command.SetIn(strings.NewReader(""))
+	command.SetOut(&output)
+	command.SetErr(&diagnostics)
+	command.SetArgs([]string{"agent", "claude", "--", "--dangerously-skip-permissions", "login"})
+	if err := command.ExecuteContext(t.Context()); err != nil {
+		t.Fatalf("native shim run = %v (%q)", err, diagnostics.String())
+	}
+	if output.String() != "<--dangerously-skip-permissions>\n<login>\n" {
+		t.Fatalf("native shim output = %q / %q", output.String(), diagnostics.String())
+	}
+
+	executable, err := resolveAgentExecutable(agentresume.Claude)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch, err := inspectAgentLaunch(t.Context(), agentresume.Claude, executable, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launch.Executable != shim || launch.ProviderVersion != "2.1.0 (Claude Code)" {
+		t.Fatalf("launch = %q at %q", launch.ProviderVersion, launch.Executable)
+	}
+}
+
 func TestAgentNativeSignalExitIsPreserved(t *testing.T) {
 	command := &cobra.Command{}
 	command.SetIn(strings.NewReader(""))
