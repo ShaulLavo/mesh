@@ -917,9 +917,14 @@ def prove(source, target, key, public, record, assets=ASSETS, case="good", first
                     else:
                         record["observation"] = run_trial_case(proof, origin, old, new, asset, files, case, source)
                 except BaseException as error:
-                    error.add_note(proof.unit.manager.describe())
+                    # Read the logs first: describe() runs on the case clock,
+                    # which has already expired when the case failed by hanging.
                     for note in fixture_logs(root):
                         error.add_note(note)
+                    try:
+                        error.add_note(proof.unit.manager.describe())
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as unavailable:
+                        error.add_note(f"service status unavailable: {unavailable!r}")
                     raise
                 finally:
                     with protected_cleanup():
