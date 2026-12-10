@@ -373,6 +373,7 @@ jobs:
           python3 -B scripts/test-ci-changes.py
           python3 -B scripts/test-native-socket-runner.py
           python3 -B scripts/test-fixture-tls.py
+          python3 -B scripts/test-signed-successor.py
           python3 -B integration/helpers/enrollment_snapshot_test.py
           python3 -B integration/helpers/native_enrollment_test.py
       - name: Verify CI download failure fixtures

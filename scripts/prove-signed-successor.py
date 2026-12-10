@@ -917,9 +917,14 @@ def prove(source, target, key, public, record, assets=ASSETS, case="good", first
                     else:
                         record["observation"] = run_trial_case(proof, origin, old, new, asset, files, case, source)
                 except BaseException as error:
-                    error.add_note(proof.unit.manager.describe())
-                    if (root / "daemon.err").exists():
-                        error.add_note((root / "daemon.err").read_text()[-16000:])
+                    # Read the logs first: describe() runs on the case clock,
+                    # which has already expired when the case failed by hanging.
+                    for note in fixture_logs(root):
+                        error.add_note(note)
+                    try:
+                        error.add_note(proof.unit.manager.describe())
+                    except (OSError, RuntimeError, subprocess.SubprocessError) as unavailable:
+                        error.add_note(f"service status unavailable: {unavailable!r}")
                     raise
                 finally:
                     with protected_cleanup():
@@ -930,6 +935,19 @@ def prove(source, target, key, public, record, assets=ASSETS, case="good", first
         with protected_cleanup():
             shutil.rmtree(root)
             record["fixtureRootRemoved"] = not root.exists()
+
+
+def fixture_logs(root):
+    """Return the tail of every client, daemon and worker log a failed case left behind."""
+    logs = sorted(root.glob("*.err")) + sorted(root.glob("*.log")) + sorted(root.glob("state/s/*/worker.log"))
+    notes = []
+    for path in logs:
+        try:
+            contents = path.read_bytes()[-16000:].decode(errors="replace")
+        except OSError as error:
+            contents = f"unreadable: {error}"
+        notes.append(f"--- {path.relative_to(root)}\n{contents or '(empty)'}")
+    return notes
 
 
 def run_retained_unit(proof, origin, bridge, candidate, asset, files, source, first_successor, key, record, case):
