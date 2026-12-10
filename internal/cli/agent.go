@@ -91,15 +91,15 @@ func resolveAgentExecutable(provider agentresume.Provider) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("locate %s: %w", provider, err)
 	}
+	// Keep the PATH entry's name. Version managers such as mise install
+	// providers as symlinks to one multicall binary that dispatches on
+	// argv[0], so following the link would run the manager itself. A saved
+	// recipe records this path too, so resume runs the link's current target.
 	path, err = filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("resolve %s executable: %w", provider, err)
 	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", fmt.Errorf("resolve %s installation: %w", provider, err)
-	}
-	return resolved, nil
+	return path, nil
 }
 
 func inspectAgentLaunch(ctx context.Context, provider agentresume.Provider, executable string, arguments []string) (agentresume.Launch, error) {
