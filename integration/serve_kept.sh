@@ -196,20 +196,20 @@ wait_until 50 runtime_backoff 2 || fail "the crash loop did not record its backo
 kill -9 "$ORIGIN_PID"
 wait "$ORIGIN_PID" 2>/dev/null
 ORIGIN_PID=""
-start_origin
-python3 - "$ORIGIN_STATE/mesh.db" "$KEPT/server.pid" "$previous_pid" <<'PYRUNTIME' || fail "daemon replacement lost backoff or started a duplicate"
-import datetime, json, sqlite3, sys, time
+# Read the durable deadline while no daemon runs, then compare it with the
+# successor's recorded start. A slow daemon start cannot miss the window.
+deadline=$(python3 - "$ORIGIN_STATE/mesh.db" <<'PYRUNTIME'
+import datetime, json, sqlite3, sys
 with sqlite3.connect(sys.argv[1]) as db:
     record = json.loads(db.execute("SELECT record FROM service_runtime WHERE name = 'keep'").fetchone()[0])
 assert record["Failures"] == 2, record
-until = datetime.datetime.fromisoformat(record["RestartAt"].replace("Z", "+00:00")).timestamp()
-assert time.time() < until, "fixture failed to observe the retained delay"
-while time.time() < until:
-    with open(sys.argv[2], encoding="utf-8") as source:
-        assert source.read().strip() == sys.argv[3], "a replacement started before its durable deadline"
-    time.sleep(0.02)
+print(datetime.datetime.fromisoformat(record["RestartAt"].replace("Z", "+00:00")).timestamp())
 PYRUNTIME
-wait_until 100 server_replaced "$KEPT" "$previous_pid" || fail "the persisted backoff never admitted a successor"
+) || fail "the crash loop did not store its restart deadline"
+start_origin
+wait_until 300 server_replaced "$KEPT" "$previous_pid" || fail "the persisted backoff never admitted a successor"
+python3 -c 'import os, sys; sys.exit(os.stat(sys.argv[1]).st_mtime < float(sys.argv[2]))' "$KEPT/server.pid" "$deadline" ||
+  fail "daemon replacement started a successor before its durable deadline"
 wait_until 100 direct_answers "$KEEP_UP" after-backoff || fail "the backoff successor does not answer"
 kept_starts_settled() { [ "$(grep -c 'daemon: route /keep: started session' "$TEST_ROOT/origin.log")" -eq 3 ]; }
 wait_until 50 kept_starts_settled || fail "backoff daemon replacement did not finish exactly one successor"
