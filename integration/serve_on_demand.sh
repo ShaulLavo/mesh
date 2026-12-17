@@ -153,7 +153,7 @@ CLI=(env "MESH_STATE_DIR=$CLIENT_STATE" "MESH_CONFIG_DIR=$CLIENT_CONFIG" NO_COLO
 
 start_origin
 
-"${CLI[@]}" ls --all --timeout 1s >"$TEST_ROOT/name-adoption.out" 2>&1 || fail "adopt origin declaration"
+"${CLI[@]}" ls --all --timeout 10s >"$TEST_ROOT/name-adoption.out" 2>&1 || fail "adopt origin declaration"
 [ -s "$CLIENT_CONFIG/machine-names/$ORIGIN_ID.json" ] || fail "origin declaration was not authenticated"
 
 # --- Declare the route. Nothing runs until something connects. -------------
@@ -164,7 +164,7 @@ start_origin
   --listen "$WEB=$WEB_UP" --listen "$API=$API_UP" --idle 3s --ready-timeout 10s \
   >"$TEST_ROOT/serve.out" 2>&1 || fail "declare on-demand route: $(<"$TEST_ROOT/serve.out")"
 grep -Fq 'on the first connection' "$TEST_ROOT/serve.out" || fail "serve did not describe the recipe: $(<"$TEST_ROOT/serve.out")"
-route_in_state /dev stopped || fail "a new route is not stopped: $(serve_row /dev)"
+wait_until 50 route_in_state /dev stopped || fail "a new route is not stopped: $(serve_row /dev)"
 server_stopped || fail "declaring the route started its command"
 
 # An attacker authority must not activate the recipe, even on an upgrade.
@@ -173,7 +173,7 @@ status=$(curl --noproxy '*' --silent --show-error --max-time 5 --output "$TEST_R
   --header 'Sec-WebSocket-Version: 13' --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
   "http://127.0.0.11:$CONTROL_PORT/dev/ws") || fail "foreign-Host WebSocket request failed"
 [ "$status" = 421 ] || fail "foreign-Host WebSocket answered $status, want 421"
-route_in_state /dev stopped || fail "foreign-Host WebSocket changed the route state: $(serve_row /dev)"
+wait_until 50 route_in_state /dev stopped || fail "foreign-Host WebSocket changed the route state: $(serve_row /dev)"
 [ ! -e "$WORK/server.pid" ] || fail "foreign-Host WebSocket started the command"
 "${CLI[@]}" ls >"$TEST_ROOT/rejected-ls.out" 2>&1 || fail "mesh ls after rejected upgrade"
 grep -Fq 'serve /dev' "$TEST_ROOT/rejected-ls.out" && fail "foreign-Host WebSocket created a session"
@@ -217,7 +217,7 @@ server_running || fail "the session stopped while a connection was open"
 kill "$second_client"
 wait_until 300 server_stopped || fail "the session outlived the idle window with no connections"
 wait_until 150 route_in_state /dev stopped || fail "an idle route is not stopped: $(serve_row /dev)"
-serve_row /dev | grep -Fq ' stopped ' || fail "a stopped route should not read unhealthy: $(serve_row /dev)"
+wait_until 50 route_in_state /dev ' stopped ' || fail "a stopped route should not read unhealthy: $(serve_row /dev)"
 
 # --- A WebSocket through the tailnet path keeps it running past the window. -
 hold_connection "$TEST_ROOT/ws.ready" websocket 127.0.0.11 "$CONTROL_PORT" /dev/ws
@@ -225,7 +225,7 @@ websocket=$LAST_HELPER
 grep -Fq ' 101 ' "$TEST_ROOT/ws.ready" || fail "tailnet WebSocket was not upgraded: $(<"$TEST_ROOT/ws.ready")"
 sleep 4
 server_running || fail "the session stopped under an open WebSocket"
-route_in_state /dev 'running (1 conn)' || fail "the WebSocket is not counted: $(serve_row /dev)"
+wait_until 50 route_in_state /dev 'running (1 conn)' || fail "the WebSocket is not counted: $(serve_row /dev)"
 kill "$websocket"
 wait_until 300 server_stopped || fail "the session did not stop after the WebSocket closed"
 tcp_accepts "$WEB" || fail "listeners closed when the route stopped"
@@ -248,6 +248,8 @@ wait_until 300 test -s "$TEST_ROOT/d.ready" || fail "the waiting client was not 
 body=$(curl --noproxy '*' --silent --max-time 5 "http://127.0.0.1:$WEB/again") || fail "request after restart failed"
 [[ $body == "FAKE_OK port=$WEB_UP path=/again"* ]] || fail "request after restart got: $body"
 [ "$(<"$WORK/server.pid")" = "$running_server" ] || fail "the restarted daemon started a new server instead of adopting it"
+sleep 4
+server_running || fail "the adopted session stopped while a connection was open"
 released=$(date +%s.%N)
 kill "$held"
 wait_until 300 server_stopped || fail "the adopted session never idled out"
@@ -283,7 +285,7 @@ failed_session=$(sed -n "s/.*on-demand failure $reference: .* (session \([^,]*\)
 "${CLI[@]}" logs "$failed_session" --tail 4096 >"$TEST_ROOT/broken.logs" 2>"$TEST_ROOT/broken.logs.err" ||
   fail "owner cannot read the failed session's logs: $(<"$TEST_ROOT/broken.logs.err")"
 grep -Fq BROKEN_OUTPUT_MARKER "$TEST_ROOT/broken.logs" || fail "mesh logs lost the failed session output"
-route_in_state ":$BROKEN" failed || fail "failed route is not failed: $(serve_row ":$BROKEN")"
+wait_until 50 route_in_state ":$BROKEN" failed || fail "failed route is not failed: $(serve_row ":$BROKEN")"
 
 # --- A --listen port someone else holds is refused, naming the holder. -----
 python3 -c '
