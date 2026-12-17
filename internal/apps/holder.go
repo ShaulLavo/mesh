@@ -115,7 +115,7 @@ func (h *Holder) ServeHost(w http.ResponseWriter, r *http.Request, host string) 
 	}
 	rt, release, ok := h.acquire()
 	if !ok {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(cacheControlHeader, cacheNoStore)
 		w.Header().Set("Retry-After", "1")
 		http.Error(w, "app service temporarily unavailable", http.StatusServiceUnavailable)
 		return true
