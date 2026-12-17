@@ -1,6 +1,6 @@
 # Development
 
-Mesh is a Go module (`go 1.27.4`). Read [Architecture](concepts/architecture.md) before you change anything structural, and the matching [ADR](adr/README.md) before you reopen a design choice.
+Mesh is a Go module (`go 1.27.5`). Read [Architecture](concepts/architecture.md) before you change anything structural, and the matching [ADR](adr/README.md) before you reopen a design choice.
 
 ## Build and test
 
@@ -30,7 +30,7 @@ mise install
 lefthook install
 ```
 
-`mise.toml` pins Go 1.27.4, ShellCheck 0.11.0, Lefthook 2.1.15, and Ruff 0.16.9.
+`mise.toml` pins Go 1.27.5, ShellCheck 0.11.0, Lefthook 2.1.15, and Ruff 0.16.9.
 `golangci-lint` is resolved from the pinned `github.com/ShaulLavo/standards/go`
 module via `go run ./.gates golangci-bin`: if a binary matching the pinned version
 is already on PATH it is reused, otherwise the pinned release archive is downloaded
