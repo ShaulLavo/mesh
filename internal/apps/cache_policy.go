@@ -20,8 +20,13 @@ var cacheDirective = regexp.MustCompile(`(?:[^,"]|"(?:[^"\\]|\\.)*")+`)
 
 // setPrivateCachePolicy lets the viewer's browser keep what the app marks
 // cacheable while keeping app data out of shared caches. Everything else is
-// no-store, so opening a document always passes the view check again.
+// no-store, so opening an HTML page always passes the view check again.
 func setPrivateCachePolicy(response *http.Response) {
+	// A 304 without a policy keeps the one stored with the 200, which came from
+	// here. Adding no-store would make the browser drop the copy it just checked.
+	if response.StatusCode == http.StatusNotModified && len(response.Header.Values(cacheControlHeader)) == 0 {
+		return
+	}
 	policy := cacheNoStore
 	if cacheableAppResponse(response) {
 		policy = privateCachePolicy(response.Header.Values(cacheControlHeader))
@@ -31,7 +36,7 @@ func setPrivateCachePolicy(response *http.Response) {
 
 func cacheableAppResponse(response *http.Response) bool {
 	// A 304 refreshes the stored policy of a response the browser already holds.
-	// It usually has no Content-Type, and documents are never stored.
+	// It usually has no Content-Type, and HTML is never stored.
 	if response.StatusCode == http.StatusNotModified {
 		return true
 	}

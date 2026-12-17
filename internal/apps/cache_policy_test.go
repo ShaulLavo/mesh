@@ -42,6 +42,16 @@ func TestPrivateCachePolicy(t *testing.T) {
 	}
 }
 
+func TestUpgradeResponseIsNotStored(t *testing.T) {
+	response := &http.Response{StatusCode: http.StatusSwitchingProtocols, Header: http.Header{
+		"Cache-Control": {immutableAsset}, "Content-Type": {"text/javascript"},
+	}}
+	setPrivateCachePolicy(response)
+	if got := response.Header.Values("Cache-Control"); !slices.Equal(got, []string{"no-store"}) {
+		t.Fatalf("Cache-Control = %q, want only no-store", got)
+	}
+}
+
 // cacheFixture runs a server app whose status, type and policy come from the query.
 func cacheFixture(t *testing.T) (f *unifiedFixture, app Record, view *http.Cookie) {
 	t.Helper()
@@ -123,6 +133,7 @@ func TestProxiedAppCacheControl(t *testing.T) {
 		{"asset without policy", url.Values{"type": {script}}, 200, "no-store"},
 		{"app no-store", url.Values{"type": {script}, "policy": {"no-store"}}, 200, "no-store"},
 		{"html", url.Values{"type": {"text/html; charset=utf-8"}, "policy": {immutableAsset}}, 200, "no-store"},
+		{"xhtml", url.Values{"type": {"application/xhtml+xml"}, "policy": {immutableAsset}}, 200, "no-store"},
 		{"malformed html type", url.Values{"type": {"text/html; charset"}, "policy": {immutableAsset}}, 200, "no-store"},
 		{"untyped", url.Values{"policy": {immutableAsset}}, 200, "no-store"},
 		{"redirect", url.Values{"status": {"302"}, "type": {script}, "policy": {immutableAsset}}, 302, "no-store"},
@@ -137,6 +148,17 @@ func TestProxiedAppCacheControl(t *testing.T) {
 	}
 }
 
+func TestNotModifiedWithoutPolicyKeepsStoredOne(t *testing.T) {
+	f, app, view := cacheFixture(t)
+	response := f.get(app, "/asset?status=304", view)
+	if response.Code != http.StatusNotModified {
+		t.Fatalf("status = %d, want 304", response.Code)
+	}
+	if got := response.Result().Header.Values("Cache-Control"); len(got) != 0 {
+		t.Fatalf("Cache-Control = %q, want none so the stored policy stays", got)
+	}
+}
+
 func TestAppGateResponsesAreNotStored(t *testing.T) {
 	f, app, view := cacheFixture(t)
 	asset := "/asset?" + url.Values{"type": {"text/javascript"}, "policy": {immutableAsset}}.Encode()
@@ -146,6 +168,13 @@ func TestAppGateResponsesAreNotStored(t *testing.T) {
 	})
 	t.Run("view start", func(t *testing.T) {
 		requireCacheControl(t, f.get(app, "/.mesh-app/view-start"), http.StatusSeeOther, "no-store")
+	})
+	t.Run("view start without certificate", func(t *testing.T) {
+		runtime := f.holder.RuntimeForTest()
+		ready := runtime.cfg.ViewHostReady
+		runtime.cfg.ViewHostReady = func(string) bool { return false }
+		defer func() { runtime.cfg.ViewHostReady = ready }()
+		requireCacheControl(t, f.get(app, "/.mesh-app/view-start"), http.StatusServiceUnavailable, "no-store")
 	})
 	t.Run("bad view ticket", func(t *testing.T) {
 		requireCacheControl(t, f.get(app, "/?mesh_view=bad", view), http.StatusForbidden, "no-store")

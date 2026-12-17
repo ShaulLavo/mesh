@@ -238,6 +238,8 @@ func setPrivateAppHeaders(w http.ResponseWriter) {
 }
 
 func (r *Runtime) handleViewStart(w http.ResponseWriter, req *http.Request, name, id string) {
+	w.Header().Set(cacheControlHeader, cacheNoStore)
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	destination := appReturn(req, id, req.URL.Query().Get(returnQueryKey))
 	target, _ := url.Parse(destination)
 	if target.Host != name {
@@ -255,8 +257,6 @@ func (r *Runtime) handleViewStart(w http.ResponseWriter, req *http.Request, name
 		return
 	}
 	query := url.Values{"id": {id}, "view_nonce": {nonceHash}, returnQueryKey: {destination}}
-	w.Header().Set(cacheControlHeader, cacheNoStore)
-	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, req, viewManagerOrigin(req)+"/view?"+query.Encode(), http.StatusSeeOther) //nolint:gosec // managementOrigin selects only configured domains; query values are escaped.
 }
 
@@ -314,7 +314,7 @@ func (r *Runtime) serveProxyApp(w http.ResponseWriter, req *http.Request, entry 
 		},
 	}
 	// ReverseProxy appends upstream headers to these, so modifyProxyResponse
-	// must be the only writer. ErrorHandler restores them on failure.
+	// must be the only writer for a final response. ErrorHandler restores them.
 	w.Header().Del(cacheControlHeader)
 	w.Header().Del("Cross-Origin-Resource-Policy")
 	w.Header().Del("X-Frame-Options")

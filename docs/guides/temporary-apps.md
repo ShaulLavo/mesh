@@ -131,7 +131,7 @@ rewrites the policy to `private`, so `public, max-age=31536000, immutable`
 reaches the browser as `private, max-age=31536000, immutable`. Use long
 lifetimes only for files with a content hash in their name. HTML, errors,
 responses without a policy, and all files of a static app are sent as
-`no-store`.
+`no-store`. A `304` without a policy keeps the one the browser already stored.
 
 ## Manage the lifecycle
 
