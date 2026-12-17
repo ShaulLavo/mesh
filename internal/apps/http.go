@@ -230,7 +230,7 @@ func writeAdmitError(w http.ResponseWriter, err error) {
 }
 
 func setPrivateAppHeaders(w http.ResponseWriter) {
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(cacheControlHeader, cacheNoStore)
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
@@ -255,7 +255,7 @@ func (r *Runtime) handleViewStart(w http.ResponseWriter, req *http.Request, name
 		return
 	}
 	query := url.Values{"id": {id}, "view_nonce": {nonceHash}, returnQueryKey: {destination}}
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(cacheControlHeader, cacheNoStore)
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	http.Redirect(w, req, viewManagerOrigin(req)+"/view?"+query.Encode(), http.StatusSeeOther) //nolint:gosec // managementOrigin selects only configured domains; query values are escaped.
 }
@@ -313,6 +313,9 @@ func (r *Runtime) serveProxyApp(w http.ResponseWriter, req *http.Request, entry 
 			http.Error(w, "App server is unavailable.", http.StatusServiceUnavailable)
 		},
 	}
+	// ReverseProxy appends upstream headers to these, so modifyProxyResponse
+	// must be the only writer. ErrorHandler restores them on failure.
+	w.Header().Del(cacheControlHeader)
 	w.Header().Del("Cross-Origin-Resource-Policy")
 	w.Header().Del("X-Frame-Options")
 	w.Header().Del("Content-Security-Policy")
@@ -349,6 +352,7 @@ func (r *Runtime) buildProxyModifyResponse(ctx context.Context, entry *appEntry,
 
 func (r *Runtime) modifyProxyResponse(ctx context.Context, entry *appEntry, rec Record, started time.Time, response *http.Response) error {
 	stripCookies(response.Header)
+	setPrivateCachePolicy(response)
 	response.Header.Set("Cross-Origin-Resource-Policy", "same-origin")
 	response.Header.Add("Content-Security-Policy", "frame-ancestors 'self'")
 	if !strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Frame-Options")), "DENY") {
@@ -609,7 +613,7 @@ func (r *Runtime) downloadSource(w http.ResponseWriter, req *http.Request, snap 
 	}
 	w.Header().Set("Content-Type", "application/gzip")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+snap.record.ID+`.tar.gz"`)
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(cacheControlHeader, cacheNoStore)
 	_, _ = Pack(req.Context(), snap.ws.Root, w, snap.ws.MaxBytes)
 }
 
@@ -666,7 +670,7 @@ func (r *Runtime) startPairing(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *Runtime) pairStatus(w http.ResponseWriter, req *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(cacheControlHeader, cacheNoStore)
 	if req.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -970,7 +974,7 @@ type pageData struct {
 
 func render(w http.ResponseWriter, data pageData) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(cacheControlHeader, cacheNoStore)
 	_, _ = io.WriteString(w, managementPage(data))
 }
 

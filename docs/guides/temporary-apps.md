@@ -126,6 +126,13 @@ same-origin admission and framing policy. WebSocket upgrades require the app's
 exact Origin. Apps must keep GET requests read-only and protect mutations from
 legacy clients that omit browser headers.
 
+A server app controls browser caching of its assets with `Cache-Control`. Mesh
+rewrites the policy to `private`, so `public, max-age=31536000, immutable`
+reaches the browser as `private, max-age=31536000, immutable`. Use long
+lifetimes only for files with a content hash in their name. HTML, errors,
+responses without a policy, and all files of a static app are sent as
+`no-store`.
+
 ## Manage the lifecycle
 
 ```sh
