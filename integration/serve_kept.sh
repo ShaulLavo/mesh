@@ -180,46 +180,60 @@ grep -Eq "daemon: route /keep: session $first ended \(.+\); restarting in 1s$" "
 second=$(await_session 'route /keep: started session ([0-9A-Z]{4}) \(kept route restart\)')
 [ -n "$second" ] && [ "$second" != "$first" ] || fail "the restart was not logged as a new session"
 
-runtime_backoff() {
-  python3 - "$ORIGIN_STATE/mesh.db" "$1" <<'PYRUNTIME'
-import json, sqlite3, sys
+# restart_deadline prints the stored restart time while it lies ahead and no
+# start is recorded yet.
+restart_deadline() {
+  python3 - "$ORIGIN_STATE/mesh.db" <<'PYRUNTIME'
+import datetime, json, sqlite3, sys, time
 with sqlite3.connect(sys.argv[1]) as db:
     row = db.execute("SELECT record FROM service_runtime WHERE name = 'keep'").fetchone()
 record = json.loads(row[0]) if row else {}
-sys.exit(0 if record.get("Phase") == "none" and record.get("Failures", 0) >= int(sys.argv[2]) else 1)
+waiting = record.get("Phase") == "none" and record.get("Attempt") is None and record.get("Failures", 0) >= 2
+if not waiting:
+    sys.exit(1)
+deadline = datetime.datetime.fromisoformat(record["RestartAt"].replace("Z", "+00:00")).timestamp()
+if deadline <= time.time():
+    sys.exit(1)
+print(deadline)
 PYRUNTIME
 }
+still_ahead() { python3 -c 'import sys, time; sys.exit(time.time() >= float(sys.argv[1]))' "$1"; }
+crash_handled() { restart_deadline >/dev/null || server_replaced "$KEPT" "$previous_pid"; }
+kept_starts() { grep -c 'daemon: route /keep: started session' "$TEST_ROOT/origin.log"; }
 
-previous_pid=$(server_pid "$KEPT")
-kill -9 "$previous_pid"
-wait_until 50 runtime_backoff 2 || fail "the crash loop did not record its backoff"
-kill -9 "$ORIGIN_PID"
-wait "$ORIGIN_PID" 2>/dev/null
-ORIGIN_PID=""
-# Read the durable deadline while no daemon runs, then compare it with the
-# successor's recorded start. A slow daemon start cannot miss the window.
-deadline=$(python3 - "$ORIGIN_STATE/mesh.db" <<'PYRUNTIME'
-import datetime, json, sqlite3, sys
-with sqlite3.connect(sys.argv[1]) as db:
-    record = json.loads(db.execute("SELECT record FROM service_runtime WHERE name = 'keep'").fetchone()[0])
-assert record["Failures"] == 2, record
-print(datetime.datetime.fromisoformat(record["RestartAt"].replace("Z", "+00:00")).timestamp())
-PYRUNTIME
-) || fail "the crash loop did not store its restart deadline"
-start_origin
-wait_until 300 server_replaced "$KEPT" "$previous_pid" || fail "the persisted backoff never admitted a successor"
+# A replacement daemon must be up before the deadline, or the check below would
+# prove nothing. A loaded host can miss a short delay, so crash the command
+# again: each crash doubles the delay.
+deadline=""
+for _ in 1 2 3 4 5; do
+  previous_pid=$(server_pid "$KEPT")
+  kill -9 "$previous_pid"
+  wait_until 300 crash_handled || fail "the crash loop did not record its backoff"
+  kill -9 "$ORIGIN_PID"
+  wait "$ORIGIN_PID" 2>/dev/null
+  ORIGIN_PID=""
+  starts=$(kept_starts)
+  deadline=$(restart_deadline) || deadline=""
+  start_origin
+  [ -n "$deadline" ] && still_ahead "$deadline" && break
+  deadline=""
+  wait_until 300 server_replaced "$KEPT" "$previous_pid" || fail "a crashed command was not restarted"
+  wait_until 100 direct_answers "$KEEP_UP" retry || fail "the restarted command does not answer directly"
+done
+[ -n "$deadline" ] || fail "no replacement daemon came up before its stored restart deadline"
+wait_until 600 server_replaced "$KEPT" "$previous_pid" || fail "the persisted backoff never admitted a successor"
 python3 -c 'import os, sys; sys.exit(os.stat(sys.argv[1]).st_mtime < float(sys.argv[2]))' "$KEPT/server.pid" "$deadline" ||
   fail "daemon replacement started a successor before its durable deadline"
 wait_until 100 direct_answers "$KEEP_UP" after-backoff || fail "the backoff successor does not answer"
-kept_starts_settled() { [ "$(grep -c 'daemon: route /keep: started session' "$TEST_ROOT/origin.log")" -eq 3 ]; }
+kept_starts_settled() { [ "$(kept_starts)" -eq $((starts + 1)) ]; }
 wait_until 50 kept_starts_settled || fail "backoff daemon replacement did not finish exactly one successor"
 
 second=$(sed -n -E 's#.*daemon: route /keep: started session ([0-9A-Z]{4}) .*#\1#p' "$TEST_ROOT/origin.log" | tail -n 1)
 
 # --- mesh serve stop holds it; only mesh serve start runs it again. --------
 "${CLI[@]}" serve stop /keep >"$TEST_ROOT/stop.out" 2>&1 || fail "serve stop: $(<"$TEST_ROOT/stop.out")"
-wait_until 50 server_stopped "$KEPT" || fail "serve stop left the command running"
-wait_until 30 route_in_state /keep 'stopped (held)' || fail "a stopped kept route is not held: $(serve_row /keep)"
+wait_until 300 server_stopped "$KEPT" || fail "serve stop left the command running"
+wait_until 150 route_in_state /keep 'stopped (held)' || fail "a stopped kept route is not held: $(serve_row /keep)"
 wait_until 50 logged "route /keep: stopped session $second (mesh serve stop)" || fail "the manual stop of $second was not logged"
 status=$(curl --noproxy '*' --silent --max-time 5 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$KEEP/") || true
 [ "$status" = 502 ] || fail "a request to a held route answered $status"
@@ -239,7 +253,7 @@ wait_until 100 route_in_state /keep running || fail "the restarted daemon lost t
 sleep 2
 [ "$(server_pid "$KEPT")" = "$adopted_pid" ] || fail "the restarted daemon started a second command instead of adopting"
 wait_until 50 logged "from an earlier daemon" || fail "the adoption was not logged"
-direct_answers "$KEEP_UP" adopted || fail "the adopted command does not answer directly"
+wait_until 100 direct_answers "$KEEP_UP" adopted || fail "the adopted command does not answer directly"
 
 # --- Earlier ended sessions stay listed: they explain what happened. -------
 "${CLI[@]}" ls --all --timeout 2s >"$TEST_ROOT/history.out" 2>&1 || fail "mesh ls --all: $(<"$TEST_ROOT/history.out")"

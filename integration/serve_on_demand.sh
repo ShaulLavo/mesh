@@ -96,14 +96,19 @@ server_running() {
 
 server_stopped() { ! server_running; }
 
-hold_connection() {
+# start_client may run before the listener exists; the client retries.
+start_client() {
   local ready=$1
   shift
   rm -f "$ready"
   python3 "$CLIENT" "$@" "$ready" >/dev/null 2>&1 &
-  HELPERS+=($!)
-  wait_until 150 test -s "$ready" || fail "held connection $* was not answered"
   LAST_HELPER=$!
+  HELPERS+=("$LAST_HELPER")
+}
+
+hold_connection() {
+  start_client "$@"
+  wait_until 300 test -s "$1" || fail "held connection $* was not answered"
 }
 
 for tool in curl python3 ssh-keygen; do
@@ -234,15 +239,21 @@ kill -9 "$ORIGIN_PID"
 wait "$ORIGIN_PID" 2>/dev/null
 kill "$held"
 server_running || fail "the daemon's death took the session with it"
+# The adopted session's idle clock already runs while the daemon starts, so a
+# client must be waiting to connect the moment the listener returns.
+start_client "$TEST_ROOT/d.ready" http 127.0.0.1 "$WEB"
+held=$LAST_HELPER
 start_origin
-restarted=$(date +%s.%N)
+wait_until 300 test -s "$TEST_ROOT/d.ready" || fail "the waiting client was not answered after the restart"
 body=$(curl --noproxy '*' --silent --max-time 5 "http://127.0.0.1:$WEB/again") || fail "request after restart failed"
 [[ $body == "FAKE_OK port=$WEB_UP path=/again"* ]] || fail "request after restart got: $body"
 [ "$(<"$WORK/server.pid")" = "$running_server" ] || fail "the restarted daemon started a new server instead of adopting it"
+released=$(date +%s.%N)
+kill "$held"
 wait_until 300 server_stopped || fail "the adopted session never idled out"
-elapsed=$(python3 -c "import sys, time; print(time.time() - float(sys.argv[1]))" "$restarted")
+elapsed=$(python3 -c "import sys, time; print(time.time() - float(sys.argv[1]))" "$released")
 python3 -c "import sys; sys.exit(float(sys.argv[1]) < 2.9)" "$elapsed" ||
-  fail "the adopted session stopped ${elapsed}s after the restart, inside the idle window"
+  fail "the adopted session stopped ${elapsed}s after its last connection, inside the idle window"
 
 # No TARGET and no --at: this route exists only on its listener.
 "${CLI[@]}" serve pc --run 'echo BROKEN_OUTPUT_MARKER; exit 7' --cwd "$WORK" \
@@ -303,7 +314,7 @@ grep -Fq 'running' "$TEST_ROOT/start.out" || fail "serve start did not report ru
 server_running || fail "serve start did not start the command"
 "${CLI[@]}" serve stop /dev >"$TEST_ROOT/stop.out" 2>&1 || fail "serve stop: $(<"$TEST_ROOT/stop.out")"
 server_stopped || fail "serve stop did not stop the command"
-curl --noproxy '*' --silent --max-time 5 "http://127.0.0.1:$WEB/" >/dev/null || fail "stopped route did not start again"
+curl --noproxy '*' --silent --max-time 12 "http://127.0.0.1:$WEB/" >/dev/null || fail "stopped route did not start again"
 "${CLI[@]}" unserve /dev >"$TEST_ROOT/unserve.out" 2>&1 || fail "unserve: $(<"$TEST_ROOT/unserve.out")"
 wait_until 300 server_stopped || fail "unserve left the command running"
 tcp_accepts "$WEB" && fail "unserve left listener $WEB bound"
