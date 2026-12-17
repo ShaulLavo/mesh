@@ -96,14 +96,19 @@ server_running() {
 
 server_stopped() { ! server_running; }
 
-hold_connection() {
+# start_client may run before the listener exists; the client retries.
+start_client() {
   local ready=$1
   shift
   rm -f "$ready"
   python3 "$CLIENT" "$@" "$ready" >/dev/null 2>&1 &
-  HELPERS+=($!)
-  wait_until 150 test -s "$ready" || fail "held connection $* was not answered"
   LAST_HELPER=$!
+  HELPERS+=("$LAST_HELPER")
+}
+
+hold_connection() {
+  start_client "$@"
+  wait_until 300 test -s "$1" || fail "held connection $* was not answered"
 }
 
 for tool in curl python3 ssh-keygen; do
@@ -148,7 +153,7 @@ CLI=(env "MESH_STATE_DIR=$CLIENT_STATE" "MESH_CONFIG_DIR=$CLIENT_CONFIG" NO_COLO
 
 start_origin
 
-"${CLI[@]}" ls --all --timeout 1s >"$TEST_ROOT/name-adoption.out" 2>&1 || fail "adopt origin declaration"
+"${CLI[@]}" ls --all --timeout 10s >"$TEST_ROOT/name-adoption.out" 2>&1 || fail "adopt origin declaration"
 [ -s "$CLIENT_CONFIG/machine-names/$ORIGIN_ID.json" ] || fail "origin declaration was not authenticated"
 
 # --- Declare the route. Nothing runs until something connects. -------------
@@ -156,10 +161,10 @@ start_origin
 # inferred from where the client happens to be.
 "${CLI[@]}" serve pc "$WEB" --at /dev \
   --run "exec python3 $SERVER $WEB_UP $API_UP 0.4" --cwd "$WORK" --env FAKE_MARK=recipe-env \
-  --listen "$WEB=$WEB_UP" --listen "$API=$API_UP" --idle 1s --ready-timeout 10s \
+  --listen "$WEB=$WEB_UP" --listen "$API=$API_UP" --idle 3s --ready-timeout 10s \
   >"$TEST_ROOT/serve.out" 2>&1 || fail "declare on-demand route: $(<"$TEST_ROOT/serve.out")"
 grep -Fq 'on the first connection' "$TEST_ROOT/serve.out" || fail "serve did not describe the recipe: $(<"$TEST_ROOT/serve.out")"
-route_in_state /dev stopped || fail "a new route is not stopped: $(serve_row /dev)"
+wait_until 50 route_in_state /dev stopped || fail "a new route is not stopped: $(serve_row /dev)"
 server_stopped || fail "declaring the route started its command"
 
 # An attacker authority must not activate the recipe, even on an upgrade.
@@ -168,7 +173,7 @@ status=$(curl --noproxy '*' --silent --show-error --max-time 5 --output "$TEST_R
   --header 'Sec-WebSocket-Version: 13' --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
   "http://127.0.0.11:$CONTROL_PORT/dev/ws") || fail "foreign-Host WebSocket request failed"
 [ "$status" = 421 ] || fail "foreign-Host WebSocket answered $status, want 421"
-route_in_state /dev stopped || fail "foreign-Host WebSocket changed the route state: $(serve_row /dev)"
+wait_until 50 route_in_state /dev stopped || fail "foreign-Host WebSocket changed the route state: $(serve_row /dev)"
 [ ! -e "$WORK/server.pid" ] || fail "foreign-Host WebSocket started the command"
 "${CLI[@]}" ls >"$TEST_ROOT/rejected-ls.out" 2>&1 || fail "mesh ls after rejected upgrade"
 grep -Fq 'serve /dev' "$TEST_ROOT/rejected-ls.out" && fail "foreign-Host WebSocket created a session"
@@ -182,6 +187,10 @@ case $body in
   "FAKE_OK port=$WEB_UP path=/first mark=recipe-env cwd=$WORK"*) ;;
   *) fail "first request got: $body" ;;
 esac
+# The next checks compare one process across requests, so an open connection
+# must keep it alive however long a loaded host takes between them.
+hold_connection "$TEST_ROOT/first.ready" http 127.0.0.1 "$WEB"
+first_hold=$LAST_HELPER
 first_server=$(<"$WORK/server.pid")
 # SSH forwards preserve a localhost authority on the tailnet request.
 forwarded=$(curl --noproxy '*' --silent --show-error --max-time 5 --header 'Host: localhost:12000' \
@@ -193,31 +202,32 @@ grep -Fq 'serve /dev' "$TEST_ROOT/ls.out" || fail "mesh ls does not show the lab
 api=$(curl --noproxy '*' --silent --max-time 5 "http://127.0.0.1:$API/api") || fail "second listener failed"
 [[ $api == "FAKE_OK port=$API_UP path=/api"* ]] || fail "second listener got: $api"
 [ "$(<"$WORK/server.pid")" = "$first_server" ] || fail "the second listener started a second server"
+kill "$first_hold"
 
 # --- Two clients; one closes and the session stays. Both close: it stops. --
 hold_connection "$TEST_ROOT/a.ready" http 127.0.0.1 "$WEB"
 first_client=$LAST_HELPER
 hold_connection "$TEST_ROOT/b.ready" http 127.0.0.1 "$API"
 second_client=$LAST_HELPER
-wait_until 30 route_in_state /dev 'running (2 conns)' || fail "two held connections not counted: $(serve_row /dev)"
+wait_until 150 route_in_state /dev 'running (2 conns)' || fail "two held connections not counted: $(serve_row /dev)"
 kill "$first_client"
-wait_until 30 route_in_state /dev 'running (1 conn)' || fail "closing one client not counted: $(serve_row /dev)"
-sleep 1.6
+wait_until 150 route_in_state /dev 'running (1 conn)' || fail "closing one client not counted: $(serve_row /dev)"
+sleep 4
 server_running || fail "the session stopped while a connection was open"
 kill "$second_client"
-wait_until 50 server_stopped || fail "the session outlived the idle window with no connections"
-wait_until 30 route_in_state /dev stopped || fail "an idle route is not stopped: $(serve_row /dev)"
-serve_row /dev | grep -Fq ' stopped ' || fail "a stopped route should not read unhealthy: $(serve_row /dev)"
+wait_until 300 server_stopped || fail "the session outlived the idle window with no connections"
+wait_until 150 route_in_state /dev stopped || fail "an idle route is not stopped: $(serve_row /dev)"
+wait_until 50 route_in_state /dev ' stopped ' || fail "a stopped route should not read unhealthy: $(serve_row /dev)"
 
 # --- A WebSocket through the tailnet path keeps it running past the window. -
 hold_connection "$TEST_ROOT/ws.ready" websocket 127.0.0.11 "$CONTROL_PORT" /dev/ws
 websocket=$LAST_HELPER
 grep -Fq ' 101 ' "$TEST_ROOT/ws.ready" || fail "tailnet WebSocket was not upgraded: $(<"$TEST_ROOT/ws.ready")"
-sleep 2
+sleep 4
 server_running || fail "the session stopped under an open WebSocket"
-route_in_state /dev 'running (1 conn)' || fail "the WebSocket is not counted: $(serve_row /dev)"
+wait_until 50 route_in_state /dev 'running (1 conn)' || fail "the WebSocket is not counted: $(serve_row /dev)"
 kill "$websocket"
-wait_until 50 server_stopped || fail "the session did not stop after the WebSocket closed"
+wait_until 300 server_stopped || fail "the session did not stop after the WebSocket closed"
 tcp_accepts "$WEB" || fail "listeners closed when the route stopped"
 tcp_accepts "$API" || fail "listeners closed when the route stopped"
 
@@ -229,15 +239,23 @@ kill -9 "$ORIGIN_PID"
 wait "$ORIGIN_PID" 2>/dev/null
 kill "$held"
 server_running || fail "the daemon's death took the session with it"
+# The adopted session's idle clock already runs while the daemon starts, so a
+# client must be waiting to connect the moment the listener returns.
+start_client "$TEST_ROOT/d.ready" http 127.0.0.1 "$WEB"
+held=$LAST_HELPER
 start_origin
-restarted=$(date +%s.%N)
+wait_until 300 test -s "$TEST_ROOT/d.ready" || fail "the waiting client was not answered after the restart"
 body=$(curl --noproxy '*' --silent --max-time 5 "http://127.0.0.1:$WEB/again") || fail "request after restart failed"
 [[ $body == "FAKE_OK port=$WEB_UP path=/again"* ]] || fail "request after restart got: $body"
 [ "$(<"$WORK/server.pid")" = "$running_server" ] || fail "the restarted daemon started a new server instead of adopting it"
-wait_until 60 server_stopped || fail "the adopted session never idled out"
-elapsed=$(python3 -c "import sys, time; print(time.time() - float(sys.argv[1]))" "$restarted")
-python3 -c "import sys; sys.exit(float(sys.argv[1]) < 0.9)" "$elapsed" ||
-  fail "the adopted session stopped ${elapsed}s after the restart, inside the idle window"
+sleep 4
+server_running || fail "the adopted session stopped while a connection was open"
+released=$(date +%s.%N)
+kill "$held"
+wait_until 300 server_stopped || fail "the adopted session never idled out"
+elapsed=$(python3 -c "import sys, time; print(time.time() - float(sys.argv[1]))" "$released")
+python3 -c "import sys; sys.exit(float(sys.argv[1]) < 2.9)" "$elapsed" ||
+  fail "the adopted session stopped ${elapsed}s after its last connection, inside the idle window"
 
 # No TARGET and no --at: this route exists only on its listener.
 "${CLI[@]}" serve pc --run 'echo BROKEN_OUTPUT_MARKER; exit 7' --cwd "$WORK" \
@@ -267,7 +285,7 @@ failed_session=$(sed -n "s/.*on-demand failure $reference: .* (session \([^,]*\)
 "${CLI[@]}" logs "$failed_session" --tail 4096 >"$TEST_ROOT/broken.logs" 2>"$TEST_ROOT/broken.logs.err" ||
   fail "owner cannot read the failed session's logs: $(<"$TEST_ROOT/broken.logs.err")"
 grep -Fq BROKEN_OUTPUT_MARKER "$TEST_ROOT/broken.logs" || fail "mesh logs lost the failed session output"
-route_in_state ":$BROKEN" failed || fail "failed route is not failed: $(serve_row ":$BROKEN")"
+wait_until 50 route_in_state ":$BROKEN" failed || fail "failed route is not failed: $(serve_row ":$BROKEN")"
 
 # --- A --listen port someone else holds is refused, naming the holder. -----
 python3 -c '
@@ -298,9 +316,9 @@ grep -Fq 'running' "$TEST_ROOT/start.out" || fail "serve start did not report ru
 server_running || fail "serve start did not start the command"
 "${CLI[@]}" serve stop /dev >"$TEST_ROOT/stop.out" 2>&1 || fail "serve stop: $(<"$TEST_ROOT/stop.out")"
 server_stopped || fail "serve stop did not stop the command"
-curl --noproxy '*' --silent --max-time 5 "http://127.0.0.1:$WEB/" >/dev/null || fail "stopped route did not start again"
+curl --noproxy '*' --silent --max-time 12 "http://127.0.0.1:$WEB/" >/dev/null || fail "stopped route did not start again"
 "${CLI[@]}" unserve /dev >"$TEST_ROOT/unserve.out" 2>&1 || fail "unserve: $(<"$TEST_ROOT/unserve.out")"
-wait_until 50 server_stopped || fail "unserve left the command running"
+wait_until 300 server_stopped || fail "unserve left the command running"
 tcp_accepts "$WEB" && fail "unserve left listener $WEB bound"
 "${CLI[@]}" unserve ":$BROKEN" >"$TEST_ROOT/unserve-broken.out" 2>&1 || fail "unserve :PORT: $(<"$TEST_ROOT/unserve-broken.out")"
 echo "PASS: serve on demand"

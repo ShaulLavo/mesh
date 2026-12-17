@@ -3,7 +3,8 @@
 
 `http HOST PORT READY` makes one keep-alive request and keeps the connection.
 `websocket HOST PORT PATH READY` upgrades and keeps the socket. Either writes the
-first response line to READY once the route has answered.
+first response line to READY once the route has answered. A refused connection is
+retried for 30 seconds, so a client can wait for a daemon that is starting.
 """
 import base64
 import os
@@ -12,9 +13,20 @@ import sys
 import time
 
 
+def connect(host, port):
+    deadline = time.monotonic() + 30
+    while True:
+        try:
+            return socket.create_connection((host, port), timeout=15)
+        except ConnectionRefusedError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
 def main():
     mode, host, port = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    connection = socket.create_connection((host, port), timeout=15)
+    connection = connect(host, port)
     authority = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
     host_header = b"Host: " + authority.encode("ascii") + b"\r\n"
     if mode == "http":

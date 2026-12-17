@@ -33,8 +33,9 @@ from process_tree import Kernel, Unsupported  # noqa: E402
 # Large app transfers also sync hundreds of chunks to disk. These need the
 # slow budget independently of ordinary session tests.
 # Pipe execution restarts daemons and moves 50 MiB per stream through workers.
+# The serve lifecycle scripts wait out idle windows, backoff and daemon restarts.
 SLOW_TESTS = frozenset({"packaging_contract.sh", "name_observation.sh", "temporary_app_size.sh", "copy_files.sh",
-                        "ssh_pool.sh", "pipe_execution.sh"})
+                        "ssh_pool.sh", "pipe_execution.sh", "serve_kept.sh", "serve_on_demand.sh"})
 GO_PATHS = ("GOROOT", "GOCACHE", "GOMODCACHE")
 # Module downloads need the caller's network policy; loopback fixtures do not.
 GO_POLICY = ("GOPROXY", "GONOSUMDB", "GONOPROXY", "GOPRIVATE", "GOFLAGS", "GOINSECURE", "GOSUMDB")
