@@ -71,7 +71,8 @@ DNS-01 (`--tls-config /absolute/path/tls.json`).
   Serve PROXY ingress (`--tailscale-serve-proxy-protocol`).
 - **Connection reuse:** A connection opened for one private host serves another
   when its certificate covers both. Each request passes the access check of the
-  host it asks for. Other Host and SNI mismatches get `421 Misdirected Request`.
+  host it asks for. Any other mismatch between the SNI and a private service or
+  app host gets `421 Misdirected Request`.
 
 ## Temporary apps on a publishing host (`--apps`)
 
