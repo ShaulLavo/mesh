@@ -505,10 +505,9 @@ def main():
             if not directory.is_dir():
                 continue
             print(f"{directory.name}: {sorted(entry.name for entry in directory.iterdir())}", file=sys.stderr)
-            for name in ("meta.json", "worker.log"):
-                file = directory / name
-                if file.exists():
-                    print(file.read_text()[-3000:], file=sys.stderr)
+            metadata = directory / "meta.json"
+            if metadata.exists():
+                print(metadata.read_text()[-3000:], file=sys.stderr)
         raise
     finally:
         fixture.close()
