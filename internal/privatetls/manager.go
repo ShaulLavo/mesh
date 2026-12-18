@@ -185,10 +185,14 @@ func (m *Manager) cacheCertificatePEM(ctx context.Context, certPEM, keyPEM []byt
 }
 
 // TLSConfig returns the TLS configuration for the single private HTTPS listener.
+// Every connection runs a full handshake. A resumed session skips GetCertificate,
+// so its SNI goes unchecked, and crypto/tls no longer reports which certificate
+// the client accepted.
 func (m *Manager) TLSConfig() *tls.Config {
 	return &tls.Config{
-		MinVersion:     tls.VersionTLS12,
-		GetCertificate: m.GetCertificate,
+		MinVersion:             tls.VersionTLS12,
+		GetCertificate:         m.GetCertificate,
+		SessionTicketsDisabled: true,
 	}
 }
 

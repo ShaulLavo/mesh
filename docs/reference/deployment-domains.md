@@ -69,6 +69,9 @@ DNS-01 (`--tls-config /absolute/path/tls.json`).
   private service hosts (such as `fregat.sprockt.dev`), and private machine names
   are served through the same `--https-port` listener behind verified Tailscale
   Serve PROXY ingress (`--tailscale-serve-proxy-protocol`).
+- **Connection reuse:** A connection opened for one private host serves another
+  when its certificate covers both. Each request passes the access check of the
+  host it asks for. Other Host and SNI mismatches get `421 Misdirected Request`.
 
 ## Temporary apps on a publishing host (`--apps`)
 
