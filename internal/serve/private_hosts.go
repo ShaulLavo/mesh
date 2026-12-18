@@ -91,7 +91,7 @@ func ValidatePrivateServiceHost(host string) error {
 	return nil
 }
 
-func servePrivateHost(w http.ResponseWriter, request *http.Request, host string, handler http.Handler) {
+func servePrivateHost(w http.ResponseWriter, request *http.Request, handler http.Handler) {
 	if !AmbientOwnerAllowed(request, privateRequestOrigin(request), AllowOriginlessWebSocket) {
 		http.Error(w, "cross-site request to private service", http.StatusForbidden)
 		return

@@ -330,7 +330,7 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if handler := snapshot.privateHosts[host]; handler != nil {
-		servePrivateHost(w, request, host, handler)
+		servePrivateHost(w, request, handler)
 		return
 	}
 	if router := r.appRouter.Load(); router != nil && (*router).HasHost(host) {
