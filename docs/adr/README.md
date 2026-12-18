@@ -16,3 +16,4 @@ One file per decision that has a real "why". The format is in each file. Do not 
 | [010](010-shared-command-ssh.md) | Command SSH transports are shared through a private helper |
 | [011](011-each-host-updates-itself.md) | Each host updates itself |
 | [012](012-hosts-adopt-signed-releases-and-roll-back.md) | Hosts adopt signed releases and roll back on their own |
+| [013](013-private-connections-serve-covered-hosts.md) | A private connection serves every private host its certificate covers |

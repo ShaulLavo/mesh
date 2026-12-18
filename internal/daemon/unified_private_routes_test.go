@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -24,7 +23,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -41,178 +39,27 @@ import (
 	"github.com/shaul/mesh/internal/sockdiag"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/tailnet"
-	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 )
 
 func TestUnifiedPrivateListenerServesBothCustomDomainsAndRotatesTLS(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("PROXY v1 peer UID authentication test requires Linux or Darwin")
-	}
-	stateDir := compactSocketTempDir(t)
-	_, meshKey, err := identity.LoadOrCreate(stateDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ownerID := base64.RawURLEncoding.EncodeToString(meshKey.Public().(ed25519.PublicKey))
+	ingress := newPrivateIngress(t)
+	addr, serviceHost, appHost := ingress.addr, ingress.exactServiceHost, ingress.appHosts[0]
+	cert1PEM := ingress.rotate(t, 101, ingress.wildcard, serviceHost)
 
-	store, err := storage.Open(context.Background(), filepath.Join(stateDir, databaseName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-
-	// Create a static private service on the second configured custom domain (old.test)
-	// alongside temporary apps on the primary domain (mesh.test) through the single listener.
-	domains := domainpolicy.Domains()
-	if len(domains) < 2 {
-		t.Fatalf("expected at least 2 configured test domains, got %v", domains)
-	}
-	appDomain := domains[0]
-	serviceDomain := domains[1]
-	serviceHost := "fregat." + serviceDomain
-
-	fregatDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(fregatDir, "index.html"), []byte("fregat-private-service"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	svc := meshserve.Service{
-		Name:        "fregat",
-		Kind:        meshserve.Static,
-		Target:      fregatDir,
-		PrivateHost: serviceHost,
-	}
-	registry, err := meshserve.NewRegistryWithReservedPrefix([]meshserve.Service{svc}, "/mesh")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tokenFile := filepath.Join(t.TempDir(), "cf.token")
-	if err := os.WriteFile(tokenFile, []byte("test-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wildcardApps := "*." + appDomain
-	var cachePEM func(context.Context, []byte, []byte) (string, error)
-	tlsMgr, err := privatetls.NewManager(privatetls.ManagerOptions{
-		StateDir: stateDir,
-		Config: privatetls.Config{
-			Environment: privatetls.EnvironmentLive,
-			Email:       "test@mesh.test",
-			AcceptTerms: true,
-			SANs:        []string{wildcardApps, serviceHost},
-			Zones: []privatetls.ZoneConfig{
-				{Domain: appDomain, TokenFile: tokenFile},
-				{Domain: serviceDomain, TokenFile: tokenFile},
-			},
-		},
-		OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(tlsMgr.Close)
-	tlsMgr.MarkIngressReady()
-
-	now := time.Now().UTC()
-	cert1PEM, key1PEM := daemonTestMultiSANKeyPair(t, 101, now, wildcardApps, serviceHost)
-	if _, err := cachePEM(context.Background(), cert1PEM, key1PEM); err != nil {
-		t.Fatal(err)
-	}
-
-	networkOwners := func(_ context.Context, ip netip.Addr) ([]string, error) {
-		if ip == netip.MustParseAddr("100.64.0.9") {
-			return []string{ownerID}, nil
-		}
-		return nil, nil
-	}
-	holder, err := apps.NewHolder(context.Background(), apps.HolderConfig{
-		Store:         store,
-		Key:           meshKey,
-		DataRoot:      filepath.Join(t.TempDir(), "apps-data"),
-		ViewHostReady: func(host string) bool { return tlsMgr.ViewHostReady(host, time.Now()) },
-		ClientIP:      appClientAddress,
-		NetworkOwners: networkOwners,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(holder.Close)
-
-	// Publish one temporary static app through the unified Holder.
-	appSrc := t.TempDir()
-	if err := os.WriteFile(filepath.Join(appSrc, "index.html"), []byte("temp-app-body"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	var archive bytes.Buffer
-	digest, err := apps.Pack(context.Background(), appSrc, &archive, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	begun, err := holder.Handle(context.Background(), apps.Request{Action: "upload.begin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := holder.Handle(context.Background(), apps.Request{
-		Action: "upload.chunk", UploadID: begun.UploadID, Offset: 0, Data: archive.Bytes(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	created, err := holder.Handle(context.Background(), apps.Request{
-		Action: "create", Kind: "static", UploadID: begun.UploadID, Digest: digest,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	appHost := created.App.ID + "." + appDomain
-
-	appRouter := newPrivateAppsRouter(holder, networkOwners)
-	registry.SetAppHostRouter(appRouter)
-
-	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
-	unixListener, _ := newTCPListener(t, "127.0.0.1:0")
-	cfg := ListenerConfig{
-		StateDir:           stateDir,
-		HTTPSPort:          httpsPort,
-		HTTPSProxyProtocol: true,
-		WebSocketPath:      "/mesh",
-		HTTPHandler:        registry,
-		PrivateServiceHost: registry.HasPrivateHost,
-		PrivateAppHost:     appRouter.HasHost,
-		TLSConfig:          tlsMgr.TLSConfig(),
-	}
-	noopHandler := func(context.Context, transport.Conn) error { return nil }
-	normalized, err := validateListenerConfig(context.Background(), cfg, noopHandler)
-	if err != nil {
-		t.Fatal(err)
-	}
-	normalized.proxyForwarderUIDs = []uint32{proxyTestUID(t)}
-
-	runCtx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- serveBoundListeners(runCtx, cancel, normalized, noopHandler, unixListener, nil, httpsListener)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		if err := waitRuntime(t, done); err != nil {
-			t.Error(err)
-		}
-	})
-
-	addr := httpsListener.Addr().String()
 	// 1. Both custom domains (serviceHost and <app>.mesh.test) serve on the single listener.
 	status, body, serial := proxyHTTPSRequest(t, addr, serviceHost, serviceHost, cert1PEM)
-	if status != http.StatusOK || body != "fregat-private-service" || serial != 101 {
-		t.Fatalf("fregat response: status=%d body=%q serial=%d", status, body, serial)
+	if status != http.StatusOK || body != "exact-service-body" || serial != 101 {
+		t.Fatalf("service response: status=%d body=%q serial=%d", status, body, serial)
 	}
 	status, body, serial = proxyHTTPSRequest(t, addr, appHost, appHost, cert1PEM)
-	if status != http.StatusOK || body != "temp-app-body" || serial != 101 {
+	if status != http.StatusOK || body != "first-app-body" || serial != 101 {
 		t.Fatalf("app response: status=%d body=%q serial=%d", status, body, serial)
 	}
-	// 2. Host != SNI is rejected with 421 Misdirected Request.
-	status, _, _ = proxyHTTPSRequest(t, addr, serviceHost, appHost, cert1PEM)
-	if status != http.StatusMisdirectedRequest {
-		t.Fatalf("mismatched SNI/Host status = %d, want 421", status)
+	// 2. Host != SNI is served by Host when one certificate covers both.
+	status, body, _ = proxyHTTPSRequest(t, addr, serviceHost, appHost, cert1PEM)
+	if status != http.StatusOK || body != "first-app-body" {
+		t.Fatalf("shared-certificate SNI/Host response: status=%d body=%q, want the app", status, body)
 	}
 	// 3. Unknown SNI is rejected during TLS handshake without triggering issuance.
 	conn, err := net.DialTimeout("tcp4", addr, runtimeTestTimeout)
@@ -228,17 +75,14 @@ func TestUnifiedPrivateListenerServesBothCustomDomainsAndRotatesTLS(t *testing.T
 	_ = conn.Close()
 
 	// 4. Rotate CertMagic certificate live without restarting the listener.
-	cert2PEM, key2PEM := daemonTestMultiSANKeyPair(t, 202, now, wildcardApps, serviceHost)
-	if _, err := cachePEM(context.Background(), cert2PEM, key2PEM); err != nil {
-		t.Fatal(err)
-	}
+	cert2PEM := ingress.rotate(t, 202, ingress.wildcard, serviceHost)
 	status, body, serial = proxyHTTPSRequest(t, addr, appHost, appHost, cert2PEM)
-	if status != http.StatusOK || body != "temp-app-body" || serial != 202 {
+	if status != http.StatusOK || body != "first-app-body" || serial != 202 {
 		t.Fatalf("rotated app response: status=%d body=%q serial=%d", status, body, serial)
 	}
 	status, body, serial = proxyHTTPSRequest(t, addr, serviceHost, serviceHost, cert2PEM)
-	if status != http.StatusOK || body != "fregat-private-service" || serial != 202 {
-		t.Fatalf("rotated fregat response: status=%d body=%q serial=%d", status, body, serial)
+	if status != http.StatusOK || body != "exact-service-body" || serial != 202 {
+		t.Fatalf("rotated service response: status=%d body=%q serial=%d", status, body, serial)
 	}
 }
 

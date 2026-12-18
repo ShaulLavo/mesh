@@ -225,6 +225,10 @@ func TestRegistryWebSocketOrigins(t *testing.T) {
 			}
 			front := httptest.NewTLSServer(registry)
 			defer front.Close()
+			client := front.Client()
+			tlsConfig := client.Transport.(*http.Transport).TLSClientConfig
+			tlsConfig.ServerName = host
+			tlsConfig.InsecureSkipVerify = true //nolint:gosec // the httptest certificate does not cover the private host this client names
 			for _, origin := range []string{"https://" + host, "https://sibling.mesh.test", "https://attacker.example", "null", ""} {
 				name := origin
 				if name == "" {
@@ -245,7 +249,7 @@ func TestRegistryWebSocketOrigins(t *testing.T) {
 						}[origin])
 					}
 					conn, response, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(front.URL, "https")+requestPath, &websocket.DialOptions{
-						HTTPClient: front.Client(), Host: host, HTTPHeader: headers,
+						HTTPClient: client, Host: host, HTTPHeader: headers,
 					})
 					if response != nil && response.Body != nil {
 						defer func() { _ = response.Body.Close() }()

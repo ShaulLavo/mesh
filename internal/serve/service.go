@@ -80,7 +80,8 @@ type ServiceStatus struct {
 	Problem string
 }
 
-// AppHostRouter dispatches private app hosts through the shared serve.Registry.
+// AppHostRouter dispatches private app hosts through the shared serve.Registry,
+// which first checks that the TLS connection may serve the requested host.
 type AppHostRouter interface {
 	HasHost(host string) bool
 	ServeHost(w http.ResponseWriter, r *http.Request, host string) bool
@@ -324,8 +325,12 @@ func (r *Registry) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		http.NotFound(w, request)
 		return
 	}
+	if r.isPrivateHost(snapshot, host) && !r.connectionServes(snapshot, request.TLS, host) {
+		http.Error(w, "Misdirected Request", http.StatusMisdirectedRequest)
+		return
+	}
 	if handler := snapshot.privateHosts[host]; handler != nil {
-		servePrivateHost(w, request, host, handler)
+		servePrivateHost(w, request, handler)
 		return
 	}
 	if router := r.appRouter.Load(); router != nil && (*router).HasHost(host) {

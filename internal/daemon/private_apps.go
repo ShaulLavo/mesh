@@ -9,8 +9,9 @@ import (
 	meshserve "github.com/shaul/mesh/internal/serve"
 )
 
-// privateAppsRouter enforces verified Tailnet PROXY ingress and exact TLS SNI
-// match before dispatching private app or management hosts into apps.Holder.
+// privateAppsRouter enforces verified Tailnet PROXY ingress before dispatching
+// private app or management hosts into apps.Holder. serve.Registry has already
+// matched the requested host to the TLS connection.
 type privateAppsRouter struct {
 	apps   meshserve.AppHostRouter
 	owners func(context.Context, netip.Addr) ([]string, error)
@@ -38,11 +39,6 @@ func (h *privateAppsRouter) ServeHost(w http.ResponseWriter, r *http.Request, ho
 	}
 	if r.TLS == nil {
 		http.NotFound(w, r)
-		return true
-	}
-	sni, valid := meshserve.CanonicalHost(r.TLS.ServerName)
-	if !valid || sni != host {
-		w.WriteHeader(http.StatusMisdirectedRequest)
 		return true
 	}
 	if !h.admitted(r) {
