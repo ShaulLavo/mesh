@@ -1066,10 +1066,22 @@ SCENARIOS = {
 }
 
 
+def print_worker_logs(fixture):
+    # The client reports a failed start without its errno, which only this log holds.
+    for log in sorted(fixture.root.glob("*/s/*/worker.log")):
+        try:
+            text = log.read_text(errors="replace")
+        except FileNotFoundError:
+            continue  # The daemon can still be removing a forgotten session.
+        if text:
+            print(f"{log.relative_to(fixture.root)}: {text[-3000:]}", file=sys.stderr)
+
+
 def print_diagnostics(fixture):
     if fixture.daemon_log is not None:
         fixture.daemon_log.flush()
         print((fixture.root / "daemon.log").read_text(), file=sys.stderr)
+    print_worker_logs(fixture)
     for terminal in fixture.terminals:
         print(f"terminal {terminal.pid}: {terminal.drain()[-3000:]!r}", file=sys.stderr)
 

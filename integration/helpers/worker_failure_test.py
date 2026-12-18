@@ -13,7 +13,9 @@ import unittest
 from unittest.mock import patch
 
 from failed_fixture import owned_processes, stop_owned
-from terminal_window import CleanupDeadline, Fixture, close_fixture, run_outside_containing_session
+from terminal_window import (
+    CleanupDeadline, Fixture, Terminal, close_fixture, print_diagnostics, run_outside_containing_session,
+)
 from worker_failure import STACK_LINES, WorkerFailure, stack_summary
 
 
@@ -74,6 +76,20 @@ class RealWindowWorkerFailureTest(unittest.TestCase):
         for log in fixture.local.glob("s/*/worker.log"):
             self.assertNotIn("SIGQUIT", log.read_text())
         print("PASS: real window worker successful cleanup emitted no diagnostic", flush=True)
+
+    def test_failed_child_start_prints_the_errno_from_the_worker_log(self):
+        fixture = self.fixture()
+        shell = fixture.root / "missing-interpreter"
+        shell.write_text("#!/missing/interpreter\n")
+        shell.chmod(0o700)
+        terminal = Terminal([fixture.binary, "local", "--", str(shell)], fixture.environment, fixture.root)
+        fixture.terminals.append(terminal)
+        terminal.expect_exit()
+        self.assertNotEqual(terminal.status, 0)
+        output = io.StringIO()
+        with redirect_stderr(output):
+            print_diagnostics(fixture)
+        self.assertRegex(output.getvalue(), r"local/s/\w+/worker\.log: .*child-start path=.*missing-interpreter.* errno=2 ")
 
     def test_real_kill_timeout_dumps_the_connected_worker_and_keeps_failure(self):
         fixture = self.fixture()
