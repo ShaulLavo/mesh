@@ -269,6 +269,8 @@ fi
 plist=$darwin_home/Library/LaunchAgents/dev.shaulavo.mesh.plist
 grep -Fq "PATH=&quot;$darwin_bin:\$PATH&quot; exec" "$plist"
 grep -Fq '${HOME}/.local/state/mesh/daemon.log' "$plist"
+grep -Fq '<key>ProcessType</key>' "$plist"
+grep -Fq '<string>Interactive</string>' "$plist"
 hostile_home=$run_root/'darwin&home'
 mkdir "$hostile_home"
 if hostile_output=$(env "${darwin_env[@]}" HOME="$hostile_home" MESH_BIN_DIR= sh scripts/install.sh 2>&1); then

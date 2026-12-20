@@ -228,7 +228,7 @@ class Unit:
         if self.linux:
             self.render_systemd(rendered, environment)
         else:
-            self.render_launchd(rendered, environment)
+            self.render_launchd(rendered, environment, require_interactive=assets.resolve() == ASSETS.resolve())
 
     def render_systemd(self, rendered, environment):
         runtime = Path(self.manager.environment["XDG_RUNTIME_DIR"]) / "systemd/user"
@@ -236,12 +236,15 @@ class Unit:
         lines = ["Environment=" + json.dumps(f"{key}={value}") for key, value in environment.items()]
         self.path.write_text(rendered + "\n[Service]\n" + "\n".join(lines) + "\n")
 
-    def render_launchd(self, rendered, environment):
+    def render_launchd(self, rendered, environment, *, require_interactive=True):
         plist = plistlib.loads(rendered.encode())
         plist["Label"] = self.manager.label
         plist["EnvironmentVariables"].update(environment)
         require(plist["KeepAlive"] is True and plist["AbandonProcessGroup"] is True,
                 "launchd asset must restart the daemon and preserve detached workers")
+        if require_interactive:
+            require(plist.get("ProcessType") == "Interactive",
+                    "launchd asset must set ProcessType to Interactive")
         self.path.write_bytes(plistlib.dumps(plist))
 
     def start(self):
