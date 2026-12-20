@@ -235,6 +235,10 @@ grep -Fq -- '--tailnet-port=7337 --ssh-port=2222' \
   "$darwin_home/Library/LaunchAgents/dev.shaulavo.mesh.plist"
 grep -Fq '<key>AbandonProcessGroup</key>' \
   "$darwin_home/Library/LaunchAgents/dev.shaulavo.mesh.plist"
+grep -Fq '<key>ProcessType</key>' \
+  "$darwin_home/Library/LaunchAgents/dev.shaulavo.mesh.plist"
+grep -Fq '<string>Interactive</string>' \
+  "$darwin_home/Library/LaunchAgents/dev.shaulavo.mesh.plist"
 assert_installer_grant "$darwin_home/.local/state/mesh/authorized_keys"
 test "$(stat -c '%a' "$darwin_home/.local/state/mesh/authorized_keys")" = 600
 

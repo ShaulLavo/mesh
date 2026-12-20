@@ -236,3 +236,36 @@ func checkRootClientOnlyInstaller(t *testing.T, goos string) {
 		t.Fatalf("client-only install reached a service: %v", err)
 	}
 }
+
+func TestDarwinInstallersWriteInteractiveProcessTypePlist(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(t *testing.T, f installerDefaultsFixture) (string, error)
+	}{
+		{
+			name: "remote",
+			run:  func(t *testing.T, f installerDefaultsFixture) (string, error) { return f.run(t, false) },
+		},
+		{
+			name: "root",
+			run:  func(t *testing.T, f installerDefaultsFixture) (string, error) { return f.runRoot(t, false, false) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newInstallerDefaultsFixture(t, "darwin")
+			if output, err := tc.run(t, f); err != nil {
+				t.Fatalf("install: %v\n%s", err, output)
+			}
+			plistPath := filepath.Join(f.home, "Library", "LaunchAgents", "dev.shaulavo.mesh.plist")
+			data, err := os.ReadFile(plistPath) //nolint:gosec // plist written inside t.TempDir by installer fixture
+			if err != nil {
+				t.Fatalf("read installed plist: %v", err)
+			}
+			got, ok := plistTopLevelString(t, string(data), "ProcessType")
+			if !ok || got != "Interactive" {
+				t.Fatalf("installed plist ProcessType = %q (present=%t), want %q:\n%s", got, ok, "Interactive", data)
+			}
+		})
+	}
+}

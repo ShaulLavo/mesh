@@ -1,2 +1,2 @@
-f4fcfed811f123251d3ac51a58f8489afdc891473a44d2b500ddc9acf1f2c8a4  dev.shaulavo.mesh.plist
+e7593e1775a95ebc1cc2c425e43d41b85726c84f935e7d402ebcb052562c9537  dev.shaulavo.mesh.plist
 48f60a480c6ccc38241601b5150b5870dc4a7ce2640cf0ba3568abfbb6970555  mesh.service

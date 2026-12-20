@@ -48,6 +48,8 @@ check_source_contract() {
   contains scripts/install/assets/mesh.service 'MemoryAccounting=yes'
   does_not_contain scripts/install/assets/mesh.service 'MemoryMax='
   contains scripts/install/assets/mesh.service 'WantedBy=default.target'
+  contains scripts/install/assets/dev.shaulavo.mesh.plist '<key>ProcessType</key>'
+  contains scripts/install/assets/dev.shaulavo.mesh.plist '<string>Interactive</string>'
   contains scripts/install/assets/dev.shaulavo.mesh.plist '<key>RunAtLoad</key>'
   contains scripts/install/assets/dev.shaulavo.mesh.plist '<key>KeepAlive</key>'
   contains scripts/install/assets/dev.shaulavo.mesh.plist '<key>AbandonProcessGroup</key>'

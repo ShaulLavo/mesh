@@ -242,6 +242,8 @@ class Unit:
         plist["EnvironmentVariables"].update(environment)
         require(plist["KeepAlive"] is True and plist["AbandonProcessGroup"] is True,
                 "launchd asset must restart the daemon and preserve detached workers")
+        require(plist.get("ProcessType") == "Interactive",
+                "launchd asset must set ProcessType to Interactive")
         self.path.write_bytes(plistlib.dumps(plist))
 
     def start(self):
