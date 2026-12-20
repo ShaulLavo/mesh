@@ -237,6 +237,26 @@ func checkRootClientOnlyInstaller(t *testing.T, goos string) {
 	}
 }
 
+func assertDarwinInstallerInteractivePlist(
+	t *testing.T,
+	run func(t *testing.T, f installerDefaultsFixture) (string, error),
+) {
+	t.Helper()
+	f := newInstallerDefaultsFixture(t, "darwin")
+	if output, err := run(t, f); err != nil {
+		t.Fatalf("install: %v\n%s", err, output)
+	}
+	plistPath := filepath.Join(f.home, "Library", "LaunchAgents", "dev.shaulavo.mesh.plist")
+	data, err := os.ReadFile(plistPath) //nolint:gosec // plist written inside t.TempDir by installer fixture
+	if err != nil {
+		t.Fatalf("read installed plist: %v", err)
+	}
+	got, ok := plistTopLevelString(t, string(data), "ProcessType")
+	if !ok || got != "Interactive" {
+		t.Fatalf("installed plist ProcessType = %q (present=%t), want %q:\n%s", got, ok, "Interactive", data)
+	}
+}
+
 func TestDarwinInstallersWriteInteractiveProcessTypePlist(t *testing.T) {
 	cases := []struct {
 		name string
@@ -253,19 +273,7 @@ func TestDarwinInstallersWriteInteractiveProcessTypePlist(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newInstallerDefaultsFixture(t, "darwin")
-			if output, err := tc.run(t, f); err != nil {
-				t.Fatalf("install: %v\n%s", err, output)
-			}
-			plistPath := filepath.Join(f.home, "Library", "LaunchAgents", "dev.shaulavo.mesh.plist")
-			data, err := os.ReadFile(plistPath) //nolint:gosec // plist written inside t.TempDir by installer fixture
-			if err != nil {
-				t.Fatalf("read installed plist: %v", err)
-			}
-			got, ok := plistTopLevelString(t, string(data), "ProcessType")
-			if !ok || got != "Interactive" {
-				t.Fatalf("installed plist ProcessType = %q (present=%t), want %q:\n%s", got, ok, "Interactive", data)
-			}
+			assertDarwinInstallerInteractivePlist(t, tc.run)
 		})
 	}
 }
