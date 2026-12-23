@@ -21,7 +21,7 @@ const (
 // Join moves the calling process into scope and returns once it is there. A
 // process outside cgroup v2 or already in the scope is left alone. After an
 // error the process keeps its old placement and can carry on.
-func Join(scope Scope) error {
+func Join(ctx context.Context, scope Scope) error {
 	current, err := os.ReadFile(selfCgroup)
 	if err != nil {
 		return nil //nolint:nilerr // without cgroup information there is nothing to leave
@@ -33,7 +33,7 @@ func Join(scope Scope) error {
 	if scope.Slice == "" {
 		scope.Slice = parentSlice(path)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	args := startArgs(scope, os.Getpid())
 	if output, err := exec.CommandContext(ctx, "busctl", args...).CombinedOutput(); err != nil { //nolint:gosec // fixed program; callers build the unit name from a validated ID or a PID

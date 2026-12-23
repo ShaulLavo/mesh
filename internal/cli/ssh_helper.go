@@ -45,7 +45,7 @@ func runSSHHelper(ctx context.Context) error {
 		return fmt.Errorf("locate SSH owner state: %w", err)
 	}
 	isolated := make(chan struct{})
-	go func() { defer close(isolated); isolateSSHHelper() }()
+	go func() { defer close(isolated); isolateSSHHelper(ctx) }()
 	// The move overlaps the lock wait, so both fit the client's startup budget.
 	// It has to land before the first command is served.
 	ready := func() { <-isolated; signalSSHOwnerReady() }
@@ -58,13 +58,13 @@ func runSSHHelper(ctx context.Context) error {
 // so the scope goes into a slice that no job owns. An owner that is idling out
 // can overlap its successor; the PID keeps their unit names apart. Best effort:
 // without a user manager the helper stays where it was started.
-func isolateSSHHelper() {
+func isolateSSHHelper(ctx context.Context) {
 	scope := userscope.Scope{
 		Unit:        "mesh-ssh-helper-" + strconv.Itoa(os.Getpid()) + ".scope",
 		Description: "Shared mesh ssh connections",
 		Slice:       userscope.SharedSlice,
 	}
-	if err := userscope.Join(scope); err != nil {
+	if err := userscope.Join(ctx, scope); err != nil {
 		log.Printf("ssh-helper: %v", err)
 	}
 }

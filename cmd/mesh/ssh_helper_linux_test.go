@@ -44,7 +44,7 @@ func TestSSHHelperLeavesItsLauncherBeforeServing(t *testing.T) {
 		t.Fatalf("helper did not become ready: %v", err)
 	}
 	unit := "mesh-ssh-helper-" + strconv.Itoa(helper.Process.Pid) + ".scope"
-	calls, err := os.ReadFile(filepath.Join(root, "busctl.calls"))
+	calls, err := os.ReadFile(filepath.Join(root, "busctl.calls")) //nolint:gosec // the path is inside this test's own directory
 	if err != nil {
 		t.Fatalf("helper was ready before it asked for its own scope: %v", err)
 	}

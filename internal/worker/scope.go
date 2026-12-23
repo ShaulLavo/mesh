@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"log"
 
 	"github.com/shaul/mesh/internal/userscope"
@@ -15,7 +16,7 @@ import (
 // placement.
 func IsolateSession(id string) {
 	scope := userscope.Scope{Unit: sessionScopeUnit(id), Description: "Mesh session " + id}
-	if err := userscope.Join(scope); err != nil {
+	if err := userscope.Join(context.Background(), scope); err != nil {
 		log.Printf("worker: %v", err)
 	}
 }
