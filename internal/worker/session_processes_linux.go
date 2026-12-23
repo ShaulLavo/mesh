@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/shaul/mesh/internal/userscope"
 )
 
 // cgroupProcsLimit bounds one scope's cgroup.procs; an app session with more
@@ -48,7 +50,7 @@ func SessionProcesses(id string, leader int) ([]int, error) {
 // sessionScopePath returns the session's own scope from a /proc/PID/cgroup
 // file, or false when the process lives in some other unit.
 func sessionScopePath(id, cgroup string) (string, bool) {
-	path := unifiedCgroupPath(cgroup)
+	path := userscope.UnifiedCgroupPath(cgroup)
 	if !strings.HasSuffix(path, "/"+sessionScopeUnit(id)) {
 		return "", false
 	}

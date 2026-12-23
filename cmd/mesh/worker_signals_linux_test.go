@@ -42,11 +42,10 @@ type launchedWorker struct {
 	childPID, workerPID int
 }
 
-// launchSignalWorker starts a real detached worker whose systemd scope request
-// fails, so the test never reaches the host's user manager.
-func launchSignalWorker(t *testing.T) launchedWorker {
+// failingBusctlEnvironment runs this test binary as mesh with a busctl that
+// records its arguments in root/busctl.calls and refuses.
+func failingBusctlEnvironment(t *testing.T, root string) []string {
 	t.Helper()
-	root := testenv.SocketTempDir(t)
 	bin := filepath.Join(root, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
@@ -61,7 +60,15 @@ func launchSignalWorker(t *testing.T) launchedWorker {
 			env[i] = "PATH=" + bin + ":" + value
 		}
 	}
-	env = append(env, runMainVariable+"=1")
+	return append(env, runMainVariable+"=1")
+}
+
+// launchSignalWorker starts a real detached worker whose systemd scope request
+// fails, so the test never reaches the host's user manager.
+func launchSignalWorker(t *testing.T) launchedWorker {
+	t.Helper()
+	root := testenv.SocketTempDir(t)
+	env := failingBusctlEnvironment(t, root)
 	launched, err := worker.LaunchDetached(worker.LaunchConfig{
 		SessionsDir: filepath.Join(root, "state", "sessions"),
 		Executable:  os.Args[0],

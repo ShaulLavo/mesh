@@ -36,3 +36,10 @@ has an uncertain outcome and is never replayed.
 The helper uses memory and descriptors while idle. It closes idle connections and
 exits after one unused minute. It installs no service. The existing server
 admission policy remains in force and can reject bursts even on a reused transport.
+
+On Linux the helper moves into its own systemd scope before it serves commands.
+It would otherwise stay in the unit of the job that started it, and stopping that
+unit would end every other command on the helper. The scope sits in `app.slice`
+because a job can have a slice of its own, which stops with the job. The unit name
+carries the helper's PID, so an owner that is idling out never collides with its
+successor. Without a systemd user manager the helper stays where it was started.
