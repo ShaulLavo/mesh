@@ -86,6 +86,7 @@ Port 2222 sits beside the system SSH server on 22 because a user service cannot 
 - `internal/protocol`: the wire format. Transport-agnostic. A change here touches every component.
 - `internal/session`: output ring, session IDs.
 - `internal/worker`: `mesh session-worker`, the PTY, its socket, attach and steal, snapshots.
+- `internal/userscope`: moves a worker or the shared SSH helper into its own systemd scope.
 - `internal/terminal`: rendered screens for reattach and previews.
 - `internal/daemon`: worker discovery, relay, lifecycle.
 - `internal/transport`: WebSocket with reconnect and resume.

@@ -6,15 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/sshd"
+	"github.com/shaul/mesh/internal/userscope"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
@@ -41,7 +44,29 @@ func runSSHHelper(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("locate SSH owner state: %w", err)
 	}
-	return ownSSHHelper(ctx, state, signalSSHOwnerReady, nil)
+	isolated := make(chan struct{})
+	go func() { defer close(isolated); isolateSSHHelper() }()
+	// The move overlaps the lock wait, so both fit the client's startup budget.
+	// It has to land before the first command is served.
+	ready := func() { <-isolated; signalSSHOwnerReady() }
+	return ownSSHHelper(ctx, state, ready, nil)
+}
+
+// isolateSSHHelper moves this helper out of the unit of the job that happened
+// to start it. Every command of the user shares the helper, and systemd kills a
+// unit's whole cgroup when the unit stops. A job can also have its own slice,
+// so the scope goes into a slice that no job owns. An owner that is idling out
+// can overlap its successor; the PID keeps their unit names apart. Best effort:
+// without a user manager the helper stays where it was started.
+func isolateSSHHelper() {
+	scope := userscope.Scope{
+		Unit:        "mesh-ssh-helper-" + strconv.Itoa(os.Getpid()) + ".scope",
+		Description: "Shared mesh ssh connections",
+		Slice:       userscope.SharedSlice,
+	}
+	if err := userscope.Join(scope); err != nil {
+		log.Printf("ssh-helper: %v", err)
+	}
 }
 
 // ownSSHHelper serves commands for state once it holds the owner lock. busy,
