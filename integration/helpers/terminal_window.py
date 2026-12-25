@@ -457,9 +457,13 @@ class Fixture:
             self.adopt_remote_name(response["host"])
 
     def adopt_remote_name(self, host):
-        subprocess.run([self.binary, "serve", "ls"],
-                       env=self.environment, capture_output=True, check=True, timeout=HANG_SECONDS)
-        claim = json.loads((self.config / "machine-names" / (self.remote_id + ".json")).read_text())
+        # serve ls succeeds even if discovery times out and only cached rows
+        # are available. The authenticated lookup writes the name synchronously.
+        result = subprocess.run([self.binary, "serve", "ls", "--timeout", "30s"],
+                                env=self.environment, capture_output=True, check=True, timeout=HANG_SECONDS)
+        path = self.config / "machine-names" / (self.remote_id + ".json")
+        require(not result.stderr and path.is_file(), f"remote name was not adopted: {result.stderr.decode(errors='replace')}")
+        claim = json.loads(path.read_text())
         require(claim["id"] == self.remote_id and claim["machineName"] == host["machineName"],
                 "authenticated service read did not adopt the destination declaration")
 
@@ -1108,7 +1112,7 @@ def run_fixture(fixture_type, binary, prefix, exercise, limit):
     """Run one scenario. The first termination signal enters the fixture's cleanup exactly once."""
     signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(TimeoutError(limit)))
     with termination_cleanup():
-        signal.alarm(25)
+        signal.alarm(HANG_SECONDS)
         directory = tempfile.mkdtemp(prefix=prefix)
         try:
             fixture = fixture_type(binary, directory)
@@ -1131,7 +1135,7 @@ def main():
     if scenario == "clipboard-marker":
         require(run_owned_clipboard(binary) == 0, "owned clipboard campaign failed")
         return
-    run_fixture(Fixture, binary, "mesh-window-", SCENARIOS[scenario], "terminal fixture exceeded 25 seconds")
+    run_fixture(Fixture, binary, "mesh-window-", SCENARIOS[scenario], f"terminal fixture exceeded {HANG_SECONDS} seconds")
     print(f"PASS: {scenario} through PTYs and persistent workers")
 
 

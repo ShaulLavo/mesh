@@ -133,7 +133,7 @@ def main():
     if sys.argv[2:]:
         from ssh_revocation import run_revocation
         return run_revocation(sys.argv[1], sys.argv[2:])
-    run_fixture(SSHFixture, sys.argv[1], "mesh-ssh-session-", exercise, "SSH fixture exceeded 25 seconds")
+    run_fixture(SSHFixture, sys.argv[1], "mesh-ssh-session-", exercise, "SSH fixture timed out")
     print("PASS: SSH picker, attach, resize, detach, steal, crash survival, new shell and exit status")
 
 

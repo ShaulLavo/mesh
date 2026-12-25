@@ -23,8 +23,8 @@ import (
 
 const pipeNativeFixture = "MESH_PIPE_NATIVE_FIXTURE"
 
-// inlineAfterWaitFixture makes the fixture daemon pause after each inline wait.
-const inlineAfterWaitFixture = "MESH_PIPE_NATIVE_INLINE_PAUSE"
+// inlineExpiryFixture holds the reply until the actual wait context expires.
+const inlineExpiryFixture = "MESH_PIPE_NATIVE_INLINE_EXPIRY"
 
 // inlineWaitGateFixture names a directory: after each inline wait that
 // answered, the fixture daemon creates "paused" in it and waits for "resume".
@@ -33,6 +33,17 @@ const inlineWaitGateFixture = "MESH_PIPE_NATIVE_INLINE_WAIT_GATE"
 // inlinePageGateFixture names a directory: between two inline pages the
 // fixture daemon creates "paused" in it and waits for "resume".
 const inlinePageGateFixture = "MESH_PIPE_NATIVE_INLINE_PAGE_GATE"
+
+func awaitInlineExpiry(wait context.Context) {
+	select {
+	case <-wait.Done():
+		if !errors.Is(wait.Err(), context.DeadlineExceeded) {
+			panic(fmt.Sprintf("expected inline wait deadline, got %v", wait.Err()))
+		}
+	case <-time.After(testHangCap):
+		panic("inline wait context did not expire")
+	}
+}
 
 func holdInlineGate(dir string) {
 	_ = os.WriteFile(filepath.Join(dir, "paused"), nil, 0o600) //nolint:gosec // dir is the test's own temporary directory, passed to its fixture daemon
@@ -52,11 +63,12 @@ func runNativePipeDaemon(role string, args []string) error {
 	if len(args) != 0 && args[0] == "session-worker" {
 		return runNativePipeWorker(args[1:])
 	}
-	if pause, err := time.ParseDuration(os.Getenv(inlineAfterWaitFixture)); err == nil {
-		inlineAfterWait = func() { time.Sleep(pause) }
+	if os.Getenv(inlineExpiryFixture) != "" {
+		inlinePageBudget = testHangCap
+		inlineAfterWait = awaitInlineExpiry
 	}
 	if gate := os.Getenv(inlineWaitGateFixture); gate != "" {
-		inlineAfterWait = func() { holdInlineGate(gate) }
+		inlineAfterWait = func(context.Context) { holdInlineGate(gate) }
 	}
 	if gate := os.Getenv(inlinePageGateFixture); gate != "" {
 		inlineBetweenPages = func() { holdInlineGate(gate) }

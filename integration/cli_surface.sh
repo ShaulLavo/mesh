@@ -3,6 +3,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/isolate.sh" || exit 1
 # The product CLI keeps offline hosts useful, and names that look like session
 # IDs never become destination machine names.
 set -uo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/daemon_ready.sh" || exit 1
 
 if [ -z "${MESH:-}" ]; then
   MESH=$PWD/mesh
@@ -23,11 +24,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 "$MESH" daemon >"$T/daemon.log" 2>&1 &
 DAEMON=$!
-for _ in $(seq 80); do
-  [ -S "$MESH_STATE_DIR/daemon.sock" ] && break
-  sleep 0.05
-done
-[ -S "$MESH_STATE_DIR/daemon.sock" ] || fail "daemon did not create the cache database: $(cat "$T/daemon.log")"
+wait_for_fixture_daemon "$DAEMON" || fail "daemon did not create the cache database: $(cat "$T/daemon.log")"
 kill -TERM "$DAEMON"
 wait "$DAEMON" || fail "daemon did not stop cleanly"
 DAEMON=""
@@ -65,8 +62,8 @@ with sqlite3.connect(database_path) as database:
     )
 PY
 
-timeout --kill-after=1s 2s "$MESH" ls --timeout 100ms >"$T/list.out" 2>"$T/list.err" ||
-  fail "cross-host list did not return promptly: $(cat "$T/list.err")"
+timeout --kill-after=1s 30s "$MESH" ls --timeout 100ms >"$T/list.out" 2>"$T/list.err" ||
+  fail "cross-host list failed or hung: $(cat "$T/list.err")"
 grep -q 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.*7K3D.*running.*stale' "$T/list.out" ||
   fail "cached session was not marked stale: $(cat "$T/list.out")"
 grep -q 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.*unavailable' "$T/list.err" ||

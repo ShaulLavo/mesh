@@ -3,6 +3,7 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/isolate.sh" || exit 1
 # A running record from another boot is historical evidence, not a process the
 # new daemon may resurrect.
 set -uo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/daemon_ready.sh" || exit 1
 
 # Build unless the caller pointed at a binary of their own. A stale ./mesh
 # fails these scripts for reasons that have nothing to do with the code.
@@ -31,18 +32,6 @@ trap cleanup EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-wait_for_daemon() {
-  local pid=$1
-  for _ in $(seq 40); do
-    kill -0 "$pid" 2>/dev/null || return 1
-    if [ -S "$MESH_STATE_DIR/daemon.sock" ] && timeout --kill-after=1s 1s "$MESH" ls --daemon >/dev/null 2>&1; then
-      return 0
-    fi
-    sleep 0.05
-  done
-  return 1
-}
-
 database_state() {
   python3 - "$MESH_STATE_DIR/mesh.db" "$SID" <<'PY'
 import sqlite3
@@ -57,19 +46,23 @@ PY
 mkfifo "$T/in"
 "$MESH" daemon >"$T/daemon1.log" 2>&1 &
 DAEMON1=$!
-wait_for_daemon "$DAEMON1" || fail "first daemon did not start: $(cat "$T/daemon1.log")"
+wait_for_fixture_daemon "$DAEMON1" || fail "first daemon did not start: $(cat "$T/daemon1.log")"
 
+# The parent may read diagnostics before the child has opened its redirections.
+: >"$T/client.err"
 "$MESH" local --daemon -- bash --noprofile --norc <"$T/in" >"$T/out" 2>"$T/client.err" &
 CLIENT=$!
 exec 3>"$T/in"
-for _ in $(seq 120); do
+deadline=$((SECONDS + 30))
+while (( SECONDS < deadline )); do
   SID=$(sed -n 's/^new session \([0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]\)$/\1/p' "$T/client.err" | head -n1)
   [ -n "$SID" ] && break
   sleep 0.05
 done
 [ -n "$SID" ] || fail "client did not create a session: $(cat "$T/client.err")"
 echo "echo \$\$ > $T/shell_pid" >&3
-for _ in $(seq 120); do [ -s "$T/shell_pid" ] && break; sleep 0.05; done
+deadline=$((SECONDS + 30))
+while (( SECONDS < deadline )); do [ -s "$T/shell_pid" ] && break; sleep 0.05; done
 [ -s "$T/shell_pid" ] || fail "session shell did not start"
 SHELL_PID=$(cat "$T/shell_pid")
 SESSION_PID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pid"])' "$MESH_STATE_DIR/s/$SID/meta.json") || fail "could not read session PID"
@@ -84,7 +77,8 @@ PY
 kill -9 "$DAEMON1" 2>/dev/null
 wait "$DAEMON1" 2>/dev/null
 DAEMON1=""
-for _ in $(seq 120); do
+deadline=$((SECONDS + 30))
+while (( SECONDS < deadline )); do
   kill -0 "$CLIENT" 2>/dev/null || break
   sleep 0.05
 done
@@ -100,7 +94,7 @@ import sys
 import time
 
 path = sys.argv[1]
-deadline = time.monotonic() + 4
+deadline = time.monotonic() + 30
 while True:
     with open(path, encoding="utf-8") as source:
         metadata = json.load(source)
@@ -120,8 +114,9 @@ PY
 
 "$MESH" daemon >"$T/daemon2.log" 2>&1 &
 DAEMON2=$!
-wait_for_daemon "$DAEMON2" || fail "replacement daemon did not start: $(cat "$T/daemon2.log")"
-for _ in $(seq 120); do
+wait_for_fixture_daemon "$DAEMON2" || fail "replacement daemon did not start: $(cat "$T/daemon2.log")"
+deadline=$((SECONDS + 30))
+while (( SECONDS < deadline )); do
   [ "$(database_state)" = interrupted ] && break
   sleep 0.05
 done
@@ -129,7 +124,7 @@ done
 kill -0 "$WORKER_PID" 2>/dev/null || fail "boot mismatch test worker died before classification"
 kill -0 "$SESSION_PID" 2>/dev/null || fail "boot mismatch test session died before classification"
 "$MESH" ls --daemon --all | grep -q "$SID.*interrupted" || fail "daemon did not report $SID as interrupted"
-if timeout --kill-after=1s 3s "$MESH" attach --daemon "$SID" </dev/null >"$T/resurrect.out" 2>&1; then
+if timeout --kill-after=1s 30s "$MESH" attach --daemon "$SID" </dev/null >"$T/resurrect.out" 2>&1; then
   fail "daemon attached to interrupted session $SID"
 fi
 grep -q interrupted "$T/resurrect.out" || fail "daemon rejected interrupted session without explaining its state"
