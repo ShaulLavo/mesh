@@ -4,16 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"os"
-
-	meshserve "github.com/shaul/mesh/internal/serve"
-	"github.com/shaul/mesh/internal/session"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,6 +19,8 @@ import (
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
+	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
@@ -221,7 +221,7 @@ func (l *lifecycle) labelledCandidate(entry os.DirEntry, label string) (labelled
 	dir := filepath.Join(l.sessionsDir, id)
 	meta, err := worker.ReadMeta(dir)
 	if err != nil {
-		return unpublishedCandidate(dir, id, err)
+		return l.unpublishedCandidate(dir, id, err)
 	}
 	if meta.ID != id {
 		return labelledSession{}, fmt.Errorf("session %s has mismatched metadata", id)
@@ -235,8 +235,12 @@ func (l *lifecycle) labelledCandidate(entry os.DirEntry, label string) (labelled
 	return labelledSession{ID: id, Reference: meta.Reservation, Command: meta.Command, Cwd: meta.Cwd}, nil
 }
 
-func unpublishedCandidate(dir, id string, cause error) (labelledSession, error) {
-	if oldReservation(dir) {
+func (l *lifecycle) unpublishedCandidate(dir, id string, cause error) (labelledSession, error) {
+	ref, reserved := worker.ReservedAllocation(dir)
+	if reserved && knownOtherBoot(ref.BootID) {
+		return labelledSession{}, nil
+	}
+	if !reserved && errors.Is(cause, os.ErrNotExist) && l.abandonedLaunchDir(id) {
 		return labelledSession{}, nil
 	}
 	return labelledSession{}, fmt.Errorf("session %s has unreadable metadata; Mesh cannot rule out a running service: %w", id, cause)
@@ -246,18 +250,46 @@ func knownOtherBoot(boot string) bool {
 	return boot != "" && worker.BootID() != "" && boot != worker.BootID()
 }
 
-func oldReservation(dir string) bool {
-	root, err := os.OpenRoot(dir)
+// Reserve can leave a barrier and staged files before publishing the
+// reservation that every worker needs to start. Allow the full launch
+// window even for an empty directory. Any other evidence still blocks.
+func (l *lifecycle) abandonedLaunchDir(id string) bool {
+	root, err := os.OpenRoot(l.sessionsDir)
 	if err != nil {
 		return false
 	}
 	defer func() { _ = root.Close() }()
-	data, err := root.ReadFile(".reservation")
+	dir, err := root.OpenRoot(id)
 	if err != nil {
 		return false
 	}
-	var ref session.Reservation
-	return json.Unmarshal(data, &ref) == nil && ref.Validate() == nil && knownOtherBoot(ref.BootID)
+	defer func() { _ = dir.Close() }()
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !isLaunchRemnant(entry) {
+			return false
+		}
+	}
+	// Check freshness last so publication during the scan also blocks.
+	info, err := root.Lstat(id)
+	if err != nil || !info.IsDir() || time.Since(info.ModTime()) <= worker.DefaultReadyTimeout {
+		return false
+	}
+	held, err := dir.Stat(".")
+	return err == nil && os.SameFile(info, held)
+}
+
+func isLaunchRemnant(entry fs.DirEntry) bool {
+	const barrier = ".barrier"
+	const tempPrefix = ".tmp-"
+	if !entry.Type().IsRegular() {
+		return false
+	}
+	name := entry.Name()
+	return name == paths.Log("") || name == barrier || strings.HasPrefix(name, tempPrefix)
 }
 
 type sessionFate int
