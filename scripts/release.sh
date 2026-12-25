@@ -9,6 +9,8 @@ trusted_key_file_sha256=cfc32a282c45e4c782a19912de74ac363e760b7e6d0b6d0277297e40
 update_manifest=mesh-update-v2.json
 update_signature=mesh-update-v2.sig
 cask_branch=automation/cask-updates
+cask_head_attempts=10
+cask_head_delay=${MESH_CASK_HEAD_DELAY:-3}
 package_assets=(
   checksums.txt
   mesh_darwin_arm64.tar.gz
@@ -354,9 +356,24 @@ update_cask_branch() {
   git -C "$checkout" rev-parse HEAD
 }
 
+# GitHub can report the PR's previous head for a few seconds after the push, so
+# only a different head is worth asking again.
+check_cask_pr_identity() {
+  local pr=$1 head=$2 identity expected attempt
+  expected=$(printf '%s\tmain\t%s\tfalse' "$repository" "$cask_branch")
+  for ((attempt = 1; attempt <= cask_head_attempts; attempt++)); do
+    identity=$(gh pr view "$pr" --repo "$repository" --json headRepository,baseRefName,headRefName,headRefOid,isCrossRepository \
+      --jq '[.headRepository.nameWithOwner, .baseRefName, .headRefName, .isCrossRepository, .headRefOid] | @tsv')
+    [[ $identity != "$(printf '%s\t%s' "$expected" "$head")" ]] || return 0
+    [[ $identity == "$expected"$'\t'* ]] || break
+    ((attempt == cask_head_attempts)) || sleep "$cask_head_delay"
+  done
+  fail "Cask PR $pr does not match $cask_branch at $head"
+}
+
 # Dispatch CI without waiting for approval of the bot-created PR's workflow.
 hand_off_cask_pr() {
-  local tag=$1 head=$2 pr existing title body identity draft run auto_merge
+  local tag=$1 head=$2 pr existing title body draft run auto_merge
   title="Update Cask for $tag"
   body="## Quick summary
 
@@ -368,10 +385,7 @@ Update the Homebrew Cask to the published Mesh $tag release. This standing PR re
     pr=$(gh pr create --repo "$repository" --head "$cask_branch" --base main --title "$title" --body "$body")
   fi
   [[ -n $pr ]] || fail "no PR found for $cask_branch"
-  identity=$(gh pr view "$pr" --repo "$repository" --json headRepository,baseRefName,headRefName,headRefOid,isCrossRepository \
-    --jq '[.headRepository.nameWithOwner, .baseRefName, .headRefName, .headRefOid, .isCrossRepository] | @tsv')
-  [[ $identity == "$(printf '%s\tmain\t%s\t%s\tfalse' "$repository" "$cask_branch" "$head")" ]] ||
-    fail "Cask PR $pr does not match $cask_branch at $head"
+  check_cask_pr_identity "$pr" "$head"
   draft=$(gh pr view "$pr" --repo "$repository" --json isDraft --jq .isDraft)
   case $draft in
     false) ;;
