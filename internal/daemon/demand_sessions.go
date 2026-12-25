@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -219,7 +220,7 @@ func (l *lifecycle) labelledCandidate(entry os.DirEntry, label string) (labelled
 	dir := filepath.Join(l.sessionsDir, id)
 	meta, err := worker.ReadMeta(dir)
 	if err != nil {
-		return unpublishedCandidate(dir, id, err)
+		return l.unpublishedCandidate(dir, id, err)
 	}
 	if meta.ID != id {
 		return labelledSession{}, fmt.Errorf("session %s has mismatched metadata", id)
@@ -233,12 +234,12 @@ func (l *lifecycle) labelledCandidate(entry os.DirEntry, label string) (labelled
 	return labelledSession{ID: id, Reference: meta.Reservation, Command: meta.Command, Cwd: meta.Cwd}, nil
 }
 
-func unpublishedCandidate(dir, id string, cause error) (labelledSession, error) {
+func (l *lifecycle) unpublishedCandidate(dir, id string, cause error) (labelledSession, error) {
 	ref, reserved := worker.ReservedAllocation(dir)
 	if reserved && knownOtherBoot(ref.BootID) {
 		return labelledSession{}, nil
 	}
-	if !reserved && errors.Is(cause, os.ErrNotExist) && abandonedLaunchDir(dir) {
+	if !reserved && errors.Is(cause, os.ErrNotExist) && l.abandonedLaunchDir(id) {
 		return labelledSession{}, nil
 	}
 	return labelledSession{}, fmt.Errorf("session %s has unreadable metadata; Mesh cannot rule out a running service: %w", id, cause)
@@ -252,17 +253,31 @@ func knownOtherBoot(boot string) bool {
 // full launch window. After that, only an empty directory or a lone log is
 // harmless: every launch publishes a reservation before starting a worker.
 // A socket, marker, damaged record or other evidence stays unresolved at any age.
-func abandonedLaunchDir(dir string) bool {
-	entries, err := os.ReadDir(dir)
+func (l *lifecycle) abandonedLaunchDir(id string) bool {
+	root, err := os.OpenRoot(l.sessionsDir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	dir, err := root.OpenRoot(id)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil || len(entries) > 1 {
 		return false
 	}
-	if len(entries) == 1 && (entries[0].Name() != filepath.Base(paths.Log(dir)) || !entries[0].Type().IsRegular()) {
+	if len(entries) == 1 && (entries[0].Name() != paths.Log("") || !entries[0].Type().IsRegular()) {
 		return false
 	}
 	// Check freshness last so publication during the scan also blocks.
-	info, err := os.Lstat(dir)
-	return err == nil && info.IsDir() && time.Since(info.ModTime()) > worker.DefaultReadyTimeout
+	info, err := root.Lstat(id)
+	if err != nil || !info.IsDir() || time.Since(info.ModTime()) <= worker.DefaultReadyTimeout {
+		return false
+	}
+	held, err := dir.Stat(".")
+	return err == nil && os.SameFile(info, held)
 }
 
 type sessionFate int

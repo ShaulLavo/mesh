@@ -130,3 +130,16 @@ func TestDiscoveryRequiresMatchingReservationFromAnotherBoot(t *testing.T) {
 	write(ref)
 	requireDiscoveryBlocked(t, l)
 }
+
+func TestDiscoveryRejectsLinkedSessionDirectory(t *testing.T) {
+	l := labelledTestLifecycle(t, &lifecycleTestCatalog{}, nil)
+	target := filepath.Join(l.sessionsDir, "empty")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ageSessionDirectory(t, target)
+	if err := os.Symlink("empty", filepath.Join(l.sessionsDir, "7CMQ")); err != nil {
+		t.Fatal(err)
+	}
+	requireDiscoveryBlocked(t, l)
+}
