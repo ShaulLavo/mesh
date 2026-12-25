@@ -4,15 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
-
-	meshserve "github.com/shaul/mesh/internal/serve"
-	"github.com/shaul/mesh/internal/session"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -21,6 +17,8 @@ import (
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
+	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
@@ -236,7 +234,11 @@ func (l *lifecycle) labelledCandidate(entry os.DirEntry, label string) (labelled
 }
 
 func unpublishedCandidate(dir, id string, cause error) (labelledSession, error) {
-	if oldReservation(dir) {
+	ref, reserved := worker.ReservedAllocation(dir)
+	if reserved && knownOtherBoot(ref.BootID) {
+		return labelledSession{}, nil
+	}
+	if !reserved && errors.Is(cause, os.ErrNotExist) && abandonedLaunchDir(dir) {
 		return labelledSession{}, nil
 	}
 	return labelledSession{}, fmt.Errorf("session %s has unreadable metadata; Mesh cannot rule out a running service: %w", id, cause)
@@ -246,18 +248,21 @@ func knownOtherBoot(boot string) bool {
 	return boot != "" && worker.BootID() != "" && boot != worker.BootID()
 }
 
-func oldReservation(dir string) bool {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
+// Reserve creates the directory before publishing its markers. Give it the
+// full launch window. After that, only an empty directory or a lone log is
+// harmless: every launch publishes a reservation before starting a worker.
+// A socket, marker, damaged record or other evidence stays unresolved at any age.
+func abandonedLaunchDir(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) > 1 {
 		return false
 	}
-	defer func() { _ = root.Close() }()
-	data, err := root.ReadFile(".reservation")
-	if err != nil {
+	if len(entries) == 1 && (entries[0].Name() != filepath.Base(paths.Log(dir)) || !entries[0].Type().IsRegular()) {
 		return false
 	}
-	var ref session.Reservation
-	return json.Unmarshal(data, &ref) == nil && ref.Validate() == nil && knownOtherBoot(ref.BootID)
+	// Check freshness last so publication during the scan also blocks.
+	info, err := os.Lstat(dir)
+	return err == nil && info.IsDir() && time.Since(info.ModTime()) > worker.DefaultReadyTimeout
 }
 
 type sessionFate int

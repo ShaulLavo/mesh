@@ -85,6 +85,11 @@ start_daemon() {
 
 start_daemon
 
+# A failed launch from a previous boot left only its log.
+mkdir -p "$ORIGIN_STATE/s/7CMQ"
+touch "$ORIGIN_STATE/s/7CMQ/worker.log"
+touch -t 200001010000 "$ORIGIN_STATE/s/7CMQ"
+
 MESH_STATE_DIR="$ORIGIN_STATE" "$MESH_APP" app create local "$SOURCE" --run './server' --setup 'printf setup-complete >setup.txt' --port "$BACKEND_PORT" --json >"$TEST_ROOT/create.json" || fail 'create HTTP app'
 APP_ID=$(python3 - "$TEST_ROOT/create.json" <<'PY'
 import json, sys
