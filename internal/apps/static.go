@@ -4,13 +4,13 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"path"
 	"strconv"
 	"strings"
 
-	"github.com/malcolmston/express/negotiator"
 	"github.com/shaul/mesh/internal/serve"
 )
 
@@ -28,17 +28,31 @@ type staticSite struct {
 	headers  staticHeaders
 }
 
-func staticAppHandler(label, root, revision string) http.Handler {
-	headers, err := loadStaticHeaders(root)
-	if err != nil {
-		return nil
+// Keep load failures on this snapshot. Renewing an app must not persist a
+// temporary serving problem as the revision's durable readiness.
+func (snap *appSnapshot) summary() Record {
+	rec := snap.record
+	if snap.staticProblem != "" {
+		rec.Ready = false
 	}
-	site := staticSite{root: root, revision: revision, headers: headers}
-	h, err := serve.StaticSite(label, root, site.respond)
-	if err != nil {
-		return nil
+	return rec
+}
+
+func (snap *appSnapshot) initStatic() {
+	rec := snap.record
+	if rec.Status != statusActive || !rec.Ready || rec.Kind != kindStatic || snap.ws.Root == "" {
+		return
 	}
-	return h
+	site := staticSite{root: snap.ws.Root, revision: rec.Revision}
+	headers, err := loadStaticHeaders(site.root)
+	if err == nil {
+		site.headers = headers
+		snap.staticHandler, err = serve.StaticSite(rec.ID, site.root, site.respond)
+	}
+	if err != nil {
+		snap.staticProblem = err.Error()
+		log.Printf("app %s: cannot serve static revision %s: %v", rec.ID, rec.Revision, err)
+	}
 }
 
 func (s staticSite) respond(w http.ResponseWriter, r *http.Request, original serve.StaticFile) {
@@ -80,9 +94,7 @@ func (s staticSite) selectFile(r *http.Request, original serve.StaticFile) (serv
 	if accepted == "" {
 		return original, identityCoding
 	}
-	// The negotiator reads one field line and expects a lower-case q parameter.
-	prefs := negotiator.New(http.Header{acceptEncoding: {strings.ToLower(accepted)}})
-	for _, coding := range prefs.Encodings(brotliCoding, gzipCoding, identityCoding) {
+	for _, coding := range acceptedCodings(accepted) {
 		if coding == identityCoding {
 			return original, coding
 		}

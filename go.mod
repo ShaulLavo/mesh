@@ -35,7 +35,6 @@ require (
 	github.com/kevinburke/ssh_config v1.6.0
 	github.com/libdns/cloudflare v0.2.2
 	github.com/libdns/libdns v1.1.1
-	github.com/malcolmston/express v0.5.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/muesli/cancelreader v0.2.2
 	github.com/pkg/sftp v1.13.11

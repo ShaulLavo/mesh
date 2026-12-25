@@ -40,6 +40,7 @@ type appSnapshot struct {
 	ws            workspaceState
 	upstream      sockdiag.AttributedListener
 	staticHandler http.Handler
+	staticProblem string
 }
 
 type appEntry struct {
@@ -222,21 +223,15 @@ func serverRouteKey(label string, ws workspaceState) string {
 func buildEntryFromRow(row storage.AppRow) *appEntry {
 	ws := decodeWorkspace(row.WorkspaceJSON)
 	rec := recordFromRow(row)
-	var staticHandler http.Handler
-	if rec.Status == statusActive && rec.Ready && rec.Kind == kindStatic && ws.Root != "" {
-		staticHandler = staticAppHandler(row.Label, ws.Root, row.Revision)
-	}
 	entry := &appEntry{
 		label:           row.Label,
 		cancels:         make(map[uint64]context.CancelFunc),
 		persistedExpiry: row.ExpiresAt.UTC().UnixMilli(),
 		pendingExpiry:   row.ExpiresAt.UTC().UnixMilli(),
 	}
-	entry.snapshot.Store(&appSnapshot{
-		record:        rec,
-		ws:            ws,
-		staticHandler: staticHandler,
-	})
+	snap := &appSnapshot{record: rec, ws: ws}
+	snap.initStatic()
+	entry.snapshot.Store(snap)
 	return entry
 }
 
@@ -484,7 +479,7 @@ func (r *Runtime) handleList() Result {
 		for _, entry := range *m {
 			snap := entry.snapshot.Load()
 			if snap != nil && snap.record.Owner == r.ownerID {
-				out = append(out, snap.record)
+				out = append(out, snap.summary())
 			}
 		}
 	}
@@ -504,7 +499,7 @@ func (r *Runtime) handleInspect(q Request) (Result, error) {
 	if snap == nil || snap.record.Owner != r.ownerID {
 		return Result{}, errors.New("app: app not found for this owner")
 	}
-	rec := snap.record
+	rec := snap.summary()
 	rtInfo := &RuntimeInfo{
 		Phase:     snap.ws.Phase,
 		SessionID: snap.ws.SessionID,
@@ -513,6 +508,10 @@ func (r *Runtime) handleInspect(q Request) (Result, error) {
 		Root:      snap.ws.Root,
 		Failure:   snap.ws.Failure,
 		Problem:   snap.ws.Problem,
+	}
+	if snap.staticProblem != "" {
+		rtInfo.Phase = phaseFailed
+		rtInfo.Problem = snap.staticProblem
 	}
 	return Result{App: &rec, Runtime: rtInfo, MaxBytes: snap.ws.MaxBytes}, nil
 }
@@ -1196,16 +1195,9 @@ func (r *Runtime) finalizeUpdateLocked(
 	upstream sockdiag.AttributedListener,
 	samePort bool,
 ) {
-	var staticHandler http.Handler
-	if newRow.Kind == kindStatic {
-		staticHandler = staticAppHandler(newRow.Label, newWS.Root, newRow.Revision)
-	}
-	entry.snapshot.Store(&appSnapshot{
-		record:        recordFromRow(newRow),
-		ws:            newWS,
-		upstream:      upstream,
-		staticHandler: staticHandler,
-	})
+	snap := &appSnapshot{record: recordFromRow(newRow), ws: newWS, upstream: upstream}
+	snap.initStatic()
+	entry.snapshot.Store(snap)
 	entry.activeMu.Lock()
 	entry.persistedExpiry = newRow.ExpiresAt.UTC().UnixMilli()
 	entry.pendingExpiry = entry.persistedExpiry

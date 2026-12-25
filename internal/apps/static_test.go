@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -193,6 +194,11 @@ func TestStaticEncodingNegotiation(t *testing.T) {
 	})
 	tags := map[string]string{}
 	for _, tc := range []struct{ accept, coding string }{
+		{"gzip, deflate, br, zstd", "br"}, {"gzip, deflate, br", "br"},
+		{"gzip;q=1.0, br;q=1.0", "br"}, {"identity, gzip, br", "br"},
+		{"br;q=0.000, gzip", "gzip"}, {"br, identity;q=0", "br"},
+		{"gzip;q=0, identity;q=0, *", "br"}, {"*;q=0, identity;q=1", ""},
+		{"br;q=x", ""}, {"br ; q=0", ""}, {"br;q=0.001", "br"},
 		{"", ""}, {"br", "br"}, {"gzip", "gzip"}, {"br;q=0.2, gzip;q=0.8", "gzip"},
 		{"gzip;q=0, *;q=1", "br"}, {"BR;Q=0, *", "gzip"}, {"br;q=0, gzip;q=0", ""},
 		{"br;q=0.5, identity;q=0.9", ""}, {"zstd", ""}, {"*", "br"},
@@ -224,6 +230,7 @@ func TestStaticEncodingNegotiation(t *testing.T) {
 	requireCacheControl(t, v.request("GET", "/missing.wasm", "br"), 404, "no-store")
 	requireCacheControl(t, v.request("GET", "/only.wasm", "br, identity;q=0"), 406, "no-store")
 	requireCacheControl(t, v.request("GET", asset, "*;q=0"), 406, "no-store")
+	requireCacheControl(t, v.request("GET", asset, "identity;q=0"), 406, "no-store")
 	if w := v.request("GET", asset, "br", "If-None-Match", tags["gzip"]); w.Code != 200 || w.Body.String() != variants["br"] {
 		t.Fatal("validator crossed codings")
 	}
@@ -270,5 +277,48 @@ func checkStaticVariant(t *testing.T, v staticViewer, asset, coding, body, tag s
 	w = v.request("GET", asset, coding, "Range", "bytes=0-1,4-6")
 	if w.Code != 200 || w.Body.String() != body {
 		t.Fatal("multi-range response is not a complete compressed representation")
+	}
+}
+
+func TestStaticRulesFailureOnReload(t *testing.T) {
+	v := newStaticViewer(t, map[string]string{"index.html": "page"})
+	root := v.holder.RuntimeForTest().entryFor(v.app.ID).snapshot.Load().ws.Root
+	legacy := "/*\n  Cache-Control: public, max-age=60\n  X-Content-Type-Options: nosniff\n"
+	if err := os.WriteFile(filepath.Join(root, "_headers"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	v.restart(t)
+	w := v.request("GET", "/", "")
+	requireCacheControl(t, w, 503, "no-store")
+	if strings.Contains(w.Body.String(), "_headers") {
+		t.Fatal("configuration detail leaked to viewer")
+	}
+	inspect := func() Result {
+		result, err := v.holder.Handle(t.Context(), Request{Action: "inspect", ID: v.app.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	report := inspect()
+	if report.App.Ready || report.Runtime.Phase != phaseFailed {
+		t.Fatalf("unexpected state: %+v %+v", report.App, report.Runtime)
+	}
+	for _, want := range []string{"_headers line 3", "X-Content-Type-Options"} {
+		if !strings.Contains(logs.String(), want) || !strings.Contains(report.Runtime.Problem, want) {
+			t.Fatalf("missing %q in log %q or inspect %q", want, logs.String(), report.Runtime.Problem)
+		}
+	}
+	upload, digest := v.uploadFiles(t, map[string]string{"index.html": "fixed", "_headers": isolationRules})
+	if _, err := v.holder.Handle(t.Context(), Request{Action: "update", ID: v.app.ID, Kind: KeepKind, UploadID: upload, Digest: digest}); err != nil {
+		t.Fatal(err)
+	}
+	report = inspect()
+	if !report.App.Ready || report.Runtime.Problem != "" || report.Runtime.Phase != phaseReady || v.request("GET", "/", "").Body.String() != "fixed" {
+		t.Fatalf("failed to recover: %+v", report.Runtime)
 	}
 }

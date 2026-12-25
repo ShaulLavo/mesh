@@ -113,6 +113,11 @@ accept `same-origin`. The embedder policy accepts `require-corp` or
 and update. Invalid rules or a file over 64 KiB stop publication. The previous
 revision stays live after a failed update.
 
+If Mesh finds an unsupported file when it starts, including one uploaded
+before header rules were supported, the app returns `503`. Run
+`mesh app inspect HOST ID` to find the problem in the rules file. Correct
+the file in your source directory and run `mesh app update HOST ID ./site`.
+
 To serve compressed files, ship the original and one or both compressed
 copies beside it. For example, with the Brotli and gzip tools installed, run
 
@@ -123,8 +128,9 @@ mesh app create pc ./site
 ```
 
 Keep fetching `/assets/main.wasm`. Mesh chooses an acceptable copy using
-`Accept-Encoding` and sends the original media type. Each encoding has its
-own ETag. Byte ranges refer to the selected bytes. Rebuild compressed copies
+`Accept-Encoding` and sends the original media type. When preferences
+tie, Mesh tries Brotli first, then gzip, then the original. Each encoding
+has its own ETag. Byte ranges refer to the selected bytes. Rebuild compressed copies
 whenever the original changes. Mesh serves the files as supplied and counts
 all copies toward the upload limit.
 
