@@ -48,7 +48,7 @@ func handlerForNormalizedService(service Service, prefix string) (http.Handler, 
 	switch service.Kind {
 	case Static:
 		handler = mountedHandler(prefix, func(w http.ResponseWriter, request *http.Request, relative string) {
-			serveStatic(w, request, service.Target, relative)
+			serveStatic(w, request, service.Target, relative, serveOpenedFile)
 		})
 	case Files:
 		handler = mountedHandler(prefix, func(w http.ResponseWriter, request *http.Request, relative string) {
@@ -118,70 +118,83 @@ func relativeRequestPath(escapedPath, prefix string) (string, bool) {
 	return strings.TrimPrefix(escapedPath, prefix), true
 }
 
-func serveStatic(w http.ResponseWriter, request *http.Request, root, relative string) {
-	file, info, ok := openForHTTP(w, request, root, relative)
+// StaticFile is borrowed for one response. Path includes the directory index
+// and preserves literal percent signs after the HTTP path checks.
+type StaticFile struct {
+	File *os.File
+	Info fs.FileInfo
+	Path LiteralRootPath
+}
+
+// StaticSite serves a site at / with a custom response for each opened file.
+func StaticSite(name, root string, respond func(http.ResponseWriter, *http.Request, StaticFile)) (http.Handler, error) {
+	site, err := normalizeService(Service{Name: name, Kind: Static, Target: root}, false)
+	if err != nil {
+		return nil, err
+	}
+	return mountedHandler("/", func(w http.ResponseWriter, r *http.Request, relative string) {
+		serveStatic(w, r, site.Target, relative, respond)
+	}), nil
+}
+
+func serveStatic(w http.ResponseWriter, request *http.Request, root, relative string, respond func(http.ResponseWriter, *http.Request, StaticFile)) {
+	opened, ok := openForHTTP(w, request, root, relative)
 	if !ok {
 		return
 	}
-	if info.IsDir() {
+	if opened.Info.IsDir() {
+		_ = opened.File.Close()
 		if !strings.HasSuffix(request.URL.Path, "/") {
-			_ = file.Close()
 			redirectDirectory(w, request)
 			return
 		}
-		_ = file.Close()
 		indexRelative := strings.TrimSuffix(relative, "/") + "/index.html"
-		file, info, ok = openForHTTP(w, request, root, indexRelative)
-		if !ok || info.IsDir() {
-			if ok {
-				_ = file.Close()
-				http.NotFound(w, request)
-			}
+		opened, ok = openForHTTP(w, request, root, indexRelative)
+		if !ok {
 			return
 		}
 	}
-	defer file.Close() //nolint:errcheck // the response owns any read failure
+	defer opened.File.Close() //nolint:errcheck // the response owns any read failure
+	if opened.Info.IsDir() {
+		http.NotFound(w, request)
+		return
+	}
 	// A static service is a real website, so it gets no sandbox and no
 	// connect-src restriction, either of which would break ordinary pages. What
 	// stops a page here from reaching the control socket is the Origin refusal
 	// in internal/transport, not a header on this response.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	serveOpenedFile(w, request, file, info)
+	respond(w, request, opened)
 }
 
 func serveFiles(w http.ResponseWriter, request *http.Request, root, prefix, relative string) {
-	file, info, ok := openForHTTP(w, request, root, relative)
+	opened, ok := openForHTTP(w, request, root, relative)
 	if !ok {
 		return
 	}
-	defer file.Close() //nolint:errcheck // the response owns any read failure
-	if !info.IsDir() {
+	defer opened.File.Close() //nolint:errcheck // the response owns any read failure
+	if !opened.Info.IsDir() {
 		// A files root is a file server, not a site. Anything in it is handed
 		// over as a download rather than rendered in this origin, because a
 		// served .html would otherwise run with the origin of the host itself.
 		w.Header().Set("Content-Disposition", "attachment")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Security-Policy", "sandbox")
-		serveOpenedFile(w, request, file, info)
+		serveOpenedFile(w, request, opened)
 		return
 	}
 	if !strings.HasSuffix(request.URL.Path, "/") {
 		redirectDirectory(w, request)
 		return
 	}
-	entries, err := file.ReadDir(-1)
+	entries, err := opened.File.ReadDir(-1)
 	if err != nil {
 		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	decoded, err := decodeHTTPPath(relative)
-	if err != nil {
-		http.Error(w, "bad path", http.StatusBadRequest)
-		return
-	}
 	page := directoryPage{Title: request.URL.Path, Entries: make([]directoryEntry, 0, len(entries)+1)}
-	logicalDirectory := strings.Trim(string(decoded), "/")
+	logicalDirectory := strings.Trim(string(opened.Path), "/")
 	if logicalDirectory != "" {
 		parent := path.Dir(logicalDirectory)
 		if parent == "." {
@@ -208,7 +221,7 @@ func serveFiles(w http.ResponseWriter, request *http.Request, root, prefix, rela
 	renderDirectory(w, page)
 }
 
-func openForHTTP(w http.ResponseWriter, request *http.Request, root, relative string) (*os.File, fs.FileInfo, bool) {
+func openForHTTP(w http.ResponseWriter, request *http.Request, root, relative string) (StaticFile, bool) {
 	literal, err := decodeHTTPPath(relative)
 	var file *os.File
 	var info fs.FileInfo
@@ -224,13 +237,13 @@ func openForHTTP(w http.ResponseWriter, request *http.Request, root, relative st
 		default:
 			http.NotFound(w, request)
 		}
-		return nil, nil, false
+		return StaticFile{}, false
 	}
-	return file, info, true
+	return StaticFile{File: file, Info: info, Path: literal}, true
 }
 
-func serveOpenedFile(w http.ResponseWriter, request *http.Request, file *os.File, info fs.FileInfo) {
-	http.ServeContent(w, request, info.Name(), info.ModTime(), file)
+func serveOpenedFile(w http.ResponseWriter, request *http.Request, opened StaticFile) {
+	http.ServeContent(w, request, opened.Info.Name(), opened.Info.ModTime(), opened.File)
 }
 
 func redirectDirectory(w http.ResponseWriter, request *http.Request) {

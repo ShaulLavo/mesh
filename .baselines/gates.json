@@ -4201,16 +4201,6 @@
       "function": "ConfigureCommand"
     },
     {
-      "key": "[\"golangci\",\"internal/serve/handler.go\",\"nestif\",\"`if info.IsDir()` has complex nested blocks (complexity: <score>)\",\"serveStatic\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave nested conditional. Phase 4 must flatten the control flow without changing cleanup and failure paths.",
-      "gate": "golangci",
-      "file": "internal/serve/handler.go",
-      "rule": "nestif",
-      "text": "`if info.IsDir()` has complex nested blocks (complexity: <score>)",
-      "function": "serveStatic"
-    },
-    {
       "key": "[\"golangci\",\"internal/serve/preview.go\",\"gocognit\",\"func `InspectService`\",\"InspectService\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",

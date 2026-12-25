@@ -232,7 +232,7 @@ func writeAdmitError(w http.ResponseWriter, err error) {
 func setPrivateAppHeaders(w http.ResponseWriter) {
 	w.Header().Set(cacheControlHeader, cacheNoStore)
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	w.Header().Set(resourcePolicy, sameOrigin)
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
 }
@@ -283,17 +283,13 @@ func (r *Runtime) appViewerAuthorized(req *http.Request, id, owner string) bool 
 }
 
 func (r *Runtime) serveStaticApp(w http.ResponseWriter, req *http.Request, snap *appSnapshot) {
-	handler := snap.staticHandler
-	if handler == nil && snap.ws.Root != "" {
-		handler = staticAppHandler(snap.record.ID, snap.ws.Root)
-	}
-	if handler == nil {
+	if snap.staticHandler == nil {
 		http.Error(w, "App files unavailable.", http.StatusServiceUnavailable)
 		return
 	}
 	cloned := req.Clone(req.Context())
 	stripRequestCookies(cloned)
-	handler.ServeHTTP(w, cloned)
+	snap.staticHandler.ServeHTTP(w, cloned)
 }
 
 func (r *Runtime) serveProxyApp(w http.ResponseWriter, req *http.Request, entry *appEntry, snap *appSnapshot, host string) {
@@ -316,7 +312,7 @@ func (r *Runtime) serveProxyApp(w http.ResponseWriter, req *http.Request, entry 
 	// ReverseProxy appends upstream headers to these, so modifyProxyResponse
 	// must be the only writer for a final response. ErrorHandler restores them.
 	w.Header().Del(cacheControlHeader)
-	w.Header().Del("Cross-Origin-Resource-Policy")
+	w.Header().Del(resourcePolicy)
 	w.Header().Del("X-Frame-Options")
 	w.Header().Del("Content-Security-Policy")
 	proxy.ServeHTTP(w, req)
@@ -353,7 +349,7 @@ func (r *Runtime) buildProxyModifyResponse(ctx context.Context, entry *appEntry,
 func (r *Runtime) modifyProxyResponse(ctx context.Context, entry *appEntry, rec Record, started time.Time, response *http.Response) error {
 	stripCookies(response.Header)
 	setPrivateCachePolicy(response)
-	response.Header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	response.Header.Set(resourcePolicy, sameOrigin)
 	response.Header.Add("Content-Security-Policy", "frame-ancestors 'self'")
 	if !strings.EqualFold(strings.TrimSpace(response.Header.Get("X-Frame-Options")), "DENY") {
 		response.Header.Set("X-Frame-Options", "SAMEORIGIN")
@@ -453,7 +449,7 @@ func (r *Runtime) management(w http.ResponseWriter, req *http.Request) {
 		http.NotFound(w, req)
 		return
 	}
-	w.Header().Set("Referrer-Policy", "same-origin")
+	w.Header().Set("Referrer-Policy", sameOrigin)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 	if req.URL.Path == "/pair/status" {
@@ -980,7 +976,7 @@ func render(w http.ResponseWriter, data pageData) {
 
 func downloadAllowed(req *http.Request) bool {
 	site := req.Header.Get("Sec-Fetch-Site")
-	if site != "" && site != "same-origin" && site != "none" {
+	if site != "" && site != sameOrigin && site != "none" {
 		return false
 	}
 	origin := req.Header.Get("Origin")

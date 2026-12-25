@@ -540,7 +540,7 @@ func TestStaticServiceKeepsWorkingAndSetsNosniff(t *testing.T) {
 	}
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/site/index.html", nil)
-	serveStatic(recorder, request, root, "/index.html")
+	serveStatic(recorder, request, root, "/index.html", serveOpenedFile)
 
 	response := recorder.Result()
 	defer response.Body.Close() //nolint:errcheck // test cleanup
