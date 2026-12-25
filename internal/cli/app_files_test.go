@@ -80,14 +80,17 @@ func appFileRequest(t *testing.T, operation string, request appspkg.Request, arc
 		if operation != "update" || request.ID != "7k3d" {
 			t.Fatalf("unexpected inspect: %#v", request)
 		}
-		return appspkg.Result{App: &appspkg.Record{ID: "7k3d", Generation: 2}}, nil
+		return appspkg.Result{App: &appspkg.Record{ID: "7k3d", Kind: "static", Generation: 2}}, nil
 	case "upload.begin":
 		return appspkg.Result{UploadID: strings.Repeat("a", 43)}, nil
 	case "upload.chunk":
 		*archive = append(*archive, request.Data...)
 		return appspkg.Result{}, nil
 	case operation:
-		if request.Kind != "static" || (operation == "update" && (request.ID != "7k3d" || request.ExpectedGeneration != 2)) {
+		if operation == "create" && request.Kind != "static" {
+			t.Fatalf("wrong create kind: %s", request.Kind)
+		}
+		if operation == "update" && (request.Kind != appspkg.KeepKind || request.ID != "7k3d" || request.ExpectedGeneration != 2) {
 			t.Fatalf("wrong request: %#v", request)
 		}
 		return appspkg.Result{App: &appspkg.Record{ID: "7k3d", ExpiresAt: time.Now().Add(24 * time.Hour)}}, nil
@@ -185,10 +188,11 @@ func testAppMaxSize(t *testing.T, operation, file string) {
 	calls := 0
 	deps := Dependencies{AppRequest: func(_ context.Context, _ string, q appspkg.Request) (appspkg.Result, error) {
 		calls++
-		if q.Action == "upload.begin" || q.Action == operation {
-			if q.MaxBytes != -1 {
-				t.Fatalf("size limit lost on %s: %d", q.Action, q.MaxBytes)
-			}
+		if q.Action == appVerbInspect {
+			return appspkg.Result{App: &appspkg.Record{Kind: "static", Generation: 1}}, nil
+		}
+		if (q.Action == "upload.begin" || q.Action == operation) && q.MaxBytes != -1 {
+			t.Fatalf("size limit lost on %s: %d", q.Action, q.MaxBytes)
 		}
 		return appspkg.Result{UploadID: strings.Repeat("a", 43)}, nil
 	}}

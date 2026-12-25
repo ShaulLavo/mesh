@@ -144,11 +144,17 @@ mesh app download pc 7k3d ./saved-app.tar.gz
 mesh app delete pc 7k3d
 ```
 
-Updates preserve the URL and renew the deadline. Uploads are staged and checked
-before replacing working source. Startup failures return an explicit error;
-updates do not promise uninterrupted service. Server updates require their
-`--run`, `--port` and optional `--setup` recipe again. Downloads write a new
-archive atomically and refuse to overwrite an existing destination.
+Updates keep the URL and app mode and renew the deadline. For a server, upload
+a directory. Mesh reuses the command, port and environment. Pass `--env` to
+replace the environment or `--run` with `--port` to supply a new server recipe.
+Setup runs only when you pass `--setup` for that revision.
+
+To switch a server to static files, run `mesh app update pc 7k3d ./site --static`.
+To start a server for a static app, pass `--run` and `--port`.
+
+Mesh checks the upload before replacing the working source. The app may pause
+during a restart. Downloads write a new archive atomically and refuse to
+overwrite an existing destination.
 
 Admitted app HTTP traffic, streamed data and WebSocket application frames extend
 the 24-hour deadline. Denied requests, management polling, idle upgrades and

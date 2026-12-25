@@ -922,8 +922,8 @@ func (r *Runtime) handleUpdate(ctx context.Context, q Request) (Result, error) {
 	if !ValidID(q.ID) {
 		return Result{}, errors.New("app: invalid app ID")
 	}
-	if err := validateRecipe(q); err != nil {
-		return Result{}, err
+	if q.Kind == "" {
+		q.Kind = KeepKind
 	}
 	if !ValidRequestToken(q.UploadID) || len(q.Digest) != 64 {
 		return Result{}, errors.New("app: update requires uploadId and sha256 digest")
@@ -964,10 +964,11 @@ func (r *Runtime) updateLocked(
 	seq uint64,
 	now time.Time,
 ) (Result, error) {
-	oldSnap, newKind, samePort, err := r.validateUpdateTarget(ctx, entry, q)
+	oldSnap, samePort, err := r.validateUpdateTarget(ctx, entry, &q)
 	if err != nil {
 		return Result{}, err
 	}
+	newKind := q.Kind
 	st := decodeUploadState(upload.StateJSON)
 	staged, setupOut, err := r.stageAndSetupWithOutput(ctx, q.UploadID, q.ID, q, st.MaxBytes)
 	if err != nil {
@@ -1001,25 +1002,27 @@ func (r *Runtime) updateLocked(
 	return r.commitUpdatedAppLocked(ctx, entry, oldSnap, q, newKind, rev, newWS, upload, st, bodyDigest, recipeDigest, seq, now, running, samePort, releaseNewPort)
 }
 
-func (r *Runtime) validateUpdateTarget(ctx context.Context, entry *appEntry, q Request) (*appSnapshot, string, bool, error) {
+func (r *Runtime) validateUpdateTarget(ctx context.Context, entry *appEntry, q *Request) (*appSnapshot, bool, error) {
 	oldSnap := entry.snapshot.Load()
 	if oldSnap == nil || oldSnap.record.Owner != r.ownerID || oldSnap.record.Status != statusActive {
-		return nil, "", false, errors.New("app: app is not active")
+		return nil, false, errors.New("app: app is not active")
 	}
 	if q.ExpectedGeneration != 0 && oldSnap.record.Generation != q.ExpectedGeneration {
-		return nil, "", false, ErrRequestConflict
+		return nil, false, ErrRequestConflict
+	}
+	if err := resolveUpdateRecipe(q, oldSnap); err != nil {
+		return nil, false, err
 	}
 	if err := verifyArchiveDigest(ctx, r.uploadPath(q.UploadID), q.Digest); err != nil {
-		return nil, "", false, err
+		return nil, false, err
 	}
-	newKind := normalizedKind(q.Kind)
-	samePort := oldSnap.record.Kind == kindServer && newKind == kindServer && oldSnap.ws.Port == q.Port
-	if newKind == kindServer && !samePort {
+	samePort := oldSnap.record.Kind == kindServer && q.Kind == kindServer && oldSnap.ws.Port == q.Port
+	if q.Kind == kindServer && !samePort {
 		if err := r.checkServerHosting(q.Port); err != nil {
-			return nil, "", false, err
+			return nil, false, err
 		}
 	}
-	return oldSnap, newKind, samePort, nil
+	return oldSnap, samePort, nil
 }
 
 func nextRevisionID(digest, previous string) string {

@@ -209,6 +209,25 @@ func (r *Runtime) appEnvironment(port int, root string, extra []string) []string
 	return ServerEnvironment(port, root, extra)
 }
 
+// Resolve only after checking retries against the original request and
+// locking the revision. Setup belongs to the new upload alone.
+func resolveUpdateRecipe(q *Request, current *appSnapshot) error {
+	if q.Kind != KeepKind {
+		return validateRecipe(*q)
+	}
+	if q.Command != "" || q.Port != 0 {
+		return errors.New("app: cannot keep the existing recipe and supply a command or port")
+	}
+	q.Kind = current.record.Kind
+	if q.Kind == kindServer {
+		q.Command, q.Port = current.ws.Command, current.ws.Port
+		if len(q.Env) == 0 {
+			q.Env = current.ws.Env
+		}
+	}
+	return validateRecipe(*q)
+}
+
 func validateRecipe(q Request) error {
 	kind := q.Kind
 	if kind == "" {

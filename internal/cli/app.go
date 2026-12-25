@@ -23,7 +23,13 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const (
+	appKindServer = "server"
+	appKindStatic = "static"
+)
+
 type appFlags struct {
+	static             bool
 	command, setup     string
 	maxSize            string
 	port               int
@@ -64,12 +70,14 @@ func (a *application) appCommand() *cobra.Command {
 }
 func (a *application) appCreateCommand(output *appOutput, update bool) *cobra.Command {
 	flags := &appFlags{maxSize: "64MiB"}
+	runHelp := "explicit HTTP server command; omit for static files"
 	verb, use, n := "create", "create HOST SOURCE...", 2
 	if update {
+		runHelp = "HTTP server command (defaults to the current mode and command)"
 		verb, use, n = appVerbUpdate, "update HOST ID SOURCE...", 3
 	}
 	cmd := &cobra.Command{Use: use, Short: verb + " a temporary app from files or a directory", Args: cobra.MinimumNArgs(n), RunE: func(cmd *cobra.Command, args []string) error {
-		request, err := flags.recipe()
+		request, err := flags.recipe(update)
 		if err != nil {
 			return err
 		}
@@ -84,11 +92,12 @@ func (a *application) appCreateCommand(output *appOutput, update bool) *cobra.Co
 		return a.publishAppSources(cmd, args[0], args[n-1:], request, output)
 	}}
 	cmd.Flags().StringVar(&flags.maxSize, "max-size", "64MiB", "maximum compressed and expanded source size, e.g. 1GiB; 0 or unlimited removes the byte limit")
-	cmd.Flags().StringVar(&flags.command, "run", "", "explicit HTTP server command; omit for static files")
+	cmd.Flags().StringVar(&flags.command, "run", "", runHelp)
 	cmd.Flags().StringVar(&flags.setup, "setup", "", "explicit setup command in the managed workspace")
 	cmd.Flags().IntVar(&flags.port, "port", 0, "HTTP server port; required with --run")
 	cmd.Flags().StringArrayVar(&flags.env, "env", nil, "server environment variable NAME=VALUE; repeatable")
 	if update {
+		cmd.Flags().BoolVar(&flags.static, appKindStatic, false, "switch to serving static files")
 		cmd.Flags().Uint64Var(&flags.expectedGeneration, "expected-generation", 0, "expected committed app generation; 0 looks up the current generation before updating")
 	}
 	return cmd
@@ -100,10 +109,10 @@ func (a *application) publishAppSources(cmd *cobra.Command, host string, sources
 			return fmt.Errorf("app: inspect source: %w", err)
 		}
 		if info.IsDir() {
-			return a.publishApp(cmd, host, sources[0], request, output)
+			return a.publishApp(cmd, host, sources[0], request, output, false)
 		}
 	}
-	if request.Kind == "server" || request.Setup != "" {
+	if request.Kind == appKindServer || request.Setup != "" {
 		return errors.New("--run and --setup require a single source directory")
 	}
 	directory, err := appspkg.PreparePage(cmd.Context(), sources, request.MaxBytes)
@@ -111,28 +120,37 @@ func (a *application) publishAppSources(cmd *cobra.Command, host string, sources
 		return fmt.Errorf("app: prepare page: %w", err)
 	}
 	defer os.RemoveAll(directory) //nolint:errcheck // Remove the disposable staging copy after upload or failure.
-	return a.publishApp(cmd, host, directory, request, output)
+	return a.publishApp(cmd, host, directory, request, output, request.Kind == appspkg.KeepKind)
 }
-func (a *application) publishApp(cmd *cobra.Command, host, directory string, request appspkg.Request, output *appOutput) error {
+func (a *application) publishApp(cmd *cobra.Command, host, directory string, request appspkg.Request, output *appOutput, requireStatic bool) error {
 	transport, err := a.appConnection(cmd.Context(), host, output)
 	if err != nil {
 		return err
 	}
 	defer transport.close() //nolint:errcheck // the request outcome is authoritative
+	if err := resolveExpectedGeneration(cmd.Context(), transport, &request, requireStatic); err != nil {
+		return err
+	}
 	result, err := uploadApp(cmd.Context(), transport, directory, request)
 	if err != nil {
 		return err
 	}
 	return writeAppResult(cmd.OutOrStdout(), host, result, output.json, a.privacy)
 }
-func (f appFlags) recipe() (appspkg.Request, error) {
+func (f appFlags) recipe(update bool) (appspkg.Request, error) {
 	limit, err := appspkg.ParseSizeLimit(f.maxSize)
 	if err != nil {
 		return appspkg.Request{}, fmt.Errorf("app: source size limit: %w", err)
 	}
-	r := appspkg.Request{MaxBytes: limit, Kind: "static", Command: f.command, Setup: f.setup, Port: f.port, Env: f.env}
+	r := appspkg.Request{MaxBytes: limit, Kind: appKindStatic, Command: f.command, Setup: f.setup, Port: f.port, Env: f.env}
+	if f.static && f.command != "" {
+		return r, errors.New("--static and --run cannot be used together")
+	}
+	if update && !f.static {
+		r.Kind = appspkg.KeepKind
+	}
 	if f.command != "" {
-		r.Kind = "server"
+		r.Kind = appKindServer
 	}
 	if f.command != "" && (f.port < 1024 || f.port > 65535) {
 		return r, errors.New("--run requires --port from 1024 to 65535")
@@ -277,7 +295,7 @@ func (a *application) runAppAction(cmd *cobra.Command, host string, request apps
 		return err
 	}
 	defer transport.close() //nolint:errcheck // the request outcome is authoritative
-	if err := resolveExpectedGeneration(cmd.Context(), transport, &request); err != nil {
+	if err := resolveExpectedGeneration(cmd.Context(), transport, &request, false); err != nil {
 		return err
 	}
 	result, err := transport.requestIdempotent(cmd.Context(), request)
@@ -287,15 +305,21 @@ func (a *application) runAppAction(cmd *cobra.Command, host string, request apps
 	return writeAppResult(cmd.OutOrStdout(), host, result, output.json, a.privacy)
 }
 
-func resolveExpectedGeneration(ctx context.Context, transport appTransport, request *appspkg.Request) error {
-	if !isRevisionSensitiveAppAction(request.Action) || request.ExpectedGeneration != 0 || request.ID == "" {
+func resolveExpectedGeneration(ctx context.Context, transport appTransport, request *appspkg.Request, requireStatic bool) error {
+	if !isRevisionSensitiveAppAction(request.Action) || (request.ExpectedGeneration != 0 && !requireStatic) || request.ID == "" {
 		return nil
 	}
 	inspected, err := transport.request(ctx, appspkg.Request{Action: appVerbInspect, ID: request.ID})
 	if err != nil {
 		return fmt.Errorf("app: inspect generation before %s: %w", request.Action, err)
 	}
-	if inspected.App != nil && inspected.App.Generation > 0 {
+	if requireStatic && (inspected.App == nil || inspected.App.Kind != appKindStatic || inspected.App.Generation == 0) {
+		return errors.New("app: upload a directory for a server or pass --static to switch to static files")
+	}
+	if requireStatic && request.ExpectedGeneration != 0 && request.ExpectedGeneration != inspected.App.Generation {
+		return appspkg.ErrRequestConflict
+	}
+	if request.ExpectedGeneration == 0 && inspected.App != nil && inspected.App.Generation > 0 {
 		request.ExpectedGeneration = inspected.App.Generation
 	}
 	return nil
@@ -317,9 +341,6 @@ func isMutatingAppAction(action string) bool {
 	}
 }
 func uploadApp(ctx context.Context, transport appTransport, directory string, request appspkg.Request) (appspkg.Result, error) {
-	if err := resolveExpectedGeneration(ctx, transport, &request); err != nil {
-		return appspkg.Result{}, err
-	}
 	root, err := filepath.Abs(directory)
 	if err != nil {
 		return appspkg.Result{}, err
