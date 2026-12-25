@@ -48,6 +48,8 @@ mkfifo "$T/in"
 DAEMON1=$!
 wait_for_fixture_daemon "$DAEMON1" || fail "first daemon did not start: $(cat "$T/daemon1.log")"
 
+# The parent may read diagnostics before the child has opened its redirections.
+: >"$T/client.err"
 "$MESH" local --daemon -- bash --noprofile --norc <"$T/in" >"$T/out" 2>"$T/client.err" &
 CLIENT=$!
 exec 3>"$T/in"

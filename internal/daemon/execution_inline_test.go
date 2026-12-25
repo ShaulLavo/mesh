@@ -349,8 +349,9 @@ func TestInlineObservationNeedsACurrentGrant(t *testing.T) {
 	}
 	// Revoked while the wait is in flight: the check after the wait stops it.
 	revoked := false
-	inlineAfterWait = func(context.Context) {
-		revoked = identity.RevokeDevice(t.Context(), state, device) == nil
+	inlineAfterWait = func(waitCtx context.Context) {
+		// The independent revocation must complete even if the reader's wait expires.
+		revoked = identity.RevokeDevice(context.WithoutCancel(waitCtx), state, device) == nil
 	}
 	observed, err := l.withInlineResult(grantCtx, request, created, nil)
 	if !revoked || err == nil || observed.ExecutionWait != "" || observed.ExecutionOutput != nil {
