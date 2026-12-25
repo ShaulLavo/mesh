@@ -1,7 +1,7 @@
 name: Release
 
 on:
-  # Releases happen only when the owner asks for one: manual dispatch only.
+  # Dispatch this workflow manually whenever a patch release helps.
   workflow_dispatch:
     inputs:
       dry_run:

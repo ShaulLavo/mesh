@@ -152,7 +152,7 @@ app_curl --fail "$APP_ENDPOINT/api" >"$TEST_ROOT/recovered.json" || fail 'app af
 [ "$(json_field "$TEST_ROOT/recovered.json" pid)" = "$OLD_PID" ] || fail 'recovery replaced the serving app worker'
 [ "$(json_field "$TEST_ROOT/recovered.json" cwd)" = "$OLD_CWD" ] || fail 'recovery switched workspaces'
 
-MESH_STATE_DIR="$ORIGIN_STATE" "$MESH_APP" app update local "$APP_ID" "$SOURCE" --run './server' --port "$BACKEND_PORT" --setup 'printf updated >setup.txt' \
+MESH_STATE_DIR="$ORIGIN_STATE" "$MESH_APP" app update local "$APP_ID" "$SOURCE" --setup 'printf updated >setup.txt' \
   --json >"$TEST_ROOT/updated.json" 2>"$TEST_ROOT/updated.err" || fail "update after recovery: $(cat "$TEST_ROOT/updated.err")"
 app_curl --fail "$APP_ENDPOINT/api" >"$TEST_ROOT/after.json" || fail 'app after update'
 NEW_PID=$(json_field "$TEST_ROOT/after.json" pid)
@@ -162,6 +162,11 @@ NEW_CWD=$(json_field "$TEST_ROOT/after.json" cwd)
 process_is "$OLD_PID" stopped || fail 'previous app worker survived its replacement'
 [ ! -e "$OLD_CWD" ] || fail 'previous workspace survived the update'
 [ "$(workspaces)" = 1 ] || fail 'update left extra workspaces'
+
+printf 'static revision' >"$SOURCE/index.html"
+MESH_STATE_DIR="$ORIGIN_STATE" "$MESH_APP" app update local "$APP_ID" "$SOURCE" --static --json >/dev/null || fail 'switch to static files'
+[ "$(app_curl --fail "$APP_ENDPOINT/")" = 'static revision' ] || fail 'static revision was not served'
+process_is "$NEW_PID" stopped || fail 'server survived the switch to static files'
 
 MESH_STATE_DIR="$ORIGIN_STATE" "$MESH_APP" app delete local "$APP_ID" --json >/dev/null || fail 'delete app'
 APP_ID=""

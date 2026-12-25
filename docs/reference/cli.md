@@ -1421,11 +1421,11 @@ COMMANDS
 
   browser [command] [--flags]         Approve and revoke owner browsers
   create HOST SOURCE... [--flags]     Create a temporary app from files or a directory
-  delete HOST ID                      Delete a temporary app
+  delete HOST ID [--flags]            Delete a temporary app
   download HOST ID DEST               Save an owner's app source archive
   inspect HOST ID                     Inspect a temporary app
   list HOST                           List apps owned by a host
-  renew HOST ID                       Renew a temporary app
+  renew HOST ID [--flags]             Renew a temporary app
   update HOST ID SOURCE... [--flags]  Update a temporary app from files or a directory
 
 FLAGS
@@ -1550,11 +1550,12 @@ USAGE
 
 FLAGS
 
-  -h --help    Help for delete
-  --json       Print machine-readable results
-  --leave-key  Key that leaves all nested sessions, or none (ctrl+^)
-  --privacy    Mask personal data for recording and screen sharing (MESH_PRIVACY)
-  --ssh-port   Mesh SSH port for remote app hosts (2222)
+  --expected-generation  Expected committed app generation; 0 looks up the current generation before mutating
+  -h --help              Help for delete
+  --json                 Print machine-readable results
+  --leave-key            Key that leaves all nested sessions, or none (ctrl+^)
+  --privacy              Mask personal data for recording and screen sharing (MESH_PRIVACY)
+  --ssh-port             Mesh SSH port for remote app hosts (2222)
 ```
 
 ## mesh app download
@@ -1622,11 +1623,12 @@ USAGE
 
 FLAGS
 
-  -h --help    Help for renew
-  --json       Print machine-readable results
-  --leave-key  Key that leaves all nested sessions, or none (ctrl+^)
-  --privacy    Mask personal data for recording and screen sharing (MESH_PRIVACY)
-  --ssh-port   Mesh SSH port for remote app hosts (2222)
+  --expected-generation  Expected committed app generation; 0 looks up the current generation before mutating
+  -h --help              Help for renew
+  --json                 Print machine-readable results
+  --leave-key            Key that leaves all nested sessions, or none (ctrl+^)
+  --privacy              Mask personal data for recording and screen sharing (MESH_PRIVACY)
+  --ssh-port             Mesh SSH port for remote app hosts (2222)
 ```
 
 ## mesh app update
@@ -1640,16 +1642,18 @@ USAGE
 
 FLAGS
 
-  --env        Server environment variable NAME=VALUE; repeatable
-  -h --help    Help for update
-  --json       Print machine-readable results
-  --leave-key  Key that leaves all nested sessions, or none (ctrl+^)
-  --max-size   Maximum compressed and expanded source size, e.g. 1GiB; 0 or unlimited removes the byte limit (64MiB)
-  --port       Http server port; required with --run
-  --privacy    Mask personal data for recording and screen sharing (MESH_PRIVACY)
-  --run        Explicit HTTP server command; omit for static files
-  --setup      Explicit setup command in the managed workspace
-  --ssh-port   Mesh SSH port for remote app hosts (2222)
+  --env                  Server environment variable NAME=VALUE; repeatable
+  --expected-generation  Expected committed app generation; 0 looks up the current generation before updating
+  -h --help              Help for update
+  --json                 Print machine-readable results
+  --leave-key            Key that leaves all nested sessions, or none (ctrl+^)
+  --max-size             Maximum compressed and expanded source size, e.g. 1GiB; 0 or unlimited removes the byte limit (64MiB)
+  --port                 Http server port; required with --run
+  --privacy              Mask personal data for recording and screen sharing (MESH_PRIVACY)
+  --run                  Http server command (defaults to the current mode and command)
+  --setup                Explicit setup command in the managed workspace
+  --ssh-port             Mesh SSH port for remote app hosts (2222)
+  --static               Switch to serving static files
 ```
 
 ## mesh serve

@@ -64,6 +64,10 @@ func storedID(id string) bool { return idPattern.MatchString(id) }
 
 func URL(id string) string { return "https://" + id + "." + Domain() }
 
+// KeepKind asks the host to reuse the committed recipe on update. An explicit
+// value makes hosts that only support full recipes reject this request.
+const KeepKind = "keep"
+
 // Request carries one owner app control command over local Unix socket or Mesh SSH.
 type Request struct {
 	MaxBytes           SizeLimit `json:"maxBytes,omitempty"`
