@@ -11,7 +11,8 @@ import (
 
 // inlinePageBudget bounds both page reads of one inline observation, so a
 // busy output stream cannot hold a create reply long after its wait ended.
-const inlinePageBudget = 2 * time.Second
+// The isolated native test daemon can give instrumented reads its hang cap.
+var inlinePageBudget = 2 * time.Second
 
 // inlineObservationGrace is how long past its wait budget an observation may
 // still spend resolving the binding and confirming the result.
@@ -55,7 +56,7 @@ func (l *lifecycle) withInlineResult(ctx context.Context, request, response prot
 	if !ok {
 		return response, nil
 	}
-	inlineAfterWait()
+	inlineAfterWait(waitCtx)
 	// The grant check and the page reads use the request's own context: an
 	// expired wait budget must not turn a valid result into an error, and the
 	// pages have their own budget.
@@ -75,7 +76,7 @@ func (l *lifecycle) withInlineResult(ctx context.Context, request, response prot
 }
 
 // inlineAfterWait lets a test act between the inline wait and the grant check.
-var inlineAfterWait = func() {}
+var inlineAfterWait = func(context.Context) {}
 
 // inlineBetweenPages lets a test act after one inline page is read and
 // before the next.

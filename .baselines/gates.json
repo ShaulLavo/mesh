@@ -6754,17 +6754,6 @@
       "source": "[ $? -eq 0 ] || fail 'server process/workspace validation'"
     },
     {
-      "key": "[\"shellcheck\",\"integration/temporary_apps.sh\",\"SC2181\",\"Check exit code directly with e.g. 'if mycmd;', not indirectly with $?.\",\"\",\"[ $? -eq 0 ] || fail 'failed app requests left state or files'\"]",
-      "allowance": 1,
-      "reason": "Pre-wave fixture checks the immediately preceding status. Phase 4 can use a direct conditional without hiding failures.",
-      "gate": "shellcheck",
-      "file": "integration/temporary_apps.sh",
-      "rule": "SC2181",
-      "text": "Check exit code directly with e.g. 'if mycmd;', not indirectly with $?.",
-      "function": "",
-      "source": "[ $? -eq 0 ] || fail 'failed app requests left state or files'"
-    },
-    {
       "key": "[\"shellcheck\",\"scripts/check-packaging.sh\",\"SC2016\",\"Expressions don't expand in single quotes, use double quotes for that.\",\"\",\"archive_verify_line=$(grep -nF 'verify_checksum \\\"$archive\\\"' scripts/install.sh | cut -d: -f1)\"]",
       "allowance": 1,
       "reason": "Literal shell text is inspected or passed to a child interpreter for expansion there, not in the calling shell.",

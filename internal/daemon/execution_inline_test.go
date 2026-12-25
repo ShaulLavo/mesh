@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
@@ -263,11 +262,11 @@ func TestInlineCreateDisconnectAfterAcceptanceKeepsTheJob(t *testing.T) {
 // The pages have their own budget: a wait budget that ran out after the wait
 // succeeded still returns both of them.
 func TestInlinePagesOutliveTheWaitBudget(t *testing.T) {
-	f := newNativePipeDaemon(t, inlineAfterWaitFixture+"="+(inlineObservationGrace+200*time.Millisecond).String())
+	f := newNativePipeDaemon(t, inlineExpiryFixture+"=1")
 	req := protocol.Control{Type: protocol.TypeExecutionCreate, RequestID: "late", RequestKey: "late", ExecutionKind: execution.KindPipe, Cwd: f.root, Command: []string{"/bin/sh", "-c", "printf out; printf err >&2"}}
 	job := f.request(t, req).ExecutionReceipt
 	wait := boundPipeRequest(protocol.TypeExecutionWait, job)
-	wait.TimeoutMillis = 10000
+	wait.TimeoutMillis = int(testHangCap.Milliseconds())
 	if done := f.request(t, wait); done.ExecutionWait != "completed" {
 		t.Fatalf("job did not finish: %+v", done)
 	}
@@ -329,7 +328,7 @@ func TestInlineObservationNeedsACurrentGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, _ := executionResponse(request, r, nil)
-	t.Cleanup(func() { inlineAfterWait = func() {} })
+	t.Cleanup(func() { inlineAfterWait = func(context.Context) {} })
 	if observed, err := l.withInlineResult(grantCtx, request, created, nil); err != nil || observed.ExecutionWait != "completed" {
 		t.Fatalf("current grant observation = %+v, %v", observed, err)
 	}
@@ -337,20 +336,20 @@ func TestInlineObservationNeedsACurrentGrant(t *testing.T) {
 	// TestInlinePagesOutliveTheWaitBudget covers the pages.
 	late := request
 	late.WaitMillis = 10
-	inlineAfterWait = func() { time.Sleep(10*time.Millisecond + inlineObservationGrace + 100*time.Millisecond) }
+	inlineAfterWait = awaitInlineExpiry
 	if observed, err := l.withInlineResult(grantCtx, late, created, nil); err != nil || observed.ExecutionWait != "completed" {
 		t.Fatalf("observation past its budget = %+v, %v", observed, err)
 	}
 	// Losing the observation after the wait must keep the accepted receipt.
 	disconnected, disconnect := context.WithCancel(grantCtx)
 	defer disconnect()
-	inlineAfterWait = disconnect
+	inlineAfterWait = func(context.Context) { disconnect() }
 	if reply, err := l.withInlineResult(disconnected, request, created, nil); err != nil || reply.ExecutionReceipt != created.ExecutionReceipt || reply.ExecutionWait != "" || reply.ExecutionOutput != nil {
 		t.Fatalf("disconnected observation: receipt preserved=%t, wait=%q, pages=%d, error=%v", reply.ExecutionReceipt == created.ExecutionReceipt, reply.ExecutionWait, len(reply.ExecutionOutput), err)
 	}
 	// Revoked while the wait is in flight: the check after the wait stops it.
 	revoked := false
-	inlineAfterWait = func() {
+	inlineAfterWait = func(context.Context) {
 		revoked = identity.RevokeDevice(t.Context(), state, device) == nil
 	}
 	observed, err := l.withInlineResult(grantCtx, request, created, nil)

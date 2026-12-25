@@ -782,89 +782,107 @@ func TestTailscaleServeRequiresLiveCertificatesBeforeSwitchingForward(t *testing
 	})
 
 	t.Run("waits until live certificate covers configured authorities", func(t *testing.T) {
-		stateDir := compactSocketTempDir(t)
-		controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
-		httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
-
-		var cachePEM func(context.Context, []byte, []byte) (string, error)
-		liveMgr, err := privatetls.NewManager(privatetls.ManagerOptions{
-			StateDir: stateDir,
-			Config: privatetls.Config{
-				Environment:  privatetls.EnvironmentLive,
-				Email:        "test@mesh.test",
-				AcceptTerms:  true,
-				SANs:         []string{wildcard},
-				PrivateNames: []string{privateName},
-				Zones:        []privatetls.ZoneConfig{{Domain: domains[0], TokenFile: tokenFile}},
-			},
-			OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(liveMgr.Close)
-
-		// Initially NO cert is cached: Tailnet forward MUST wait, then switch only after cert is cached!
-		var certSeeded atomic.Bool
-		var switchedBeforeCert atomic.Bool
-		switchedCh := make(chan struct{}, 1)
-		opts := defaultRunOptions()
-		opts.tlsManager = liveMgr
-		opts.tailscaleTimeout = 2 * time.Second
-		opts.listen = useTCPListeners(controlListener, httpsListener)
-		opts.discoverSelf = func(context.Context) (tailnet.Peer, error) {
-			return tailnet.Peer{Addrs: []string{"127.0.0.1"}}, nil
-		}
-		opts.validateServeAddresses = func([]string) error { return nil }
-		opts.verifyServeForward = func(context.Context, uint16) error { return nil }
-		opts.runCommand = func(context.Context, string, ...string) ([]byte, error) {
-			if !certSeeded.Load() {
-				switchedBeforeCert.Store(true)
-			}
-			select {
-			case switchedCh <- struct{}{}:
-			default:
-			}
-			return nil, nil
-		}
-
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() {
-			done <- run(ctx, Config{
-				StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, TailscaleServe: true,
-			}, opts)
-		}()
-
-		// Confirm forward has NOT switched while live cert is missing.
-		select {
-		case <-switchedCh:
-			t.Fatal("Tailnet forward switched before live cert was issued")
-		case <-time.After(150 * time.Millisecond):
-		}
-
-		// Now seed the live cert covering the configured authority.
-		certPEM, keyPEM := daemonTestMultiSANKeyPair(t, 302, time.Now().UTC(), wildcard)
-		certSeeded.Store(true)
-		if _, err := cachePEM(t.Context(), certPEM, keyPEM); err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-
-		select {
-		case <-switchedCh:
-		case <-time.After(3 * time.Second):
-			cancel()
-			t.Fatal("Tailnet forward did not switch after live cert became ready")
-		}
-		if switchedBeforeCert.Load() {
-			t.Fatal("Tailnet forward switched before live cert was cached")
-		}
-		cancel()
-		if err := <-done; err != nil {
-			t.Fatalf("daemon run error: %v", err)
-		}
+		checkLiveForward(t, domains[0], wildcard, privateName, tokenFile)
 	})
+}
+
+func stopForwardFixture(t *testing.T, cancel context.CancelFunc, done <-chan error) {
+	t.Helper()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("daemon run error: %v", err)
+		}
+	case <-time.After(testHangCap):
+		t.Error("daemon did not stop")
+	}
+}
+
+func checkLiveForward(t *testing.T, domain, wildcard, privateName, tokenFile string) {
+	t.Helper()
+
+	stateDir := compactSocketTempDir(t)
+	controlListener, controlPort := newTCPListener(t, "127.0.0.1:0")
+	httpsListener, httpsPort := newTCPListener(t, "127.0.0.1:0")
+
+	// The second readiness check proves the first saw an empty cache.
+	var probes atomic.Int32
+	waiting := make(chan struct{})
+	var cachePEM func(context.Context, []byte, []byte) (string, error)
+	liveMgr, err := privatetls.NewManager(privatetls.ManagerOptions{
+		StateDir: stateDir,
+		Now: func() time.Time {
+			if probes.Add(1) == 2 {
+				close(waiting)
+			}
+			return time.Now()
+		},
+		Config: privatetls.Config{
+			Environment:  privatetls.EnvironmentLive,
+			Email:        "test@mesh.test",
+			AcceptTerms:  true,
+			SANs:         []string{wildcard},
+			PrivateNames: []string{privateName},
+			Zones:        []privatetls.ZoneConfig{{Domain: domain, TokenFile: tokenFile}},
+		},
+		OnCache: func(fn func(context.Context, []byte, []byte) (string, error)) { cachePEM = fn },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(liveMgr.Close)
+
+	switched := make(chan error, 1)
+	opts := defaultRunOptions()
+	opts.tlsManager = liveMgr
+	opts.tailscaleTimeout = testHangCap
+	opts.listen = useTCPListeners(controlListener, httpsListener)
+	opts.discoverSelf = func(context.Context) (tailnet.Peer, error) {
+		return tailnet.Peer{Addrs: []string{"127.0.0.1"}}, nil
+	}
+	opts.validateServeAddresses = func([]string) error { return nil }
+	opts.verifyServeForward = func(context.Context, uint16) error { return nil }
+	opts.runCommand = func(context.Context, string, ...string) ([]byte, error) {
+		select {
+		case switched <- liveMgr.LiveCertificatesReady(time.Now()):
+		default:
+		}
+		return nil, nil
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), testHangCap)
+	done := make(chan error, 1)
+	go func() {
+		defer close(done)
+		done <- run(ctx, Config{
+			StateDir: stateDir, TailnetPort: controlPort, HTTPSPort: httpsPort, TailscaleServe: true,
+		}, opts)
+	}()
+	defer stopForwardFixture(t, cancel, done)
+	select {
+	case <-waiting:
+	case <-switched:
+		t.Fatal("Tailnet forward switched before live cert was issued")
+	case err := <-done:
+		t.Fatalf("daemon stopped before checking live certificates: %v", err)
+	case <-ctx.Done():
+		t.Fatal("daemon did not wait for a live certificate")
+	}
+	certPEM, keyPEM := daemonTestMultiSANKeyPair(t, 302, time.Now().UTC(), wildcard)
+	if _, err := cachePEM(t.Context(), certPEM, keyPEM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-switched:
+		if err != nil {
+			t.Fatalf("Tailnet forward switched without certificate coverage: %v", err)
+		}
+	case err := <-done:
+		t.Fatalf("daemon stopped before switching the Tailnet forward: %v", err)
+	case <-ctx.Done():
+		t.Fatal("Tailnet forward did not switch after live cert became ready")
+	}
 }
 
 func checkCutoverNonemptyReceiptBlocked(t *testing.T, sameOwner bool) {

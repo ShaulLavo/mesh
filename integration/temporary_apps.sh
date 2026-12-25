@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/isolate.sh" || exit 1
 set -uo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/daemon_ready.sh" || exit 1
 
 if [ -z "${MESH:-}" ]; then
   MESH=$PWD/mesh
@@ -28,11 +29,7 @@ mkdir -p "$TEST_ROOT/source"
 printf '%s\n' '<!doctype html><title>Temporary app</title>' >"$TEST_ROOT/source/index.html"
 "$MESH" daemon --app-data-root "$TEST_ROOT/workload" >"$TEST_ROOT/daemon.log" 2>&1 &
 DAEMON=$!
-for _ in $(seq 80); do
-  [ -S "$MESH_STATE_DIR/daemon.sock" ] && break
-  sleep 0.05
-done
-[ -S "$MESH_STATE_DIR/daemon.sock" ] || fail "daemon startup: $(cat "$TEST_ROOT/daemon.log")"
+wait_for_fixture_daemon "$DAEMON" || fail "daemon startup: $(cat "$TEST_ROOT/daemon.log")"
 
 "$MESH" app --help >"$TEST_ROOT/help" || fail 'app help failed'
 grep -Eq 'create|Create' "$TEST_ROOT/help" || fail 'app create absent from help'
@@ -53,7 +50,7 @@ fi
 grep -Eq -- '--apps' "$TEST_ROOT/list.err" || fail "list error unclear: $(cat "$TEST_ROOT/list.err")"
 
 "$MESH" ls >"$TEST_ROOT/sessions.out" || fail 'ordinary daemon stopped accepting controls'
-python3 - "$MESH_STATE_DIR/mesh.db" "$TEST_ROOT/source/index.html" "$TEST_ROOT/workload" <<'PY'
+python3 - "$MESH_STATE_DIR/mesh.db" "$TEST_ROOT/source/index.html" "$TEST_ROOT/workload" <<'PY' || fail 'failed app requests left state or files'
 import os
 import sqlite3
 import sys
@@ -70,7 +67,6 @@ with open(source_path, encoding='utf-8') as source:
 if os.path.exists(workload_path):
     raise SystemExit('unconfigured daemon created app workload data')
 PY
-[ $? -eq 0 ] || fail 'failed app requests left state or files'
 
 kill -TERM "$DAEMON"
 wait "$DAEMON" || fail 'daemon did not stop cleanly'
