@@ -179,8 +179,12 @@ case "$1 $2" in
   'pr view')
     if [[ $* == *headRefOid* ]]; then
       head=$(git --git-dir="$FIXTURE_REMOTE" rev-parse refs/heads/automation/cask-updates)
+      if [[ -s $GH_STATE/pr.lag ]]; then
+        sed -i.bak 1d "$GH_STATE/pr.lag"
+        head=$(printf '%040d' 0)
+      fi
       echo "$head" >"$GH_STATE/pr.validated"
-      printf '%s\tmain\tautomation/cask-updates\t%s\tfalse\n' "${PR_REPOSITORY:-ShaulLavo/mesh}" "$head"
+      printf '%s\tmain\tautomation/cask-updates\tfalse\t%s\n' "${PR_REPOSITORY:-ShaulLavo/mesh}" "$head"
     elif [[ $* == *isDraft* ]]; then
       [[ ${FAIL_DRAFT:-0} == 0 ]] || { echo 'draft API failed' >&2; exit 1; }
       echo "${PR_DRAFT:-false}"
@@ -422,6 +426,13 @@ check_cask_controls() {
   before=$(grep -c '^pr edit ' "$test_root/gh.log" || true)
   expect_failure 'does not match automation/cask-updates' release_env PR_REPOSITORY=foreign/mesh cask
   [[ $(grep -c '^pr edit ' "$test_root/gh.log" || true) == "$before" ]] || fail 'edited a PR with the wrong identity'
+  # GitHub may show the old head shortly after the push, but not forever.
+  printf 'old\nold\n' >"$state/pr.lag"
+  (release_env MESH_CASK_HEAD_DELAY=0 cask) >/dev/null
+  [[ ! -s $state/pr.lag ]] || fail 'did not ask again for the pushed Cask head'
+  printf "old\n%.0s" {1..20} >"$state/pr.lag"
+  expect_failure 'does not match automation/cask-updates' release_env MESH_CASK_HEAD_DELAY=0 cask
+  rm "$state/pr.lag"
   expect_failure 'list API failed' release_env FAIL_LIST=1 cask
   rm -f "$state/pr.ci"
   expect_failure 'status API failed' release_env FAIL_STATUS=1 cask
