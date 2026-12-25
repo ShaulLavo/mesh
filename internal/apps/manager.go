@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/domainpolicy"
-	"github.com/shaul/mesh/internal/serve"
 	"github.com/shaul/mesh/internal/sockdiag"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transfer"
@@ -220,20 +219,12 @@ func serverRouteKey(label string, ws workspaceState) string {
 	return label
 }
 
-func staticAppHandler(label, root string) http.Handler {
-	h, err := serve.Handler(serve.Service{Name: label, Kind: serve.Static, Target: root}, "/")
-	if err != nil {
-		return nil
-	}
-	return h
-}
-
 func buildEntryFromRow(row storage.AppRow) *appEntry {
 	ws := decodeWorkspace(row.WorkspaceJSON)
 	rec := recordFromRow(row)
 	var staticHandler http.Handler
 	if rec.Status == statusActive && rec.Ready && rec.Kind == kindStatic && ws.Root != "" {
-		staticHandler = staticAppHandler(row.Label, ws.Root)
+		staticHandler = staticAppHandler(row.Label, ws.Root, row.Revision)
 	}
 	entry := &appEntry{
 		label:           row.Label,
@@ -1207,7 +1198,7 @@ func (r *Runtime) finalizeUpdateLocked(
 ) {
 	var staticHandler http.Handler
 	if newRow.Kind == kindStatic {
-		staticHandler = staticAppHandler(newRow.Label, newWS.Root)
+		staticHandler = staticAppHandler(newRow.Label, newWS.Root, newRow.Revision)
 	}
 	entry.snapshot.Store(&appSnapshot{
 		record:        recordFromRow(newRow),
@@ -1820,7 +1811,7 @@ func (r *Runtime) stageAndSetupWithOutput(ctx context.Context, uploadID, label s
 		return nil, "", fmt.Errorf("app: extract archive: %w", err)
 	}
 	if q.Setup == "" {
-		return sw, "", nil
+		return sw.validate(q.Kind, "")
 	}
 	if r.cfg.Workers == nil {
 		sw.cleanup()
@@ -1835,7 +1826,17 @@ func (r *Runtime) stageAndSetupWithOutput(ctx context.Context, uploadID, label s
 		sw.cleanup()
 		return nil, out, fmt.Errorf("app: setup failed: %w", err)
 	}
-	return sw, out, nil
+	return sw.validate(q.Kind, out)
+}
+
+func (s *stagedWorkspace) validate(kind, output string) (*stagedWorkspace, string, error) {
+	if normalizedKind(kind) == kindStatic {
+		if _, err := loadStaticHeaders(s.path); err != nil {
+			s.cleanup()
+			return nil, output, err
+		}
+	}
+	return s, output, nil
 }
 
 func (r *Runtime) pickFreshLabel(ctx context.Context) (string, error) {

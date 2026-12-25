@@ -80,6 +80,54 @@ the managed copy and are deleted with it.
 For a dependency-free server example with shared SQLite favorites, see
 [A little color room](../../examples/palette-server/README.md).
 
+## Serve a static WebAssembly app
+
+Put a plain text file named `_headers` at the top of the directory you upload.
+This example enables cross-origin isolation for `SharedArrayBuffer` and
+WebAssembly threads. It also lets the browser cache versioned assets for a year.
+
+```text
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+  Cross-Origin-Resource-Policy: same-origin
+
+/assets/*
+  Cache-Control: private, max-age=31536000, immutable
+```
+
+Give each file under `/assets/` a new name when its contents change. Keep
+unversioned files outside that directory or add a later rule with
+`Cache-Control: no-cache`. With `require-corp`, resources loaded from other
+origins must allow embedding. Check `crossOriginIsolated` in the browser console.
+
+Mesh accepts a subset of the Cloudflare Pages format. Start a path at the
+left margin and indent each header. A single `*` matches any text, including
+slashes. Paths match the decoded request path without the query, so use `/`
+for the home page. Later matches replace earlier values of the same header.
+Blank lines and lines starting with `#` are ignored.
+
+Only the four headers above are supported. The opener and resource policies
+accept `same-origin`. The embedder policy accepts `require-corp` or
+`credentialless`. Mesh keeps the rules file private and checks it on create
+and update. Invalid rules or a file over 64 KiB stop publication. The previous
+revision stays live after a failed update.
+
+To serve compressed files, ship the original and one or both compressed
+copies beside it. For example, with the Brotli and gzip tools installed, run
+
+```sh
+brotli -f -o site/assets/main.wasm.br site/assets/main.wasm
+gzip -c site/assets/main.wasm > site/assets/main.wasm.gz
+mesh app create pc ./site
+```
+
+Keep fetching `/assets/main.wasm`. Mesh chooses an acceptable copy using
+`Accept-Encoding` and sends the original media type. Each encoding has its
+own ETag. Byte ranges refer to the selected bytes. Rebuild compressed copies
+whenever the original changes. Mesh serves the files as supplied and counts
+all copies toward the upload limit.
+
 ## Open a private app
 
 Connect your device to the Tailnet, then open the returned HTTPS URL. Mesh checks
@@ -126,12 +174,12 @@ same-origin admission and framing policy. WebSocket upgrades require the app's
 exact Origin. Apps must keep GET requests read-only and protect mutations from
 legacy clients that omit browser headers.
 
-A server app controls browser caching of its assets with `Cache-Control`. Mesh
+Server and static apps control browser caching of assets with `Cache-Control`. Mesh
 rewrites the policy to `private`, so `public, max-age=31536000, immutable`
 reaches the browser as `private, max-age=31536000, immutable`. Use long
-lifetimes only for files with a content hash in their name. HTML, errors,
-responses without a policy, and all files of a static app are sent as
-`no-store`. A `304` without a policy keeps the one the browser already stored.
+lifetimes only for files with a content hash in their name. HTML, errors and
+responses without a policy use `no-store`. Opening a page always checks access
+again. A `304` without a policy keeps the one the browser already stored.
 
 ## Manage the lifecycle
 

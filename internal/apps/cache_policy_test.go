@@ -188,9 +188,9 @@ func TestAppGateResponsesAreNotStored(t *testing.T) {
 	})
 }
 
-func TestStaticAppIsNotStored(t *testing.T) {
+func TestStaticAppWithoutRulesIsNotStored(t *testing.T) {
 	f := newUnifiedFixture(t)
-	// A static app cannot state a policy, and its file names prove nothing:
+	// File names alone prove nothing about cache lifetime:
 	// "app-Section2.js" looks exactly like a bundler hash.
 	app := f.createStatic(t, map[string]string{"index.html": "ok", "app-Section2.js": "ok"})
 	view := f.viewCookieFor(t, f.pairBrowser(t), app.ID)
