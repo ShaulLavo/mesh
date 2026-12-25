@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -249,10 +250,9 @@ func knownOtherBoot(boot string) bool {
 	return boot != "" && worker.BootID() != "" && boot != worker.BootID()
 }
 
-// Reserve creates the directory before publishing its markers. Give it the
-// full launch window. After that, only an empty directory or a lone log is
-// harmless: every launch publishes a reservation before starting a worker.
-// A socket, marker, damaged record or other evidence stays unresolved at any age.
+// Reserve can leave a barrier and staged files before publishing the
+// reservation that every worker needs to start. Allow the full launch
+// window even for an empty directory. Any other evidence still blocks.
 func (l *lifecycle) abandonedLaunchDir(id string) bool {
 	root, err := os.OpenRoot(l.sessionsDir)
 	if err != nil {
@@ -265,11 +265,13 @@ func (l *lifecycle) abandonedLaunchDir(id string) bool {
 	}
 	defer func() { _ = dir.Close() }()
 	entries, err := fs.ReadDir(dir.FS(), ".")
-	if err != nil || len(entries) > 1 {
+	if err != nil {
 		return false
 	}
-	if len(entries) == 1 && (entries[0].Name() != paths.Log("") || !entries[0].Type().IsRegular()) {
-		return false
+	for _, entry := range entries {
+		if !isLaunchRemnant(entry) {
+			return false
+		}
 	}
 	// Check freshness last so publication during the scan also blocks.
 	info, err := root.Lstat(id)
@@ -278,6 +280,16 @@ func (l *lifecycle) abandonedLaunchDir(id string) bool {
 	}
 	held, err := dir.Stat(".")
 	return err == nil && os.SameFile(info, held)
+}
+
+func isLaunchRemnant(entry fs.DirEntry) bool {
+	const barrier = ".barrier"
+	const tempPrefix = ".tmp-"
+	if !entry.Type().IsRegular() {
+		return false
+	}
+	name := entry.Name()
+	return name == paths.Log("") || name == barrier || strings.HasPrefix(name, tempPrefix)
 }
 
 type sessionFate int

@@ -2,9 +2,13 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -141,5 +145,59 @@ func TestDiscoveryRejectsLinkedSessionDirectory(t *testing.T) {
 	if err := os.Symlink("empty", filepath.Join(l.sessionsDir, "7CMQ")); err != nil {
 		t.Fatal(err)
 	}
+	requireDiscoveryBlocked(t, l)
+}
+
+func TestDiscoveryAfterFailedReserve(t *testing.T) {
+	// Only the child may change the process-wide file limit and signal handling.
+	const child = "MESH_TEST_RESERVATION_WRITE_FAILURE"
+	if os.Getenv(child) == "" {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDiscoveryAfterFailedReserve$") //nolint:gosec // re-execute this test binary with a fixed selector
+		cmd.Env = append(os.Environ(), child+"=1")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("reservation write failure: %v\n%s", err, output)
+		}
+		return
+	}
+
+	l := labelledTestLifecycle(t, &lifecycleTestCatalog{}, nil)
+	signal.Ignore(syscall.SIGXFSZ)
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{}); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := worker.Reserve(l.sessionsDir, session.Managed)
+	if !errors.Is(err, syscall.EFBIG) {
+		t.Fatalf("Reserve = %v, want a failed write", err)
+	}
+	dir := filepath.Join(l.sessionsDir, ref.ID)
+	if _, err := os.Stat(filepath.Join(dir, ".barrier")); err != nil {
+		t.Fatalf("missing reservation barrier: %v", err)
+	}
+	requireDiscoveryBlocked(t, l)
+	ageSessionDirectory(t, dir)
+	if _, found, err := l.findLabelled(t.Context(), "serve /dev"); err != nil || found {
+		t.Fatalf("failed reservation blocked discovery: found=%t err=%v", found, err)
+	}
+}
+
+func TestDiscoveryChecksEveryReservationRemnant(t *testing.T) {
+	l := labelledTestLifecycle(t, &lifecycleTestCatalog{}, nil)
+	dir := filepath.Join(l.sessionsDir, "7CMQ")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".tmp-partial", ".barrier", "worker.log"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ageSessionDirectory(t, dir)
+		if _, found, err := l.findLabelled(t.Context(), "serve /dev"); err != nil || found {
+			t.Fatalf("discovery after adding %s: found=%t err=%v", name, found, err)
+		}
+	}
+	if err := os.Symlink("worker.log", filepath.Join(dir, ".tmp-link")); err != nil {
+		t.Fatal(err)
+	}
+	ageSessionDirectory(t, dir)
 	requireDiscoveryBlocked(t, l)
 }

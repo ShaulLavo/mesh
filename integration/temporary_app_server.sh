@@ -85,10 +85,10 @@ start_daemon() {
 
 start_daemon
 
-# A failed launch from a previous boot left only its log.
-mkdir -p "$ORIGIN_STATE/s/7CMQ"
-touch "$ORIGIN_STATE/s/7CMQ/worker.log"
-touch -t 200001010000 "$ORIGIN_STATE/s/7CMQ"
+# One launch left a log. Another stopped while staging its reservation.
+mkdir -p "$ORIGIN_STATE/s/7CMQ" "$ORIGIN_STATE/s/J1HM" || fail 'create abandoned session directories'
+touch "$ORIGIN_STATE/s/7CMQ/worker.log" "$ORIGIN_STATE/s/J1HM/.barrier" "$ORIGIN_STATE/s/J1HM/.tmp-partial" || fail 'stage failed launches'
+touch -t 200001010000 "$ORIGIN_STATE/s/7CMQ" "$ORIGIN_STATE/s/J1HM" || fail 'age failed launches'
 
 MESH_STATE_DIR="$ORIGIN_STATE" "$MESH_APP" app create local "$SOURCE" --run './server' --setup 'printf setup-complete >setup.txt' --port "$BACKEND_PORT" --json >"$TEST_ROOT/create.json" || fail 'create HTTP app'
 APP_ID=$(python3 - "$TEST_ROOT/create.json" <<'PY'
