@@ -62,7 +62,7 @@ func (s *runtimeSessions) startReserved(ctx context.Context, ref session.Reserva
 	}
 	return session.CommandProcess{}, err
 }
-func (s *runtimeSessions) ownedFate(attempt *storage.ServiceAttempt) ownedObservation {
+func (s *runtimeSessions) ownedFate(_ context.Context, attempt *storage.ServiceAttempt) ownedObservation {
 	ref := attempt.Reference
 	s.refsMu.Lock()
 	current, exists := s.refs[ref.ID]
@@ -87,7 +87,7 @@ func (s *runtimeSessions) ownedFate(attempt *storage.ServiceAttempt) ownedObserv
 	return ownedObservation{fate: sessionLive}
 }
 func (s *runtimeSessions) stopOwned(ctx context.Context, attempt *storage.ServiceAttempt) error {
-	if s.ownedFate(attempt).fate == sessionUnknown {
+	if s.ownedFate(ctx, attempt).fate == sessionUnknown {
 		return fmt.Errorf("unknown exact instance")
 	}
 	return s.stopSession(ctx, attempt.Reference.ID)

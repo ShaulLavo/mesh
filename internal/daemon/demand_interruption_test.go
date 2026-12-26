@@ -171,12 +171,12 @@ func TestRuntimeReusedPIDWaitsForWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := lc.ownedFate(attempt)
+	got := lc.ownedFate(t.Context(), attempt)
 	_ = listener.Close()
 	if got.fate != sessionLive {
 		t.Fatalf("released worker still draining output: %+v", got)
 	}
-	if got = lc.ownedFate(attempt); got.fate != sessionEnded || !got.interrupted {
+	if got = lc.ownedFate(t.Context(), attempt); got.fate != sessionEnded || !got.interrupted {
 		t.Fatalf("recycled PID kept the attempt alive: %+v", got)
 	}
 }

@@ -27,7 +27,7 @@ type serviceRuntimeStore interface {
 type managedDemandSessions interface {
 	reserveLabelled(context.Context) (session.Reservation, error)
 	startReserved(context.Context, session.Reservation, meshserve.Service) (session.CommandProcess, error)
-	ownedFate(*storage.ServiceAttempt) ownedObservation
+	ownedFate(context.Context, *storage.ServiceAttempt) ownedObservation
 	stopOwned(context.Context, *storage.ServiceAttempt) error
 }
 
@@ -497,7 +497,7 @@ func (r *demandRoute) pollRuntimeReadiness(
 	requireAttribution bool,
 ) (bool, error) {
 	ref := attempt.Reference
-	observation := r.manager.persistence.sessions.ownedFate(attempt)
+	observation := r.manager.persistence.sessions.ownedFate(ctx, attempt)
 	if observation.fate == sessionEnded {
 		return true, r.terminalRuntimeFailure(service, ref, observation)
 	}
@@ -646,7 +646,7 @@ func (r *demandRoute) adoptRuntime(ctx context.Context, transition *demandTransi
 	}
 	observation := ownedObservation{}
 	if record.Attempt != nil {
-		observation = r.manager.persistence.sessions.ownedFate(record.Attempt)
+		observation = r.manager.persistence.sessions.ownedFate(ctx, record.Attempt)
 	}
 	r.restoreObservedRuntime(transition, record, observation)
 }
@@ -935,7 +935,7 @@ func (r *demandRoute) checkRuntimeSession() {
 	if !running {
 		return
 	}
-	observation := r.manager.persistence.sessions.ownedFate(record.Attempt)
+	observation := r.manager.persistence.sessions.ownedFate(r.manager.ctx, record.Attempt)
 	if observation.fate != sessionEnded {
 		return
 	}

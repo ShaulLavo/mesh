@@ -66,14 +66,14 @@ func TestRuntimeExactFateDoesNotInferExitFromPIDOrMissingDirectory(t *testing.T)
 	if err := worker.WriteMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if got := lifecycle.ownedFate(attempt); got.fate != sessionLive {
+	if got := lifecycle.ownedFate(t.Context(), attempt); got.fate != sessionLive {
 		t.Fatalf("numeric PID became authority: %+v", got)
 	}
 	meta.Reservation = nil
 	if err := worker.WriteMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if got := lifecycle.ownedFate(attempt); got.fate != sessionUnknown {
+	if got := lifecycle.ownedFate(t.Context(), attempt); got.fate != sessionUnknown {
 		t.Fatalf("unknown instance = %+v", got)
 	}
 	if err := lifecycle.stopOwned(t.Context(), attempt); err == nil {
@@ -82,7 +82,7 @@ func TestRuntimeExactFateDoesNotInferExitFromPIDOrMissingDirectory(t *testing.T)
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if got := lifecycle.ownedFate(attempt); got.fate != sessionUnknown {
+	if got := lifecycle.ownedFate(t.Context(), attempt); got.fate != sessionUnknown {
 		t.Fatalf("missing directory = %+v", got)
 	}
 }

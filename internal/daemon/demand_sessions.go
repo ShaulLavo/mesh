@@ -347,7 +347,7 @@ func (l *lifecycle) startReserved(ctx context.Context, ref session.Reservation, 
 	return launched.Meta.CommandProcess(), nil
 }
 
-func (l *lifecycle) ownedFate(attempt *storage.ServiceAttempt) ownedObservation {
+func (l *lifecycle) ownedFate(ctx context.Context, attempt *storage.ServiceAttempt) ownedObservation {
 	ref := attempt.Reference
 	if ref.Validate() != nil || ref.Purpose != session.Managed {
 		return ownedObservation{}
@@ -363,7 +363,7 @@ func (l *lifecycle) ownedFate(attempt *storage.ServiceAttempt) ownedObservation 
 	meta, err := worker.ReadMeta(dir)
 	// A retired directory no longer holds the command identity. Only the
 	// same attempt's durable copy can establish an interruption in that case.
-	if errors.Is(err, os.ErrNotExist) && missingSessionDir(dir) && worker.CommandGone(ref.ID, attempt.Process) {
+	if errors.Is(err, os.ErrNotExist) && l.missingSessionDir(ref.ID) && worker.CommandGone(ref.ID, attempt.Process) {
 		return ownedObservation{fate: sessionEnded, interrupted: true}
 	}
 	observation := exactObservation(attempt, meta, err)
@@ -372,7 +372,7 @@ func (l *lifecycle) ownedFate(attempt *storage.ServiceAttempt) ownedObservation 
 	}
 	// The worker may still be draining output and publishing a normal exit.
 	// As in catalog discovery, reread after a definitive socket failure.
-	if !workerDefinitelyUnavailable(newUnixWorkerProbe().Probe(context.Background(), paths.Socket(dir))) {
+	if !workerDefinitelyUnavailable(newUnixWorkerProbe().Probe(ctx, paths.Socket(dir))) {
 		return observation
 	}
 	meta, err = worker.ReadMeta(dir)
@@ -383,8 +383,13 @@ func (l *lifecycle) ownedFate(attempt *storage.ServiceAttempt) ownedObservation 
 	return final
 }
 
-func missingSessionDir(dir string) bool {
-	_, err := os.Lstat(dir)
+func (l *lifecycle) missingSessionDir(id string) bool {
+	root, err := os.OpenRoot(l.sessionsDir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	_, err = root.Lstat(id)
 	return errors.Is(err, os.ErrNotExist)
 }
 
@@ -412,7 +417,7 @@ func exactObservation(attempt *storage.ServiceAttempt, meta worker.Meta, err err
 
 func (l *lifecycle) stopOwned(ctx context.Context, attempt *storage.ServiceAttempt) error {
 	ref := attempt.Reference
-	if observation := l.ownedFate(attempt); observation.fate == sessionEnded {
+	if observation := l.ownedFate(ctx, attempt); observation.fate == sessionEnded {
 		return nil
 	}
 	connect := func(ctx context.Context, id protocol.SessionID) (transport.Conn, error) {
@@ -420,7 +425,7 @@ func (l *lifecycle) stopOwned(ctx context.Context, attempt *storage.ServiceAttem
 		if err != nil {
 			return nil, err
 		}
-		if l.ownedFate(attempt).fate != sessionLive {
+		if l.ownedFate(ctx, attempt).fate != sessionLive {
 			_ = conn.Close()
 			return nil, fmt.Errorf("session %s instance is unresolved", ref.ID)
 		}
@@ -428,13 +433,13 @@ func (l *lifecycle) stopOwned(ctx context.Context, attempt *storage.ServiceAttem
 	}
 	_, err := l.forwardOneShot(ctx, protocol.Control{Type: protocol.TypeKill, RequestID: demandRequestID("stop"), SessionID: ref.ID}, connect)
 	if err != nil {
-		if l.ownedFate(attempt).fate == sessionEnded {
+		if l.ownedFate(ctx, attempt).fate == sessionEnded {
 			return nil
 		}
 		return err
 	}
 	for {
-		if l.ownedFate(attempt).fate == sessionEnded {
+		if l.ownedFate(ctx, attempt).fate == sessionEnded {
 			return nil
 		}
 		select {
