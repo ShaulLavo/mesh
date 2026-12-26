@@ -7,8 +7,8 @@ import (
 	"github.com/shaul/mesh/internal/session"
 )
 
-// ErrCommandGone means a session's command and every process in its kernel
-// session have exited, so there is nothing left to list.
+// ErrCommandGone means no command or remaining members were found in the
+// kernel session on Linux or the command group and its descendants on Darwin.
 var ErrCommandGone = errors.New("command process is gone")
 
 func (m Meta) CommandProcess() session.CommandProcess {

@@ -19,7 +19,7 @@ import (
 // Leave a refused socket and running metadata, as when the worker and its
 // command are killed together before the worker can publish an exit.
 func TestRuntimeInterruptedCommand(t *testing.T) {
-	for _, scenario := range []string{"cleanup", "supervise", "missing-directory"} {
+	for _, scenario := range []string{"cleanup", "supervise", "missing-directory", "stop-during-launch"} {
 		t.Run(scenario, func(t *testing.T) { checkInterruptedCommand(t, scenario) })
 	}
 }
@@ -41,11 +41,23 @@ func checkInterruptedCommand(t *testing.T, scenario string) {
 		if err := worker.WriteMeta(dir, meta); err != nil {
 			return worker.Launched{}, fmt.Errorf("publish fixture: %w", err)
 		}
+		if scenario == "stop-during-launch" {
+			_, _, err := f.manager.route("dev").acceptStop()
+			return worker.Launched{Meta: meta}, err
+		}
 		return worker.Launched{Meta: meta}, nil
 	})
 	f.manager.persistence.sessions = lc
 	f.sync(t)
-	enterRuntime(t, f.manager)
+	if scenario == "stop-during-launch" {
+		if release, err := f.manager.Enter(t.Context(), "dev"); err == nil {
+			release()
+			t.Fatal("superseded launch became ready")
+		}
+		settleDemand(t, f.manager)
+	} else {
+		enterRuntime(t, f.manager)
+	}
 	first := f.record(t).Attempt.Reference
 	dir := filepath.Join(lc.sessionsDir, first.ID)
 	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: paths.Socket(dir), Net: "unix"})
@@ -54,7 +66,7 @@ func checkInterruptedCommand(t *testing.T, scenario string) {
 	}
 	stale.SetUnlinkOnClose(false)
 	_ = stale.Close()
-	if scenario == "missing-directory" {
+	if scenario == "missing-directory" || scenario == "stop-during-launch" {
 		f.manager.Close()
 		if err := os.RemoveAll(dir); err != nil {
 			t.Fatal(err)

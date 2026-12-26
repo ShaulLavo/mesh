@@ -400,20 +400,28 @@ func (r *demandRoute) prepareRuntimeStart(transition *demandTransition, service 
 }
 
 func (r *demandRoute) runtimePhase(ref session.Reservation, phase storage.ServicePhase, process session.CommandProcess) error {
-	return r.changeRuntime(func(record *storage.ServiceRuntime) error {
+	var superseded error
+	err := r.changeRuntime(func(record *storage.ServiceRuntime) error {
 		if record.Attempt == nil || record.Attempt.Reference != ref {
 			return fmt.Errorf("daemon: stale managed attempt")
 		}
+		// A stop can be accepted while launch is publishing the worker.
+		// Save the identity for cleanup without advancing to readiness.
+		record.Attempt.Process = process
 		if record.Phase == storage.ServiceCleanup {
-			return fmt.Errorf("daemon: managed attempt owes cleanup")
+			superseded = fmt.Errorf("daemon: managed attempt owes cleanup")
+			return nil
 		}
 		record.Phase = phase
-		record.Attempt.Process = process
 		if phase == storage.ServiceReady {
 			record.Attempt.ReadyAt = r.manager.now()
 		}
 		return nil
 	}, nil)
+	if err != nil {
+		return err
+	}
+	return superseded
 }
 
 func (r *demandRoute) runRuntimeStart(transition *demandTransition, service meshserve.Service, cause demandCause) {
