@@ -26,9 +26,9 @@ type serviceRuntimeStore interface {
 
 type managedDemandSessions interface {
 	reserveLabelled(context.Context) (session.Reservation, error)
-	startReserved(context.Context, session.Reservation, meshserve.Service) error
-	ownedFate(session.Reservation) ownedObservation
-	stopOwned(context.Context, session.Reservation) error
+	startReserved(context.Context, session.Reservation, meshserve.Service) (session.CommandProcess, error)
+	ownedFate(context.Context, *storage.ServiceAttempt) ownedObservation
+	stopOwned(context.Context, *storage.ServiceAttempt) error
 }
 
 type runtimeIntent struct {
@@ -399,13 +399,18 @@ func (r *demandRoute) prepareRuntimeStart(transition *demandTransition, service 
 	return reference, err
 }
 
-func (r *demandRoute) runtimePhase(ref session.Reservation, phase storage.ServicePhase) error {
-	return r.changeRuntime(func(record *storage.ServiceRuntime) error {
+func (r *demandRoute) runtimePhase(ref session.Reservation, phase storage.ServicePhase, process session.CommandProcess) error {
+	var superseded error
+	err := r.changeRuntime(func(record *storage.ServiceRuntime) error {
 		if record.Attempt == nil || record.Attempt.Reference != ref {
 			return fmt.Errorf("daemon: stale managed attempt")
 		}
+		// A stop can be accepted while launch is publishing the worker.
+		// Save the identity for cleanup without advancing to readiness.
+		record.Attempt.Process = process
 		if record.Phase == storage.ServiceCleanup {
-			return fmt.Errorf("daemon: managed attempt owes cleanup")
+			superseded = fmt.Errorf("daemon: managed attempt owes cleanup")
+			return nil
 		}
 		record.Phase = phase
 		if phase == storage.ServiceReady {
@@ -413,6 +418,10 @@ func (r *demandRoute) runtimePhase(ref session.Reservation, phase storage.Servic
 		}
 		return nil
 	}, nil)
+	if err != nil {
+		return err
+	}
+	return superseded
 }
 
 func (r *demandRoute) runRuntimeStart(transition *demandTransition, service meshserve.Service, cause demandCause) {
@@ -425,7 +434,7 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 		r.finishStart(transition, "", err, cause)
 		return
 	}
-	err = m.persistence.sessions.startReserved(m.ctx, ref, service)
+	process, err := m.persistence.sessions.startReserved(m.ctx, ref, service)
 	m.finishPhase()
 	if errors.As(err, new(publicationError)) {
 		m.report(err)
@@ -434,17 +443,17 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 	if err != nil {
 		var noStart *recovery.LaunchFailure
 		if errors.As(err, &noStart) {
-			_ = r.consumeRuntime(ref, ownedObservation{fate: sessionEnded}, true)
+			_ = r.consumeRuntime(ref, ownedObservation{fate: sessionEnded})
 			err = demandFailure{summary: err.Error(), message: err.Error(), ended: true}
 		}
 	} else {
-		err = r.runtimePhase(ref, storage.ServiceReadiness)
+		err = r.runtimePhase(ref, storage.ServiceReadiness, process)
 		if err == nil {
 			err = r.awaitRuntimeReady(service, ref)
 		}
 	}
 	if err == nil {
-		err = r.runtimePhase(ref, storage.ServiceReady)
+		err = r.runtimePhase(ref, storage.ServiceReady, process)
 	}
 	r.finishStart(transition, ref.ID, err, cause)
 	if err == nil {
@@ -465,7 +474,7 @@ func (r *demandRoute) awaitRuntimeReady(service meshserve.Service, ref session.R
 	attr, hasAttr := r.manager.sessions.(attributedDemandSessions)
 	requireAttribution := hasAttr && service.Kind == meshserve.Proxy && len(numPorts) > 0 && r.manager.verifyListeners != nil
 	for {
-		done, err := r.pollRuntimeReadiness(ctx, service, ref, deadline, wallDeadline, ports, numPorts, attr, requireAttribution)
+		done, err := r.pollRuntimeReadiness(ctx, service, record.Attempt, deadline, wallDeadline, ports, numPorts, attr, requireAttribution)
 		if done || err != nil {
 			return err
 		}
@@ -480,14 +489,15 @@ func (r *demandRoute) awaitRuntimeReady(service meshserve.Service, ref session.R
 func (r *demandRoute) pollRuntimeReadiness(
 	ctx context.Context,
 	service meshserve.Service,
-	ref session.Reservation,
+	attempt *storage.ServiceAttempt,
 	deadline, wallDeadline time.Time,
 	ports []string,
 	numPorts []uint16,
 	attr attributedDemandSessions,
 	requireAttribution bool,
 ) (bool, error) {
-	observation := r.manager.persistence.sessions.ownedFate(ref)
+	ref := attempt.Reference
+	observation := r.manager.persistence.sessions.ownedFate(ctx, attempt)
 	if observation.fate == sessionEnded {
 		return true, r.terminalRuntimeFailure(service, ref, observation)
 	}
@@ -506,7 +516,7 @@ func (r *demandRoute) pollRuntimeReadiness(
 }
 
 func (r *demandRoute) terminalRuntimeFailure(service meshserve.Service, ref session.Reservation, observation ownedObservation) error {
-	if err := r.consumeRuntime(ref, observation, true); err != nil {
+	if err := r.consumeRuntime(ref, observation); err != nil {
 		return err
 	}
 	return r.manager.startFailure(r.manager.ctx, service, ref.ID, exitDescription(observation.code), false)
@@ -531,7 +541,7 @@ func (r *demandRoute) runtimeReadinessFailure(ctx context.Context, ref session.R
 	return demandFailure{summary: reason, message: diagnostic.Error(), ended: ended}
 }
 
-func (r *demandRoute) consumeRuntime(ref session.Reservation, observation ownedObservation, failure bool) error {
+func (r *demandRoute) consumeRuntime(ref session.Reservation, observation ownedObservation) error {
 	return r.changeRuntime(func(record *storage.ServiceRuntime) error {
 		if record.Attempt == nil {
 			return nil
@@ -539,7 +549,7 @@ func (r *demandRoute) consumeRuntime(ref session.Reservation, observation ownedO
 		if record.Attempt.Reference != ref {
 			return fmt.Errorf("daemon: stale terminal attempt")
 		}
-		consumeRuntimeObservation(record, observation, failure, r.manager.now())
+		consumeRuntimeObservation(record, observation, true, r.manager.now())
 		return nil
 	}, func() { r.mirrorRuntimeSchedule() })
 }
@@ -572,33 +582,34 @@ func (r *demandRoute) mirrorRuntimeSchedule() {
 	r.mu.Unlock()
 }
 
-func (r *demandRoute) prepareRuntimeStop(cause demandCause) (session.Reservation, string, error) {
-	var reference session.Reservation
-	var token string
+func (r *demandRoute) prepareRuntimeStop(cause demandCause) (*storage.ServiceAttempt, error) {
+	var attempt *storage.ServiceAttempt
 	err := r.changeRuntime(func(record *storage.ServiceRuntime) error {
+		// The supervisor may have durably consumed the exit while the
+		// idle timer was admitting this stop.
 		if record.Attempt == nil {
-			return fmt.Errorf("daemon: no exact attempt to stop")
+			return nil
 		}
 		oweRuntimeStop(record, cause)
-		reference, token = record.Attempt.Reference, record.Attempt.StopToken
+		attempt = record.Attempt
 		return nil
 	}, nil)
-	return reference, token, err
+	return attempt, err
 }
 
 func (r *demandRoute) stopRuntime(ctx context.Context, cause demandCause) error {
-	ref, token, err := r.prepareRuntimeStop(cause)
-	if err != nil {
+	attempt, err := r.prepareRuntimeStop(cause)
+	if err != nil || attempt == nil {
 		return err
 	}
-	if err := r.manager.persistence.sessions.stopOwned(ctx, ref); err != nil {
+	if err := r.manager.persistence.sessions.stopOwned(ctx, attempt); err != nil {
 		return err
 	}
 	return r.changeRuntime(func(record *storage.ServiceRuntime) error {
 		if record.Attempt == nil {
 			return nil
 		}
-		if record.Attempt.Reference != ref || record.Attempt.StopToken != token {
+		if record.Attempt.Reference != attempt.Reference || record.Attempt.StopToken != attempt.StopToken {
 			return fmt.Errorf("daemon: stale managed stop result")
 		}
 		if record.Attempt.Launched.Demand.Kept() && (record.Attempt.StopCause == string(causeFailedStart) || record.Attempt.StopCause == string(causeReadiness)) {
@@ -635,7 +646,7 @@ func (r *demandRoute) adoptRuntime(ctx context.Context, transition *demandTransi
 	}
 	observation := ownedObservation{}
 	if record.Attempt != nil {
-		observation = r.manager.persistence.sessions.ownedFate(record.Attempt.Reference)
+		observation = r.manager.persistence.sessions.ownedFate(ctx, record.Attempt)
 	}
 	r.restoreObservedRuntime(transition, record, observation)
 }
@@ -703,6 +714,9 @@ func (r *demandRoute) restoreObservedRuntime(transition *demandTransition, obser
 		if !r.currentRuntimeAdoption(transition) || !sameRuntimeAttempt(record.Attempt, observed.Attempt) {
 			return fmt.Errorf("daemon: stale adoption result")
 		}
+		if record.Attempt != nil && observation.fate == sessionLive {
+			record.Attempt.Process = observation.process
+		}
 		if record.Attempt != nil && observation.fate == sessionEnded {
 			consumeRuntimeObservation(record, observation, record.Phase != storage.ServiceCleanup, r.manager.now())
 		}
@@ -768,7 +782,7 @@ func (r *demandRoute) applyLiveRuntime(record storage.ServiceRuntime) {
 	r.manager.goroutines.Go(func() {
 		err := r.awaitRuntimeReady(a.Launched, a.Reference)
 		if err == nil {
-			err = r.runtimePhase(a.Reference, storage.ServiceReady)
+			err = r.runtimePhase(a.Reference, storage.ServiceReady, a.Process)
 		}
 		r.finishStart(transition, a.Reference.ID, err, causeKeptStartup)
 	})
@@ -921,18 +935,34 @@ func (r *demandRoute) checkRuntimeSession() {
 	if !running {
 		return
 	}
-	observation := r.manager.persistence.sessions.ownedFate(record.Attempt.Reference)
+	observation := r.manager.persistence.sessions.ownedFate(r.manager.ctx, record.Attempt)
 	if observation.fate != sessionEnded {
 		return
 	}
-	if err := r.consumeRuntime(record.Attempt.Reference, observation, true); err != nil {
+	ref := record.Attempt.Reference
+	_ = r.changeRuntime(func(current *storage.ServiceRuntime) error {
+		if current.Phase != storage.ServiceReady || current.Attempt.Reference != ref {
+			return fmt.Errorf("daemon: stale ready session %s", ref.ID)
+		}
+		consumeRuntimeObservation(current, observation, true, r.manager.now())
+		return nil
+	}, func() { r.finishRuntimeExit(ref.ID, observation) })
+}
+
+func (r *demandRoute) finishRuntimeExit(id string, observation ownedObservation) {
+	r.mirrorRuntimeSchedule()
+	r.mu.Lock()
+	if r.sessionID != id || r.pending != nil {
+		r.mu.Unlock()
 		return
 	}
-	r.mu.Lock()
-	if r.sessionID == record.Attempt.Reference.ID && r.pending == nil {
-		r.owned, r.state = ownsNothing, protocol.DemandFailed
-		r.readyID = ""
-		r.failure = exitDescription(observation.code)
+
+	r.cancelIdleLocked()
+	r.owned, r.state = ownsNothing, protocol.DemandFailed
+	r.readyID = ""
+	r.failure = exitDescription(observation.code)
+	if observation.interrupted && !r.service.Demand.Kept() {
+		r.state, r.failure = protocol.DemandStopped, ""
 	}
 	route := r.service.Route()
 	next := "the next connection through Mesh starts it again"
@@ -940,5 +970,5 @@ func (r *demandRoute) checkRuntimeSession() {
 		next = "restarting in " + keptRestartDelay(r.restartFailures).String()
 	}
 	r.unlock()
-	r.manager.logEvent("route %s: session %s ended (%s); %s", route, record.Attempt.Reference.ID, exitDescription(observation.code), next)
+	r.manager.logEvent("route %s: session %s ended (%s); %s", route, id, exitDescription(observation.code), next)
 }

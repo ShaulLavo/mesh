@@ -317,6 +317,33 @@ server_running || fail "serve start did not start the command"
 "${CLI[@]}" serve stop /dev >"$TEST_ROOT/stop.out" 2>&1 || fail "serve stop: $(<"$TEST_ROOT/stop.out")"
 server_stopped || fail "serve stop did not stop the command"
 curl --noproxy '*' --silent --max-time 12 "http://127.0.0.1:$WEB/" >/dev/null || fail "stopped route did not start again"
+
+# Lose the directory while the daemon is down. A live command still
+# fences its route. Once it ends, the next request must run a new one.
+hold_connection "$TEST_ROOT/retire.ready" http 127.0.0.1 "$WEB"
+held=$LAST_HELPER
+previous=$(<"$WORK/server.pid")
+kill -9 "$ORIGIN_PID"
+wait "$ORIGIN_PID" 2>/dev/null
+ORIGIN_PID=""
+kill "$held"
+python3 - "$ORIGIN_STATE/s" "$previous" "$TEST_ROOT/retired" <<'PY' || fail "retire the served session directory"
+import json, pathlib, sys
+
+root, pid, retired = sys.argv[1:]
+[session] = [meta.parent for meta in pathlib.Path(root).glob("*/meta.json")
+             if json.loads(meta.read_text())["pid"] == int(pid)]
+session.rename(retired)
+PY
+start_origin
+wait_until 150 route_in_state /dev failed || fail "missing session evidence released a live command"
+server_running || fail "the old command was stopped without its session"
+kill "$previous"
+wait_until 150 route_in_state /dev stopped || fail "retired session blocked the route after exit"
+body=$(curl --noproxy '*' --silent --fail --max-time 12 "http://127.0.0.1:$WEB/recovered") || fail "request after retirement failed"
+[[ $body == "FAKE_OK port=$WEB_UP path=/recovered"* ]] || fail "recovery request got: $body"
+[ "$(<"$WORK/server.pid")" != "$previous" ] || fail "retired command served the next request"
+
 "${CLI[@]}" unserve /dev >"$TEST_ROOT/unserve.out" 2>&1 || fail "unserve: $(<"$TEST_ROOT/unserve.out")"
 wait_until 300 server_stopped || fail "unserve left the command running"
 tcp_accepts "$WEB" && fail "unserve left listener $WEB bound"

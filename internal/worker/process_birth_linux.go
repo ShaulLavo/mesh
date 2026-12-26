@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/shaul/mesh/internal/session"
 )
 
-func captureProcessBirth(pid int) *ProcessBirth {
+func CaptureProcessBirth(pid int) *session.ProcessBirth {
 	ticks, ok := linuxProcessStartTicks(pid)
 	if !ok {
 		return nil
 	}
-	return &ProcessBirth{Ticks: ticks}
+	return &session.ProcessBirth{Ticks: ticks}
 }
 
 func linuxProcessStartTicks(pid int) (uint64, bool) {
@@ -37,7 +39,7 @@ func ParseLinuxProcessStartTicks(raw []byte) (uint64, bool) {
 
 // SessionProcessesWithBirth verifies leader birth ticks when recorded before
 // enumerating Linux session and cgroup scope processes.
-func SessionProcessesWithBirth(id string, leader int, birth *ProcessBirth) ([]int, error) {
+func SessionProcessesWithBirth(id string, leader int, birth *session.ProcessBirth) ([]int, error) {
 	if birth != nil && birth.Ticks != 0 {
 		if current, ok := linuxProcessStartTicks(leader); ok && current != birth.Ticks {
 			return nil, fmt.Errorf("session %s: %w", id, ErrCommandGone)

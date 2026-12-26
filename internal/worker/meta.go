@@ -30,30 +30,22 @@ const (
 	StateInterrupted = "interrupted"
 )
 
-// ProcessBirth records kernel process creation evidence so socket attribution
-// proves a PID still identifies the exact worker process and was not recycled.
-type ProcessBirth struct {
-	Sec   uint64 `json:"sec,omitempty"`
-	Usec  uint64 `json:"usec,omitempty"`
-	Ticks uint64 `json:"ticks,omitempty"`
-}
-
 // Meta is the worker's authoritative on-disk record. It exists so a session's
 // fate survives the daemon being down: the worker can record its own death
 // without anyone listening.
 type Meta struct {
-	Reservation    *session.Reservation `json:"reservation,omitempty"`
-	Build          *release.Build       `json:"build,omitempty"`
-	ProcessBirth   *ProcessBirth        `json:"processBirth,omitempty"`
-	ExecutionKind  string               `json:"executionKind,omitempty"`
-	RecoveredFrom  string               `json:"recoveredFrom,omitempty"`
-	ID             string               `json:"id"`
-	PID            int                  `json:"pid"`
-	Command        []string             `json:"command"`
-	Cwd            string               `json:"cwd"`
-	State          string               `json:"state"`
-	CreatedAt      time.Time            `json:"createdAt"`
-	LastAttachedAt *time.Time           `json:"lastAttachedAt,omitempty"`
+	Reservation    *session.Reservation  `json:"reservation,omitempty"`
+	Build          *release.Build        `json:"build,omitempty"`
+	ProcessBirth   *session.ProcessBirth `json:"processBirth,omitempty"`
+	ExecutionKind  string                `json:"executionKind,omitempty"`
+	RecoveredFrom  string                `json:"recoveredFrom,omitempty"`
+	ID             string                `json:"id"`
+	PID            int                   `json:"pid"`
+	Command        []string              `json:"command"`
+	Cwd            string                `json:"cwd"`
+	State          string                `json:"state"`
+	CreatedAt      time.Time             `json:"createdAt"`
+	LastAttachedAt *time.Time            `json:"lastAttachedAt,omitempty"`
 	// DetachedAt is when the last client left. Idle policy measures from it;
 	// LastAttachedAt marks when an attachment began, which can be days before
 	// it ended.
@@ -134,7 +126,7 @@ func ReadMeta(dir string) (Meta, error) {
 	var m Meta
 	b, err := os.ReadFile(filepath.Join(dir, "meta.json")) //nolint:gosec // metadata uses a fixed filename under a locally selected session directory
 	if err != nil {
-		return m, err
+		return m, fmt.Errorf("worker: read meta in %s: %w", dir, err)
 	}
 	if err := json.Unmarshal(b, &m); err != nil {
 		return m, fmt.Errorf("worker: decode meta in %s: %w", dir, err)

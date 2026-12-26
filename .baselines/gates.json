@@ -6211,16 +6211,6 @@
       "function": "LaunchDetached"
     },
     {
-      "key": "[\"golangci\",\"internal/worker/meta.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func os.ReadFile(name string) ([]byte, error)\",\"ReadMeta\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/worker/meta.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func os.ReadFile(name string) ([]byte, error)",
-      "function": "ReadMeta"
-    },
-    {
       "key": "[\"golangci\",\"internal/worker/nesting.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/protocol.ValidateSessionIdentity(identity github.com/shaul/mesh/internal/protocol.SessionIdentity) error\",\"Worker.validateNestingLocked\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",

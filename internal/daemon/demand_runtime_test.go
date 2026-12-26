@@ -46,7 +46,7 @@ func (s *runtimeSessions) reserveLabelled(context.Context) (session.Reservation,
 	}
 	return ref, nil
 }
-func (s *runtimeSessions) startReserved(ctx context.Context, ref session.Reservation, service meshserve.Service) error {
+func (s *runtimeSessions) startReserved(ctx context.Context, ref session.Reservation, service meshserve.Service) (session.CommandProcess, error) {
 	if s.beforeStart != nil {
 		s.beforeStart(ref, service)
 	}
@@ -55,14 +55,15 @@ func (s *runtimeSessions) startReserved(ctx context.Context, ref session.Reserva
 	s.refsMu.Unlock()
 	id, err := s.startLabelled(ctx, service.Label(), []string{"sh", "-lc", service.Demand.Command}, service.Demand.Cwd, service.Demand.Env)
 	if id == "" {
-		return &recovery.LaunchFailure{Err: err}
+		return session.CommandProcess{}, &recovery.LaunchFailure{Err: err}
 	}
 	if id != ref.ID {
-		return fmt.Errorf("fixture instance mismatch")
+		return session.CommandProcess{}, fmt.Errorf("fixture instance mismatch")
 	}
-	return err
+	return session.CommandProcess{}, err
 }
-func (s *runtimeSessions) ownedFate(ref session.Reservation) ownedObservation {
+func (s *runtimeSessions) ownedFate(_ context.Context, attempt *storage.ServiceAttempt) ownedObservation {
+	ref := attempt.Reference
 	s.refsMu.Lock()
 	current, exists := s.refs[ref.ID]
 	unknown, at, boot := s.unknown[ref.ID], s.times[ref.ID], s.boot
@@ -85,11 +86,11 @@ func (s *runtimeSessions) ownedFate(ref session.Reservation) ownedObservation {
 	}
 	return ownedObservation{fate: sessionLive}
 }
-func (s *runtimeSessions) stopOwned(ctx context.Context, ref session.Reservation) error {
-	if s.ownedFate(ref).fate == sessionUnknown {
+func (s *runtimeSessions) stopOwned(ctx context.Context, attempt *storage.ServiceAttempt) error {
+	if s.ownedFate(ctx, attempt).fate == sessionUnknown {
 		return fmt.Errorf("unknown exact instance")
 	}
-	return s.stopSession(ctx, ref.ID)
+	return s.stopSession(ctx, attempt.Reference.ID)
 }
 func (s *runtimeSessions) crashAt(id string, at time.Time) {
 	s.refsMu.Lock()
