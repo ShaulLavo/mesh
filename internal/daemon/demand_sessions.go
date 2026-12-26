@@ -301,6 +301,7 @@ const (
 )
 
 type ownedObservation struct {
+	process     session.CommandProcess
 	fate        sessionFate
 	code        *int
 	exitedAt    time.Time
@@ -318,9 +319,9 @@ func (l *lifecycle) reserveLabelled(ctx context.Context) (session.Reservation, e
 	return ref, nil
 }
 
-func (l *lifecycle) startReserved(ctx context.Context, ref session.Reservation, service meshserve.Service) error {
+func (l *lifecycle) startReserved(ctx context.Context, ref session.Reservation, service meshserve.Service) (session.CommandProcess, error) {
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("daemon: managed launch cancelled: %w", err)
+		return session.CommandProcess{}, fmt.Errorf("daemon: managed launch cancelled: %w", err)
 	}
 	env := append([]string(nil), l.env...)
 	if env == nil {
@@ -335,18 +336,19 @@ func (l *lifecycle) startReserved(ctx context.Context, ref session.Reservation, 
 		// the worker default.
 		ReadyTimeout: min(service.Demand.ReadyTimeout, worker.DefaultReadyTimeout)})
 	if err != nil {
-		return err
+		return session.CommandProcess{}, err
 	}
-	if launched.Meta.ID != ref.ID || launched.Meta.Reservation == nil || *launched.Meta.Reservation != ref {
-		return fmt.Errorf("managed launcher returned another instance")
+	if launched.Meta.BootID != ref.BootID || launched.Meta.ID != ref.ID || launched.Meta.Reservation == nil || *launched.Meta.Reservation != ref {
+		return session.CommandProcess{}, fmt.Errorf("managed launcher returned another instance")
 	}
 	if err := l.catalog.Reconcile(ctx); err != nil {
-		return publicationError{fmt.Errorf("publish managed session %s: %w", ref.ID, err)}
+		return launched.Meta.CommandProcess(), publicationError{fmt.Errorf("publish managed session %s: %w", ref.ID, err)}
 	}
-	return nil
+	return launched.Meta.CommandProcess(), nil
 }
 
-func (l *lifecycle) ownedFate(ref session.Reservation) ownedObservation {
+func (l *lifecycle) ownedFate(attempt *storage.ServiceAttempt) ownedObservation {
+	ref := attempt.Reference
 	if ref.Validate() != nil || ref.Purpose != session.Managed {
 		return ownedObservation{}
 	}
@@ -357,7 +359,37 @@ func (l *lifecycle) ownedFate(ref session.Reservation) ownedObservation {
 	if ref.BootID != currentBoot {
 		return ownedObservation{fate: sessionEnded, interrupted: true}
 	}
-	meta, err := worker.ReadMeta(filepath.Join(l.sessionsDir, ref.ID))
+	dir := filepath.Join(l.sessionsDir, ref.ID)
+	meta, err := worker.ReadMeta(dir)
+	// A retired directory no longer holds the command identity. Only the
+	// same attempt's durable copy can establish an interruption in that case.
+	if errors.Is(err, os.ErrNotExist) && missingSessionDir(dir) && worker.CommandGone(ref.ID, attempt.Process) {
+		return ownedObservation{fate: sessionEnded, interrupted: true}
+	}
+	observation := exactObservation(attempt, meta, err)
+	if observation.fate != sessionLive || !worker.CommandGone(ref.ID, observation.process) {
+		return observation
+	}
+	// The worker may still be draining output and publishing a normal exit.
+	// As in catalog discovery, reread after a definitive socket failure.
+	if !workerDefinitelyUnavailable(newUnixWorkerProbe().Probe(context.Background(), paths.Socket(dir))) {
+		return observation
+	}
+	meta, err = worker.ReadMeta(dir)
+	final := exactObservation(attempt, meta, err)
+	if final.fate == sessionLive && final.process == observation.process {
+		return ownedObservation{fate: sessionEnded, interrupted: true}
+	}
+	return final
+}
+
+func missingSessionDir(dir string) bool {
+	_, err := os.Lstat(dir)
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func exactObservation(attempt *storage.ServiceAttempt, meta worker.Meta, err error) ownedObservation {
+	ref := attempt.Reference
 	if err != nil || meta.Reservation == nil || *meta.Reservation != ref || meta.ID != ref.ID || meta.BootID != ref.BootID {
 		return ownedObservation{}
 	}
@@ -368,14 +400,19 @@ func (l *lifecycle) ownedFate(ref session.Reservation) ownedObservation {
 		}
 		return observation
 	}
+	process := meta.CommandProcess()
+	if attempt.Process.PID != 0 && attempt.Process != process {
+		return ownedObservation{}
+	}
 	if meta.State == worker.StateRunning || meta.State == worker.StateDetached {
-		return ownedObservation{fate: sessionLive}
+		return ownedObservation{fate: sessionLive, process: process}
 	}
 	return ownedObservation{}
 }
 
-func (l *lifecycle) stopOwned(ctx context.Context, ref session.Reservation) error {
-	if observation := l.ownedFate(ref); observation.fate == sessionEnded {
+func (l *lifecycle) stopOwned(ctx context.Context, attempt *storage.ServiceAttempt) error {
+	ref := attempt.Reference
+	if observation := l.ownedFate(attempt); observation.fate == sessionEnded {
 		return nil
 	}
 	connect := func(ctx context.Context, id protocol.SessionID) (transport.Conn, error) {
@@ -383,7 +420,7 @@ func (l *lifecycle) stopOwned(ctx context.Context, ref session.Reservation) erro
 		if err != nil {
 			return nil, err
 		}
-		if l.ownedFate(ref).fate != sessionLive {
+		if l.ownedFate(attempt).fate != sessionLive {
 			_ = conn.Close()
 			return nil, fmt.Errorf("session %s instance is unresolved", ref.ID)
 		}
@@ -391,10 +428,13 @@ func (l *lifecycle) stopOwned(ctx context.Context, ref session.Reservation) erro
 	}
 	_, err := l.forwardOneShot(ctx, protocol.Control{Type: protocol.TypeKill, RequestID: demandRequestID("stop"), SessionID: ref.ID}, connect)
 	if err != nil {
+		if l.ownedFate(attempt).fate == sessionEnded {
+			return nil
+		}
 		return err
 	}
 	for {
-		if l.ownedFate(ref).fate == sessionEnded {
+		if l.ownedFate(attempt).fate == sessionEnded {
 			return nil
 		}
 		select {

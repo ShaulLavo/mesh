@@ -629,7 +629,7 @@ func Run(cfg Config) (int, error) {
 	meta := Meta{
 		Build:         build,
 		Reservation:   cfg.Reservation,
-		ProcessBirth:  captureProcessBirth(cmd.Process.Pid),
+		ProcessBirth:  CaptureProcessBirth(cmd.Process.Pid),
 		ID:            cfg.ID,
 		PID:           cmd.Process.Pid,
 		Command:       cfg.Command,

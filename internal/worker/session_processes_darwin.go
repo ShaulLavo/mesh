@@ -5,20 +5,21 @@ package worker
 import (
 	"fmt"
 
+	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/sockdiag"
 )
 
-func captureProcessBirth(pid int) *ProcessBirth {
+func CaptureProcessBirth(pid int) *session.ProcessBirth {
 	info, alive, err := sockdiag.DarwinProcessBirth(pid)
 	if err != nil || !alive || (info.StartSec == 0 && info.StartUsec == 0) {
 		return nil
 	}
-	return &ProcessBirth{Sec: info.StartSec, Usec: info.StartUsec}
+	return &session.ProcessBirth{Sec: info.StartSec, Usec: info.StartUsec}
 }
 
 // SessionProcessesWithBirth resolves the exact managed worker process tree on
 // Darwin using kernel process birth evidence via libproc.
-func SessionProcessesWithBirth(id string, leader int, birth *ProcessBirth) ([]int, error) {
+func SessionProcessesWithBirth(id string, leader int, birth *session.ProcessBirth) ([]int, error) {
 	if leader <= 1 {
 		return nil, fmt.Errorf("session %s: invalid command process %d", id, leader)
 	}

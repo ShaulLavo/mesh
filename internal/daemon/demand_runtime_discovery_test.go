@@ -9,6 +9,7 @@ import (
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/session"
+	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -60,27 +61,28 @@ func TestRuntimeExactFateDoesNotInferExitFromPIDOrMissingDirectory(t *testing.T)
 		t.Fatal(err)
 	}
 	dir := filepath.Join(lifecycle.sessionsDir, ref.ID)
+	attempt := &storage.ServiceAttempt{Reference: ref}
 	meta := worker.Meta{ID: ref.ID, Reservation: &ref, BootID: ref.BootID, State: worker.StateRunning, PID: 1 << 30}
 	if err := worker.WriteMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if got := lifecycle.ownedFate(ref); got.fate != sessionLive {
+	if got := lifecycle.ownedFate(attempt); got.fate != sessionLive {
 		t.Fatalf("numeric PID became authority: %+v", got)
 	}
 	meta.Reservation = nil
 	if err := worker.WriteMeta(dir, meta); err != nil {
 		t.Fatal(err)
 	}
-	if got := lifecycle.ownedFate(ref); got.fate != sessionUnknown {
+	if got := lifecycle.ownedFate(attempt); got.fate != sessionUnknown {
 		t.Fatalf("unknown instance = %+v", got)
 	}
-	if err := lifecycle.stopOwned(t.Context(), ref); err == nil {
+	if err := lifecycle.stopOwned(t.Context(), attempt); err == nil {
 		t.Fatal("unknown instance accepted stop")
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if got := lifecycle.ownedFate(ref); got.fate != sessionUnknown {
+	if got := lifecycle.ownedFate(attempt); got.fate != sessionUnknown {
 		t.Fatalf("missing directory = %+v", got)
 	}
 }
@@ -117,7 +119,7 @@ func TestManagedLifecyclePassesExactReservationAndEnvironment(t *testing.T) {
 	}
 	service := keptService()
 	service.Demand.Env = []string{"MODE=recipe"}
-	if err := lifecycle.startReserved(t.Context(), ref, service); err != nil {
+	if _, err := lifecycle.startReserved(t.Context(), ref, service); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -136,7 +138,7 @@ func TestManagedLaunchReadinessStopsAtWorkerDefault(t *testing.T) {
 	}
 	service := keptService()
 	service.Demand.ReadyTimeout = time.Hour
-	if err := lifecycle.startReserved(t.Context(), ref, service); err != nil {
+	if _, err := lifecycle.startReserved(t.Context(), ref, service); err != nil {
 		t.Fatal(err)
 	}
 	if got != worker.DefaultReadyTimeout {

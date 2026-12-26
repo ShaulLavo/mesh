@@ -26,6 +26,7 @@ const (
 // ServiceAttempt retains the exact launched recipe even after its definition is removed.
 type ServiceAttempt struct {
 	Reference session.Reservation
+	Process   session.CommandProcess `json:",omitzero"`
 	Launched  meshserve.Service
 	StartedAt time.Time
 	Deadline  time.Time
@@ -61,7 +62,7 @@ func (r ServiceRuntime) Equal(other ServiceRuntime) bool {
 		return r.Attempt == other.Attempt
 	}
 	a, b := r.Attempt, other.Attempt
-	return a.Reference == b.Reference && a.Launched.Equal(b.Launched) && a.StartedAt.Equal(b.StartedAt) && a.Deadline.Equal(b.Deadline) && a.ReadyAt.Equal(b.ReadyAt) && a.StopToken == b.StopToken && a.StopCause == b.StopCause
+	return a.Reference == b.Reference && a.Process == b.Process && a.Launched.Equal(b.Launched) && a.StartedAt.Equal(b.StartedAt) && a.Deadline.Equal(b.Deadline) && a.ReadyAt.Equal(b.ReadyAt) && a.StopToken == b.StopToken && a.StopCause == b.StopCause
 }
 
 var ErrServiceRuntimeConflict = errors.New("service runtime changed")
