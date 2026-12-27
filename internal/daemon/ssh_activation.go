@@ -90,8 +90,27 @@ func serveSSHPool(ctx context.Context, listener *net.UnixListener, executable st
 	}
 }
 
+// exec reads ExtraFiles via File.Fd, which would switch a UnixListener.File
+// duplicate and the original listener to blocking mode. If exec fails, the
+// next Accept would then block even daemon shutdown.
+func activationSocket(listener *net.UnixListener) (*os.File, error) {
+	raw, err := listener.SyscallConn()
+	if err != nil {
+		return nil, fmt.Errorf("access SSH listener: %w", err)
+	}
+	var fd int
+	var duplicateErr error
+	err = raw.Control(func(source uintptr) {
+		fd, duplicateErr = unix.FcntlInt(source, unix.F_DUPFD_CLOEXEC, 0)
+	})
+	if err != nil || duplicateErr != nil {
+		return nil, errors.Join(err, duplicateErr)
+	}
+	return os.NewFile(uintptr(fd), "SSH activation socket"), nil
+}
+
 func startSSHHelper(executable string, listener *net.UnixListener, first *net.UnixConn) (*exec.Cmd, error) {
-	socket, err := listener.File()
+	socket, err := activationSocket(listener)
 	if err != nil {
 		return nil, fmt.Errorf("share SSH pool listener: %w", err)
 	}

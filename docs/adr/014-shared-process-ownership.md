@@ -20,8 +20,8 @@ connection together, then waits to reap the helper before accepting again.
 Accepting one connection gives the daemon something to close if exec fails,
 without a platform-specific poll loop. It closes its copy after handoff.
 The helper takes close-on-exec copies of both sockets before starting any
-other process. The kernel queues concurrent arrivals. The helper serves the first connection
-through the same admission path as every other one. It inherits the daemon's
+other process. The kernel queues concurrent arrivals. The helper serves the
+first connection through the same admission path as every other one. It inherits the daemon's
 environment and limits. Only the helper holds outbound transports.
 
 The daemon keeps the socket open across idle exits. A helper can finish its
@@ -84,16 +84,15 @@ uncertain completion to a shell exit. It is outside this lifetime change.
 The daemon already launches hosted sessions, including keyed jobs and standby
 workers. Local recovery, like local creation, asks the daemon first. Only a
 failed dial proving it absent permits a local launch. Keep daemonless local
-shells and recovery. On Linux place each worker
-in its own scope in `app.slice` before starting its command, including local
+shells and recovery. On Linux place each worker in its own scope in `app.slice` before starting its command, including local
 recovery. A worker under a systemd user job may run only after verified placement
 outside that job or in the installed daemon unit. The worker must report a
 definite placement refusal before dispatch so the launcher can release its
 reservation and recovery can retry. Unknown outcomes stay uncertain. Detect
 a user unit from the unified cgroup, independently of the caller's environment.
 An explicitly started daemon needs a stable supervisor. It can give its helper
-only the lifetime and resource limits of that supervisor. Keep `internal/userscope` for per-session OOM
-isolation and process accounting. Drop slice inheritance. On macOS and hosts
+only the lifetime and resource limits of that supervisor.
+Keep `internal/userscope` for per-session OOM isolation and process accounting. Drop slice inheritance. On macOS and hosts
 without a user manager, a private process session separates the worker from
 the caller's process group. Workers still own their PTYs and exit records.
 
@@ -125,8 +124,8 @@ would duplicate Mesh's existing supervisor.
 1. Switch the helper and its clients together. Stop an isolated first caller
    during another command on Linux and macOS. Check the actual helper's parent,
    environment and limits, complete output and status, idle reactivation,
-   direct operation and restart of each endpoint. Kill the daemon with a live helper and verify
-   replacement, memory isolation and drain. Measure 21 alternating cold
+   direct operation and restart of each endpoint. Kill the daemon
+   with a live helper and verify replacement, memory isolation and drain. Measure 21 alternating cold
    starts of the pre-scope, current and new binaries through the first reply
    on one machine. Also record the old readiness signal for the 6.6 ms target.
 2. Fix worker placement. Stop a private job slice and verify the session still

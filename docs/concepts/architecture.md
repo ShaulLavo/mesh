@@ -20,7 +20,7 @@ These six rules are in `CLAUDE.md` because they are the product:
 5. A rebooted host reports its sessions as `interrupted`. Mesh does not pretend to resurrect RAM.
 6. Each host is authoritative for its own sessions. There is no central database.
 
-`mesh ssh HOST` is the one exception to invariant 2. It owns an ordinary process for one SSH channel and creates no saved session. Pipe-mode CLI processes share an authenticated transport through a private local helper. Each command ends with its caller; the helper expires idle connections and exits when unused.
+`mesh ssh HOST` is the one exception to invariant 2. It owns an ordinary process for one SSH channel and creates no saved session. The local daemon starts a detached helper on demand so pipe-mode commands can share SSH connections. Each command ends with its caller. The helper closes idle connections and exits when unused. Without a local daemon, the client connects directly.
 
 ## The parts
 
@@ -86,7 +86,7 @@ Port 2222 sits beside the system SSH server on 22 because a user service cannot 
 - `internal/protocol`: the wire format. Transport-agnostic. A change here touches every component.
 - `internal/session`: output ring, session IDs.
 - `internal/worker`: `mesh session-worker`, the PTY, its socket, attach and steal, snapshots.
-- `internal/userscope`: moves a worker or the shared SSH helper into its own systemd scope.
+- `internal/userscope`: isolates session and SSH memory use in separate systemd scopes.
 - `internal/terminal`: rendered screens for reattach and previews.
 - `internal/daemon`: worker discovery, relay, lifecycle.
 - `internal/transport`: WebSocket with reconnect and resume.
@@ -105,3 +105,4 @@ Port 2222 sits beside the system SSH server on 22 because a user service cannot 
 - [005. Mesh device keys authorize network controls](../adr/005-mesh-keys-authorize-controls.md)
 - [006. Hosting stays inside the tailnet](../adr/006-tailnet-only-hosting.md)
 - [007. ctrl+] detaches the innermost session](../adr/007-innermost-detach-key.md)
+- [014. The host daemon starts the shared SSH helper](../adr/014-shared-process-ownership.md)

@@ -39,7 +39,15 @@ func TestSSHPoolRefusesUnsafeStateAndPreservesOtherEntries(t *testing.T) {
 func TestSSHPoolFailedStartClosesFirstRequest(t *testing.T) {
 	state := compactSocketTempDir(t)
 	closePool := activateSSHPool(t.Context(), state, filepath.Join(state, "missing"), nil)
-	defer closePool()
+	defer func() {
+		closed := make(chan struct{})
+		go func() { closePool(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("failed exec left a blocking listener on daemon shutdown")
+		}
+	}()
 	for range 2 {
 		conn, err := net.DialTimeout("unix", SSHPoolPath(state), time.Second*10)
 		if err != nil {
