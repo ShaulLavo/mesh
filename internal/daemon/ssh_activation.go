@@ -138,8 +138,8 @@ func startSSHHelper(executable string, listener *net.UnixListener, first *net.Un
 func reapSSHHelper(ctx context.Context, child *exec.Cmd, reporter *errorReporter) {
 	pid := child.Process.Pid
 	scope := userscope.Scope{Unit: "mesh-ssh-helper-" + strconv.Itoa(pid) + ".scope",
-		Description: "Shared mesh ssh connections", Slice: userscope.SharedSlice}
-	reporter.report(userscope.PlaceChild(ctx, scope, pid))
+		Description: "Shared mesh ssh connections"}
+	reporter.report(userscope.Place(ctx, scope, pid))
 	if err := child.Wait(); err != nil {
 		reporter.report(fmt.Errorf("SSH helper exited: %w", err))
 	}

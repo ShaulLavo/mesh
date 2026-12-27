@@ -199,9 +199,6 @@ func newLifecycle(cfg lifecycleConfig) (*lifecycle, error) {
 	if cfg.SessionsDir == "" {
 		return nil, fmt.Errorf("daemon: empty sessions directory")
 	}
-	if cfg.Launch == nil {
-		cfg.Launch = worker.LaunchDetached
-	}
 	if cfg.Context == nil {
 		cfg.Context = context.Background()
 	}
@@ -248,12 +245,24 @@ func newLifecycle(cfg lifecycleConfig) (*lifecycle, error) {
 		maxPendingCreations: cfg.MaxPendingCreations,
 		maxCreationBytes:    cfg.MaxCreationBytes,
 	}
+	if l.launch == nil {
+		l.launch = l.launchDetached
+	}
 	if catalog, ok := cfg.Catalog.(*Catalog); ok {
 		catalog.executionJournal = l.executionJournal
 	}
 	l.standbys = newStandbyPool(cfg.SessionsDir, helperExecutable(cfg.Executable), l.environment)
 	l.runs = newRunSupervisor()
 	return l, nil
+}
+
+// The host owns a dispatched launch even if the requesting client leaves.
+func (l *lifecycle) launchDetached(cfg worker.LaunchConfig) (worker.Launched, error) {
+	launched, err := worker.LaunchDetached(l.context, cfg)
+	if err != nil {
+		return launched, fmt.Errorf("daemon: start session: %w", err)
+	}
+	return launched, nil
 }
 
 func creationDefaults(cfg lifecycleConfig) (lifecycleConfig, error) {

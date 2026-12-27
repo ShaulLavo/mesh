@@ -267,7 +267,7 @@ func (a *application) createLocalSession(cmd *cobra.Command, command []string, c
 	})
 	cancel()
 	if errors.Is(err, ErrDaemonUnavailable) && !requireDaemon {
-		current, spawnErr := Spawn(command, cwd)
+		current, spawnErr := Spawn(cmd.Context(), command, cwd)
 		return current, paths.Socket(current.Dir), spawnErr
 	}
 	if err != nil {

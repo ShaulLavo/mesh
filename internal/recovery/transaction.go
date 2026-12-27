@@ -92,7 +92,8 @@ type Result struct {
 	State         string  `json:"state,omitempty"`
 }
 
-// LaunchFailure is returned only when Start proved that no worker was spawned.
+// LaunchFailure means no worker could start the command. This includes a
+// worker stopped before it received permission to run.
 // Every other launch error retains a dispatched reservation for reconciliation.
 type LaunchFailure struct{ Err error }
 

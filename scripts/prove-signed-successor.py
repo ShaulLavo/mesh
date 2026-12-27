@@ -25,7 +25,7 @@ from xml.sax.saxutils import escape
 # Keep imports of local fixture modules from leaving cache files in the checkout.
 sys.dont_write_bytecode = True
 
-from fixtures import installed_clock, installed_native, installed_paths, native_services, shared_owner  # noqa: E402
+from fixtures import installed_clock, installed_native, installed_paths, native_services, session_owner, shared_owner  # noqa: E402
 from isolation import protected_cleanup, termination_cleanup  # noqa: E402
 
 REPO = installed_native.REPO
@@ -536,6 +536,9 @@ def run_good(proof, origin, old, new, asset, files, record, first_hop):
         require(initial["Restart"] == "on-failure" and initial["KillMode"] == "process"
                 and Path(initial["FragmentPath"]).resolve() == proof.unit.path,
                 "systemd did not load the rendered bridge service with its production restart and kill policies")
+    if not first_hop:
+        session_owner.session_in_job(proof)
+        record["sessionOutlivedJob"] = True
     terminal = proof.seed()
     record.update(bridge=start, bridgeService=initial, session=proof.session, before=terminal)
     marker = None if first_hop else proof.pause_at("trial-health")

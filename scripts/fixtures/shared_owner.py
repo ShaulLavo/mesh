@@ -39,7 +39,7 @@ def first_job(root, argv, env):
     manager.started = True
     try:
         if manager.system == "Linux":
-            run(["systemd-run", "--user", "--collect", "--service-type=exec", "--unit=" + manager.label,
+            run(["systemd-run", "--user", "--collect", "--expand-environment=no", "--service-type=exec", "--unit=" + manager.label,
                  "--slice=" + unit, *job], manager.environment)
         else:
             manager.plist.write_bytes(plistlib.dumps({"Label": manager.label, "ProgramArguments": job,

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +20,7 @@ import (
 	"github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
+	"github.com/shaul/mesh/internal/userscope"
 )
 
 const (
@@ -34,6 +36,8 @@ const (
 // LaunchConfig describes a detached worker process. SessionsDir is explicit so
 // daemon tests and recovery-mode clients can use the same launcher safely.
 type LaunchConfig struct {
+	// LocalClient is true only for daemonless creation or recovery.
+	LocalClient    bool
 	Reservation    *session.Reservation
 	Execution      *execution.Binding
 	RecoveredFrom  string
@@ -79,7 +83,7 @@ func (e *StartedError) Unwrap() error { return e.Err }
 
 // LaunchDetached starts a worker in its own process session and waits only for
 // readiness. The worker is deliberately not supervised by the caller.
-func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
+func LaunchDetached(ctx context.Context, cfg LaunchConfig) (launched Launched, launchErr error) {
 	if cfg.Standby != nil {
 		// Its ID belongs to this launch now, so it never serves another one;
 		// after a complete handoff this close changes nothing.
@@ -91,43 +95,8 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 			launchErr = &recovery.LaunchFailure{Err: launchErr}
 		}
 	}()
-	if cfg.SessionsDir == "" {
-		return Launched{}, fmt.Errorf("launch worker: empty sessions directory")
-	}
-	if len(cfg.Command) == 0 || cfg.Command[0] == "" {
-		return Launched{}, fmt.Errorf("launch worker: no command")
-	}
-	if cfg.Execution == nil || cfg.Execution.Mode() == execution.KindPTY {
-		if err := normalizeLaunchTerminal(&cfg); err != nil {
-			return Launched{}, err
-		}
-	}
-	if cfg.Executable == "" {
-		var err error
-		cfg.Executable, err = os.Executable()
-		if err != nil {
-			return Launched{}, fmt.Errorf("launch worker: locate mesh binary: %w", err)
-		}
-	}
-	if cfg.Env == nil {
-		cfg.Env = os.Environ()
-	}
-	cfg.Env = withTerm(cfg.Env, cfg.Term)
-	cfg.Env = withDepth(cfg.Env, cfg.Depth)
-	if err := os.MkdirAll(cfg.SessionsDir, 0o700); err != nil {
-		return Launched{}, fmt.Errorf("launch worker: create sessions directory: %w", err)
-	}
-
-	if cfg.Reservation == nil {
-		purpose := session.Generic
-		if cfg.Label != "" || cfg.Owner != "" {
-			purpose = session.Managed
-		}
-		ref, err := Reserve(cfg.SessionsDir, purpose)
-		if err != nil {
-			return Launched{}, err
-		}
-		cfg.Reservation = &ref
+	if err := prepareLaunch(&cfg); err != nil {
+		return Launched{}, err
 	}
 	id, dir, err := launchSessionDir(cfg)
 	if err != nil {
@@ -140,27 +109,7 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 			launchErr = errors.Join(launchErr, cleanupLaunchReservation(dir, cfg.Owner != ""))
 		}
 	}()
-	if cfg.Owner != "" {
-		if err := cfg.publishOwner(dir); err != nil {
-			return Launched{}, fmt.Errorf("launch worker %s: publish owner: %w", id, err)
-		}
-	}
-	logPath := paths.Log(dir)
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // path is the fixed log file in a newly reserved private session directory
-	if err != nil {
-		return Launched{}, fmt.Errorf("launch worker %s: open log %s: %w", id, logPath, err)
-	}
-	defer logFile.Close() //nolint:errcheck // the child owns a duplicate descriptor after Start
-
-	args := launchArguments(cfg, id, dir)
-	cmd := exec.Command(cfg.Executable, args...) //nolint:gosec // executable is the running Mesh binary or an explicit internal test override; no shell is used
-	cmd.Dir = cfg.Cwd
-	cmd.Env = append([]string(nil), cfg.Env...)
-	cmd.Stdin = nil
-	cmd.Stdout = logFile
-	cmd.Stderr = logFile
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	process, notice, err := startWorker(cfg, id, cmd)
+	process, notice, err := spawnReservedWorker(ctx, cfg, id, dir)
 	var startedErr *StartedError
 	if errors.As(err, &startedErr) {
 		started, cleanupReserved = true, false
@@ -176,7 +125,7 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 	cleanupReserved = false
 
 	if err := waitForWorker(dir, cmp.Or(cfg.ReadyTimeout, DefaultReadyTimeout), process, notice); err != nil {
-		return Launched{}, &StartedError{ID: id, Err: fmt.Errorf("launch worker %s: readiness (see %s): %w", id, logPath, err)}
+		return Launched{}, &StartedError{ID: id, Err: fmt.Errorf("launch worker %s: readiness (see %s): %w", id, paths.Log(dir), err)}
 	}
 	meta, err := ReadMeta(dir)
 	if err != nil {
@@ -185,15 +134,92 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 	return Launched{Meta: meta, Dir: dir}, nil
 }
 
+func prepareLaunch(cfg *LaunchConfig) error {
+	if cfg.SessionsDir == "" {
+		return errors.New("launch worker: empty sessions directory")
+	}
+	if len(cfg.Command) == 0 || cfg.Command[0] == "" {
+		return errors.New("launch worker: no command")
+	}
+	if cfg.Execution == nil || cfg.Execution.Mode() == execution.KindPTY {
+		if err := normalizeLaunchTerminal(cfg); err != nil {
+			return err
+		}
+	}
+	if cfg.Executable == "" {
+		var err error
+		cfg.Executable, err = os.Executable()
+		if err != nil {
+			return fmt.Errorf("launch worker: locate mesh binary: %w", err)
+		}
+	}
+	if cfg.Env == nil {
+		cfg.Env = os.Environ()
+	}
+	cfg.Env = withTerm(cfg.Env, cfg.Term)
+	cfg.Env = withDepth(cfg.Env, cfg.Depth)
+	if err := os.MkdirAll(cfg.SessionsDir, 0o700); err != nil {
+		return fmt.Errorf("launch worker: create sessions directory: %w", err)
+	}
+
+	if cfg.Reservation != nil {
+		return nil
+	}
+	return cfg.reserveSession()
+}
+
+func (cfg *LaunchConfig) reserveSession() error {
+	purpose := session.Generic
+	if cfg.Label != "" || cfg.Owner != "" {
+		purpose = session.Managed
+	}
+	ref, err := Reserve(cfg.SessionsDir, purpose)
+	if err != nil {
+		return err
+	}
+	cfg.Reservation = &ref
+	return nil
+}
+
+func spawnReservedWorker(ctx context.Context, cfg LaunchConfig, id, dir string) (*os.Process, <-chan struct{}, error) {
+	if cfg.Owner != "" {
+		if err := cfg.publishOwner(dir); err != nil {
+			return nil, nil, fmt.Errorf("launch worker %s: publish owner: %w", id, err)
+		}
+	}
+	logPath := paths.Log(dir)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) //nolint:gosec // path is the fixed log file in a newly reserved private session directory
+	if err != nil {
+		return nil, nil, fmt.Errorf("launch worker %s: open log %s: %w", id, logPath, err)
+	}
+	defer logFile.Close() //nolint:errcheck // the child owns a duplicate descriptor after Start
+
+	args := launchArguments(cfg, id, dir)
+	cmd := exec.Command(cfg.Executable, args...) //nolint:gosec // executable is the running Mesh binary or an explicit internal test override; no shell is used
+	cmd.Dir = cfg.Cwd
+	cmd.Env = append([]string(nil), cfg.Env...)
+	cmd.Stdin = nil
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	return startWorker(ctx, cfg, id, cmd)
+}
+
 // startWorker starts the worker for session id: a standby reserved for it
 // when one can run exactly what cmd would, otherwise cmd itself. A launch
 // handed completely to a standby counts as started even if the handoff then
 // reports an error, so it is never started a second time.
-func startWorker(cfg LaunchConfig, id string, cmd *exec.Cmd) (*os.Process, <-chan struct{}, error) {
+func startWorker(ctx context.Context, cfg LaunchConfig, id string, cmd *exec.Cmd) (*os.Process, <-chan struct{}, error) {
 	if process, notice, handed, err := handToStandby(cfg, id, cmd); handed {
 		return process, notice, err
 	}
-	if err := cmd.Start(); err != nil {
+	var err error
+	if cfg.LocalClient && userscope.InUserJob() {
+		err = startInScope(ctx, cmd, id)
+	} else {
+		err = cmd.Start()
+	}
+	if err != nil {
 		return nil, nil, err //nolint:wrapcheck // LaunchDetached names the session
 	}
 	// Waiting only reaps the worker. Setsid keeps the session independent when

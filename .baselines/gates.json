@@ -2411,26 +2411,6 @@
       "function": "application.recoveryCommandCommand"
     },
     {
-      "key": "[\"golangci\",\"internal/cli/recovery.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/paths.SessionsDir() (string, error)\",\"localRecoveryConfig\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/recovery.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/paths.SessionsDir() (string, error)",
-      "function": "localRecoveryConfig"
-    },
-    {
-      "key": "[\"golangci\",\"internal/cli/recovery.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/paths.StateDir() (string, error)\",\"localRecoveryConfig\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/recovery.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/paths.StateDir() (string, error)",
-      "function": "localRecoveryConfig"
-    },
-    {
       "key": "[\"golangci\",\"internal/cli/recovery.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/protocol.ValidateSessionIdentity(identity github.com/shaul/mesh/internal/protocol.SessionIdentity) error\",\"recoveredResponse\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
@@ -2449,16 +2429,6 @@
       "rule": "wrapcheck",
       "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/recovery.ConfigureCommand(ctx context.Context, cfg github.com/shaul/mesh/internal/recovery.Config, id string, command *github.com/shaul/mesh/internal/recovery.Command) error",
       "function": "application.configureRecoveryCommand"
-    },
-    {
-      "key": "[\"golangci\",\"internal/cli/recovery.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/recovery.Recover(ctx context.Context, cfg github.com/shaul/mesh/internal/recovery.Config, request github.com/shaul/mesh/internal/recovery.Request) (github.com/shaul/mesh/internal/recovery.Result, error)\",\"application.requestRecovery\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/recovery.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/recovery.Recover(ctx context.Context, cfg github.com/shaul/mesh/internal/recovery.Config, request github.com/shaul/mesh/internal/recovery.Request) (github.com/shaul/mesh/internal/recovery.Result, error)",
-      "function": "application.requestRecovery"
     },
     {
       "key": "[\"golangci\",\"internal/cli/recovery.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/session.ParseID(s string) (string, error)\",\"application.resolveRecoverySession\",\"\"]",
@@ -2719,36 +2689,6 @@
       "rule": "wrapcheck",
       "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/protocol.DecodeControl(payload []byte) (github.com/shaul/mesh/internal/protocol.Control, error)",
       "function": "serviceRemoteTestConn.WriteFrame"
-    },
-    {
-      "key": "[\"golangci\",\"internal/cli/sessions.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/paths.SessionsDir() (string, error)\",\"Spawn\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/sessions.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/paths.SessionsDir() (string, error)",
-      "function": "Spawn"
-    },
-    {
-      "key": "[\"golangci\",\"internal/cli/sessions.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/paths.StateDir() (string, error)\",\"Spawn\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/sessions.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/paths.StateDir() (string, error)",
-      "function": "Spawn"
-    },
-    {
-      "key": "[\"golangci\",\"internal/cli/sessions.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/worker.LaunchDetached(cfg github.com/shaul/mesh/internal/worker.LaunchConfig) (launched github.com/shaul/mesh/internal/worker.Launched, launchErr error)\",\"Spawn\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/sessions.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/worker.LaunchDetached(cfg github.com/shaul/mesh/internal/worker.LaunchConfig) (launched github.com/shaul/mesh/internal/worker.Launched, launchErr error)",
-      "function": "Spawn"
     },
     {
       "key": "[\"golangci\",\"internal/cli/shell_init.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func fmt.Fprint(w io.Writer, a ...any) (n int, err error)\",\"application.shellInitCommand\",\"\"]",
@@ -6199,16 +6139,6 @@
       "rule": "wrapcheck",
       "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/protocol.ValidateContainingSessions(identities []github.com/shaul/mesh/internal/protocol.SessionIdentity) error",
       "function": "Worker.validateAttachmentContainment"
-    },
-    {
-      "key": "[\"golangci\",\"internal/worker/launch.go\",\"gocognit\",\"func `LaunchDetached`\",\"LaunchDetached\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",
-      "gate": "golangci",
-      "file": "internal/worker/launch.go",
-      "rule": "gocognit",
-      "text": "func `LaunchDetached`",
-      "function": "LaunchDetached"
     },
     {
       "key": "[\"golangci\",\"internal/worker/nesting.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/protocol.ValidateSessionIdentity(identity github.com/shaul/mesh/internal/protocol.SessionIdentity) error\",\"Worker.validateNestingLocked\",\"\"]",

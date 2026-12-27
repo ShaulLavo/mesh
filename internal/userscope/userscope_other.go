@@ -4,8 +4,8 @@ package userscope
 
 import "context"
 
-// Join is a no-op where systemd scopes do not exist.
-func Join(context.Context, Scope) error { return nil }
+// InUserJob reports no systemd placement requirement on other hosts.
+func InUserJob() bool { return false }
 
-// PlaceChild is a no-op where systemd scopes do not exist.
-func PlaceChild(context.Context, Scope, int) error { return nil }
+// Place is a no-op where systemd scopes do not exist.
+func Place(context.Context, Scope, int) error { return nil }

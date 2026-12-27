@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
@@ -75,7 +76,7 @@ func (a *application) resolveRecoverySession(ctx context.Context, id string) (re
 func localRecoveryConfig() (recovery.Config, error) {
 	stateDir, err := paths.StateDir()
 	if err != nil {
-		return recovery.Config{}, err
+		return recovery.Config{}, fmt.Errorf("locate local recovery state: %w", err)
 	}
 	host, _, err := identity.LoadOrCreate(stateDir)
 	if err != nil {
@@ -83,10 +84,10 @@ func localRecoveryConfig() (recovery.Config, error) {
 	}
 	root, err := paths.SessionsDir()
 	if err != nil {
-		return recovery.Config{}, err
+		return recovery.Config{}, fmt.Errorf("locate local recovery sessions: %w", err)
 	}
 	return recovery.Config{SessionsDir: root, HostID: host.ID, BootID: worker.BootID(), Runtime: worker.RecoveryRuntime{
-		SessionsDir: root, HostID: host.ID, Env: os.Environ(),
+		LocalClient: true, SessionsDir: root, HostID: host.ID, Env: os.Environ(),
 	}}, nil
 }
 
@@ -135,17 +136,19 @@ func (a *application) recoverSession(cmd *cobra.Command, resolved resolvedSessio
 
 func (a *application) requestRecovery(cmd *cobra.Command, resolved resolvedSession, action recovery.Action) (recovery.Result, error) {
 	cols, rows := terminalSize(a.dependencies.Stdout)
-	request := recovery.Request{Action: action, Cols: cols, Rows: rows, Term: clientTerm(), Depth: SessionDepth() + 1}
-	if resolved.local != nil {
-		config, err := localRecoveryConfig()
-		if err != nil {
-			return recovery.Result{}, err
-		}
-		request.SessionID = resolved.local.ID
-		return recovery.Recover(cmd.Context(), config, request)
-	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), remoteCreateTimeout)
 	defer cancel()
+	requestID, err := newDaemonRequestID()
+	if err != nil {
+		return recovery.Result{}, err
+	}
+	request := protocol.Control{Type: protocol.TypeRecover, RequestID: requestID, RecoveryAction: string(action),
+		Cols: cols, Rows: rows, Term: clientTerm(), Depth: SessionDepth() + 1}
+	if resolved.local != nil {
+		request.SessionID = resolved.local.ID
+		return requestLocalRecovery(ctx, request)
+	}
+	request.SessionID = resolved.remote.ID
 	conn, host, err := openVerifiedHostInfo(ctx, *resolved.host, a.dependencies.DialHost)
 	if err != nil {
 		return recovery.Result{}, err
@@ -154,18 +157,37 @@ func (a *application) requestRecovery(cmd *cobra.Command, resolved resolvedSessi
 	if !host.RecoverySupported {
 		return recovery.Result{}, errRecoveryUnsupported
 	}
-	requestID, err := newDaemonRequestID()
-	if err != nil {
-		return recovery.Result{}, err
-	}
-	response, err := controlRequest(ctx, conn, protocol.Control{
-		Type: protocol.TypeRecover, SessionID: resolved.remote.ID, RequestID: requestID,
-		RecoveryAction: string(action), Cols: cols, Rows: rows, Term: request.Term, Depth: request.Depth,
-	})
+	response, err := controlRequest(ctx, conn, request)
 	if err != nil {
 		return recovery.Result{}, err
 	}
 	return recoveredResponse(response)
+}
+
+func requestLocalRecovery(ctx context.Context, request protocol.Control) (recovery.Result, error) {
+	state, err := paths.StateDirPath()
+	if err != nil {
+		return recovery.Result{}, fmt.Errorf("locate local daemon: %w", err)
+	}
+	response, err := daemonControlRequest(ctx, daemon.SocketPath(state), request)
+	if err == nil {
+		return recoveredResponse(response)
+	}
+	// Only a failed dial proves the daemon never saw this request.
+	if !errors.Is(err, ErrDaemonUnavailable) {
+		return recovery.Result{}, err
+	}
+	config, err := localRecoveryConfig()
+	if err != nil {
+		return recovery.Result{}, err
+	}
+	result, err := recovery.Recover(ctx, config, recovery.Request{SessionID: request.SessionID,
+		Action: recovery.Action(request.RecoveryAction), Cols: request.Cols, Rows: request.Rows,
+		Term: request.Term, Depth: request.Depth})
+	if err != nil {
+		return recovery.Result{}, fmt.Errorf("recover local session %s: %w", request.SessionID, err)
+	}
+	return result, nil
 }
 
 func recoveredResponse(response protocol.Control) (recovery.Result, error) {

@@ -85,10 +85,10 @@ The daemon already launches hosted sessions, including keyed jobs and standby
 workers. Local recovery, like local creation, asks the daemon first. Only a
 failed dial proving it absent permits a local launch. Keep daemonless local
 shells and recovery. On Linux place each worker in its own scope in `app.slice` before starting its command, including local
-recovery. A worker under a systemd user job may run only after verified placement
-outside that job or in the installed daemon unit. The worker must report a
-definite placement refusal before dispatch so the launcher can release its
-reservation and recovery can retry. Unknown outcomes stay uncertain. Detect
+recovery. A daemonless client in a systemd user job starts a waiting worker. Only
+verified placement outside the job permits dispatch. A placement refusal
+releases a new session reservation and leaves a recovery reservation
+available for retry. Unknown outcomes stay uncertain. Detect
 a user unit from the unified cgroup, independently of the caller's environment.
 An explicitly started daemon needs a stable supervisor. It can give its helper
 only the lifetime and resource limits of that supervisor.

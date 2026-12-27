@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/shaul/mesh/internal/machinename"
+	"github.com/spf13/cobra"
 
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
@@ -100,5 +102,27 @@ func TestLegacyDefaultRecoveryDoesNotRunSavedCommand(t *testing.T) {
 	}, "--raw")
 	if err == nil || host.eventCount(protocol.TypeCreate) != 0 {
 		t.Fatalf("legacy default recovery launched a command: %v, events %v", err, host.recorded())
+	}
+}
+
+func TestLocalRecoveryUsesLiveDaemon(t *testing.T) {
+	socket, done := startDaemonCreateServer(t, func(conn transport.Conn, request protocol.Control) error {
+		if request.Type != protocol.TypeRecover || request.SessionID != "7K3D" || request.RecoveryAction != "shell" {
+			return fmt.Errorf("unexpected local recovery request: %#v", request)
+		}
+		return writeDaemonControl(conn, protocol.Control{Type: protocol.TypeRecovered, RequestID: request.RequestID,
+			RecoveryResult: &recovery.Result{SessionID: "ABCD", RecoveredFrom: "7K3D", State: worker.StateDetached}})
+	})
+	t.Setenv("MESH_STATE_DIR", filepath.Dir(socket))
+	current := Session{Meta: worker.Meta{ID: "7K3D"}}
+	app := application{dependencies: Dependencies{Stdout: os.Stdout}}
+	command := &cobra.Command{}
+	command.SetContext(t.Context())
+	result, err := app.requestRecovery(command, resolvedSession{local: &current}, recovery.ActionShell)
+	if err != nil || result.SessionID != "ABCD" {
+		t.Fatalf("local daemon recovery = %+v, %v", result, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
