@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Execute the ordinary test verdicts and reject scheduling regressions."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -366,6 +367,43 @@ RELEASE_PROBES = (("mesh-linux-amd64", "ubuntu-24.04"), ("mesh-linux-arm64", "ub
                   ("mesh-darwin-arm64", "macos-15"))
 
 
+
+def check_unassigned_probes(release):
+    # Attempt 1 of run 51422093976 had a started_at value even though there
+    # was no runner. A successful sibling must never run a second time.
+    plan = workflow_job(release, "plan_retry")
+    retry = workflow_job(release, "retry")
+    assert "/attempts/$GITHUB_RUN_ATTEMPT/jobs" in plan and "needs.probe.result" in plan
+    assert "actions: read" in plan and "!cancelled()" in plan
+    assert "steps: &probe_steps" in workflow_job(release, "probe") and "steps: *probe_steps" in retry
+    assert "matrix: ${{ fromJSON(needs.plan_retry.outputs.matrix) }}" in retry
+    assert "runs-on: ${{ matrix.runner }}" in retry and "needs.plan_retry.result == 'success'" in retry
+    targets = [{"asset": asset, "runner": runner} for asset, runner in RELEASE_PROBES]
+    jobs = [{"name": f"Probe the draft binary ({target['asset']})", "status": "completed",
+             "conclusion": "success", "runner_id": 15, "runner_name": "hosted", "steps": [{"name": "probe"}]}
+            for target in targets]
+    dropped = dict(jobs[-1], conclusion="cancelled", runner_id=0, runner_name="", steps=[], started_at="2026-12-23T19:46:23Z")
+    completed = jobs[:-1]
+
+    def select(rows, expected=None):
+        result = subprocess.run(["python3", str(ROOT / "scripts/release-probes.py"), json.dumps(targets)],
+                                input=json.dumps({"jobs": rows}), text=True, capture_output=True, timeout=10)
+        if expected is None:
+            assert result.returncode and not result.stdout, f"unsafe retry for {rows}: {result}"
+            return
+        assert result.returncode == 0 and json.loads(result.stdout) == {"include": expected}, result
+
+    select(completed + [dropped], targets[-1:])
+    select([dict(dropped, name=job["name"]) for job in jobs], targets)
+    for changed in ({"conclusion": "failure"}, {"runner_id": 1}, {"runner_name": "hosted"},
+                    {"steps": [{"conclusion": "failure"}]}, {"steps": None}, {"status": "queued"}):
+        select(completed + [dropped | changed])
+    select([dict(jobs[0], conclusion="failure"), jobs[1], dropped])
+    select(completed)
+    select(completed + [dropped, dropped])
+    select(jobs)
+
+
 def check_release_probes(workflows):
     """The release probes the draft binary natively on every published platform."""
     release = workflows["release.yml"]
@@ -435,6 +473,7 @@ def main():
     reject_mac_routing(workflows)
     check_native_signed_trial(workflows["ci.yml"])
     check_release_probes(workflows)
+    check_unassigned_probes(release)
     reject_release_probe_mutations(workflows)
     sources = mktemp_sources()
     check_mktemp_templates(sources)
