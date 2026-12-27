@@ -1818,7 +1818,7 @@ func (a *application) workerCommand() *cobra.Command {
 			// Before the emulator and ring allocate.
 			worker.TuneProcess()
 			if err := worker.IsolateSession(id, gated); err != nil {
-				return err
+				return fmt.Errorf("prepare worker %s: %w", id, err)
 			}
 			cwd, err := workerLaunchDirectory(binding, requestCwd)
 			if err != nil {

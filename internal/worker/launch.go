@@ -2,6 +2,7 @@ package worker
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -82,7 +83,7 @@ func (e *StartedError) Unwrap() error { return e.Err }
 
 // LaunchDetached starts a worker in its own process session and waits only for
 // readiness. The worker is deliberately not supervised by the caller.
-func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
+func LaunchDetached(ctx context.Context, cfg LaunchConfig) (launched Launched, launchErr error) {
 	if cfg.Standby != nil {
 		// Its ID belongs to this launch now, so it never serves another one;
 		// after a complete handoff this close changes nothing.
@@ -108,7 +109,7 @@ func LaunchDetached(cfg LaunchConfig) (launched Launched, launchErr error) {
 			launchErr = errors.Join(launchErr, cleanupLaunchReservation(dir, cfg.Owner != ""))
 		}
 	}()
-	process, notice, err := spawnReservedWorker(cfg, id, dir)
+	process, notice, err := spawnReservedWorker(ctx, cfg, id, dir)
 	var startedErr *StartedError
 	if errors.As(err, &startedErr) {
 		started, cleanupReserved = true, false
@@ -180,7 +181,7 @@ func (cfg *LaunchConfig) reserveSession() error {
 	return nil
 }
 
-func spawnReservedWorker(cfg LaunchConfig, id, dir string) (*os.Process, <-chan struct{}, error) {
+func spawnReservedWorker(ctx context.Context, cfg LaunchConfig, id, dir string) (*os.Process, <-chan struct{}, error) {
 	if cfg.Owner != "" {
 		if err := cfg.publishOwner(dir); err != nil {
 			return nil, nil, fmt.Errorf("launch worker %s: publish owner: %w", id, err)
@@ -201,20 +202,20 @@ func spawnReservedWorker(cfg LaunchConfig, id, dir string) (*os.Process, <-chan 
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	return startWorker(cfg, id, cmd)
+	return startWorker(ctx, cfg, id, cmd)
 }
 
 // startWorker starts the worker for session id: a standby reserved for it
 // when one can run exactly what cmd would, otherwise cmd itself. A launch
 // handed completely to a standby counts as started even if the handoff then
 // reports an error, so it is never started a second time.
-func startWorker(cfg LaunchConfig, id string, cmd *exec.Cmd) (*os.Process, <-chan struct{}, error) {
+func startWorker(ctx context.Context, cfg LaunchConfig, id string, cmd *exec.Cmd) (*os.Process, <-chan struct{}, error) {
 	if process, notice, handed, err := handToStandby(cfg, id, cmd); handed {
 		return process, notice, err
 	}
 	var err error
 	if cfg.LocalClient && userscope.InUserJob() {
-		err = startInScope(cmd, id)
+		err = startInScope(ctx, cmd, id)
 	} else {
 		err = cmd.Start()
 	}

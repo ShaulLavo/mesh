@@ -199,11 +199,14 @@ func newLifecycle(cfg lifecycleConfig) (*lifecycle, error) {
 	if cfg.SessionsDir == "" {
 		return nil, fmt.Errorf("daemon: empty sessions directory")
 	}
-	if cfg.Launch == nil {
-		cfg.Launch = worker.LaunchDetached
-	}
 	if cfg.Context == nil {
 		cfg.Context = context.Background()
+	}
+	if cfg.Launch == nil {
+		ctx := cfg.Context
+		cfg.Launch = func(launch worker.LaunchConfig) (worker.Launched, error) {
+			return worker.LaunchDetached(ctx, launch)
+		}
 	}
 	if cfg.PrivateName == nil {
 		cfg.PrivateName = func() string { return "" }

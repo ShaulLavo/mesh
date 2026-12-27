@@ -28,7 +28,7 @@ func sessionScope(id string) userscope.Scope {
 // A daemonless job cannot offer a durable session until its worker is in
 // app.slice. Keep the command behind a one-byte gate so a failed placement
 // is a definite pre-dispatch failure, including for recovery transactions.
-func startInScope(cmd *exec.Cmd, id string) error {
+func startInScope(ctx context.Context, cmd *exec.Cmd, id string) error {
 	read, write, err := os.Pipe()
 	if err != nil {
 		return fmt.Errorf("prepare session scope: %w", err)
@@ -41,10 +41,10 @@ func startInScope(cmd *exec.Cmd, id string) error {
 	if err != nil {
 		return fmt.Errorf("start worker for placement: %w", err)
 	}
-	if err := userscope.Place(context.Background(), sessionScope(id), cmd.Process.Pid); err != nil {
+	if err := userscope.Place(ctx, sessionScope(id), cmd.Process.Pid); err != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
-		return fmt.Errorf("cannot place the session outside the calling job. Run mesh daemon on this host and retry. %w", err)
+		return fmt.Errorf("cannot place the session outside the calling job. Run mesh daemon install on this host and retry. %w", err)
 	}
 	if _, err := write.Write([]byte{scopePlaced}); err != nil {
 		_ = cmd.Process.Kill()

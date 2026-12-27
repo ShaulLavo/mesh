@@ -79,7 +79,7 @@ func runNativePipeDaemon(role string, args []string) error {
 	opts := defaultRunOptions()
 	opts.launch = func(cfg worker.LaunchConfig) (worker.Launched, error) {
 		cfg.ReadyTimeout = testHangCap
-		return worker.LaunchDetached(cfg)
+		return worker.LaunchDetached(context.Background(), cfg)
 	}
 	// The fixture's own workers handle the standby handoff, so it keeps one.
 	return run(context.Background(), Config{StateDir: filepath.Join(role, "state"), ConfigDir: filepath.Join(role, "config"), SpawnHelpers: true}, opts)

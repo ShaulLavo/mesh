@@ -80,7 +80,7 @@ func launchOwnerFault(t *testing.T, phase string) {
 		startedPath = filepath.Join(cfg.Cwd, "started")
 		cfg.Env = append(os.Environ(), "MESH_EXPECT_OWNER="+marker, "MESH_OWNER_STARTED="+startedPath)
 	}
-	_, err := LaunchDetached(cfg)
+	_, err := LaunchDetached(t.Context(), cfg)
 	if err == nil {
 		t.Fatal("missing executable launched")
 	}
@@ -111,7 +111,7 @@ func ownerMarkerVisibleToChild(t *testing.T) {
 	cfg := LaunchConfig{SessionsDir: root, Owner: "app test\n0123456789abcdef0123456789abcdef", Executable: "/bin/sh", Command: []string{"unused"}}
 	cfg.Cwd = ownerChildScript(t)
 	cfg.Env = append(os.Environ(), "MESH_EXPECT_OWNER="+cfg.Owner)
-	launched, err := LaunchDetached(cfg)
+	launched, err := LaunchDetached(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -128,7 +128,7 @@ func unavailableRecoveryWorker(err error) bool {
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }
 
-func (r RecoveryRuntime) Launch(_ context.Context, launch recovery.Launch) error {
+func (r RecoveryRuntime) Launch(ctx context.Context, launch recovery.Launch) error {
 	if launch.Reservation.Purpose != session.Recovery || launch.Reservation.ID != launch.ID {
 		return &recovery.LaunchFailure{Err: fmt.Errorf("recovery: exact recovery-purpose reservation required")}
 	}
@@ -139,7 +139,7 @@ func (r RecoveryRuntime) Launch(_ context.Context, launch recovery.Launch) error
 		}
 		launch.Command = []string{executable, "agent-resume"}
 	}
-	_, err := LaunchDetached(LaunchConfig{LocalClient: r.LocalClient, SessionsDir: r.SessionsDir, HostID: r.HostID, Executable: r.Executable, Env: r.Env, Reservation: &launch.Reservation, RecoveredFrom: launch.SourceID, Command: launch.Command, Cwd: launch.Cwd, Cols: launch.Cols, Rows: launch.Rows, Term: launch.Term, Depth: launch.Depth})
+	_, err := LaunchDetached(ctx, LaunchConfig{LocalClient: r.LocalClient, SessionsDir: r.SessionsDir, HostID: r.HostID, Executable: r.Executable, Env: r.Env, Reservation: &launch.Reservation, RecoveredFrom: launch.SourceID, Command: launch.Command, Cwd: launch.Cwd, Cols: launch.Cols, Rows: launch.Rows, Term: launch.Term, Depth: launch.Depth})
 	return err
 }
 

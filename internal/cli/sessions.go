@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -221,7 +222,7 @@ func probeLiveness(dir string, meta *worker.Meta) Liveness {
 
 // Spawn starts a detached worker for command and returns the new session once
 // its socket is accepting connections.
-func Spawn(command []string, cwd string) (Session, error) {
+func Spawn(ctx context.Context, command []string, cwd string) (Session, error) {
 	stateDir, err := paths.StateDir()
 	if err != nil {
 		return Session{}, fmt.Errorf("locate local state: %w", err)
@@ -239,7 +240,7 @@ func Spawn(command []string, cwd string) (Session, error) {
 	if w, h, err := term.GetSize(os.Stdout.Fd()); err == nil && w > 0 {
 		cols, rows = w, h
 	}
-	launched, err := worker.LaunchDetached(worker.LaunchConfig{
+	launched, err := worker.LaunchDetached(ctx, worker.LaunchConfig{
 		LocalClient: true,
 		SessionsDir: sessionsDir,
 		HostID:      host.ID,

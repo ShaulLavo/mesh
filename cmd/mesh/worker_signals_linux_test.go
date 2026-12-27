@@ -69,7 +69,7 @@ func launchSignalWorker(t *testing.T) launchedWorker {
 	t.Helper()
 	root := testenv.SocketTempDir(t)
 	env := failingBusctlEnvironment(t, root)
-	launched, err := worker.LaunchDetached(worker.LaunchConfig{
+	launched, err := worker.LaunchDetached(t.Context(), worker.LaunchConfig{
 		SessionsDir: filepath.Join(root, "state", "sessions"),
 		Executable:  os.Args[0],
 		Command:     []string{"/bin/sleep", "300"},

@@ -31,7 +31,7 @@ func TestLaunchDetachedRejectsInvalidConfigBeforeCreatingState(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := LaunchDetached(tt.cfg); err == nil {
+			if _, err := LaunchDetached(t.Context(), tt.cfg); err == nil {
 				t.Fatal("LaunchDetached accepted invalid configuration")
 			}
 		})
@@ -74,7 +74,7 @@ func TestReserveSessionDirCreatesDistinctPrivateDirectories(t *testing.T) {
 
 func TestLaunchDetachedCleansReservationWhenProcessCannotStart(t *testing.T) {
 	root := t.TempDir()
-	_, err := LaunchDetached(LaunchConfig{
+	_, err := LaunchDetached(t.Context(), LaunchConfig{
 		SessionsDir: root,
 		Executable:  filepath.Join(t.TempDir(), "missing-mesh"),
 		Command:     []string{"sh"},
@@ -135,7 +135,7 @@ func TestRecoveryLaunchFailureRetainsItsReservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = LaunchDetached(LaunchConfig{SessionsDir: root, Reservation: testReservationReference(t, root, id), RecoveredFrom: "7K3D", Executable: filepath.Join(root, "missing-mesh"), Command: []string{"sh"}})
+	_, err = LaunchDetached(t.Context(), LaunchConfig{SessionsDir: root, Reservation: testReservationReference(t, root, id), RecoveredFrom: "7K3D", Executable: filepath.Join(root, "missing-mesh"), Command: []string{"sh"}})
 	var failed *recovery.LaunchFailure
 	if !errors.As(err, &failed) {
 		t.Fatalf("pre-start error is not a proven launch failure: %v", err)
