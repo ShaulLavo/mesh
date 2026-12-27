@@ -93,14 +93,15 @@ def check_release_cadence(ci, release):
     assert "          SOURCE: ${{ github.sha }}\n" in build, "the release source must be the dispatched main commit"
     publish = workflow_job(release, "publish")
     assert "    needs: [build, probe, plan_retry, retry]\n" in publish, "publication must wait for every probe"
-    assert "!cancelled() && !inputs.dry_run &&" in publish, "cancelled and dry runs cannot publish"
+    assert "always() && !inputs.dry_run &&" in publish
     assert RESERVE_GUARD in publish, "rerunning just publication must still require the owner on main"
     assert "needs.build.result == 'success' &&" in publish, "a failed build cannot publish"
-    assert """(needs.build.outputs.state == 'draft' &&
-        (needs.probe.result == 'success' ||
-         (needs.plan_retry.result == 'success' && needs.retry.result == 'success')))""" in publish
-    assert "needs.build.outputs.state == 'published' ||" in publish, "published runs may only reconcile the Cask"
-    assert "if: needs.build.outputs.state == 'draft'\n        env:\n          GH_TOKEN:" in publish
+    assert """((!cancelled() && (needs.build.outputs.state == 'published' ||
+        (needs.build.outputs.state == 'draft' && needs.probe.result == 'success'))) ||
+       (needs.build.outputs.state == 'draft' &&
+        needs.plan_retry.result == 'success' && needs.retry.result == 'success'))""" in publish
+    assert "if: success() && !cancelled() && needs.build.outputs.state == 'draft'\n        env:\n          GH_TOKEN:" in publish
+    assert "Update the Cask from the latest release\n        if: success() && !cancelled()" in publish
     assert "GORELEASER_CURRENT_TAG: ${{ steps.reserve.outputs.tag }}" in build, \
         "GoReleaser must build the reserved tag even when the commit has other tags"
     assert "    environment: mesh-release\n" in publish, "only the release environment holds the signing key"
@@ -151,6 +152,8 @@ def check_mutations(ci, release):
         release.replace(f"      {RESERVE_GUARD} &&", "      true &&", 1),
         release.replace("SOURCE: ${{ github.sha }}", "SOURCE: ${{ inputs.source }}", 1),
         release.replace("!inputs.dry_run &&", "", 1),
+        release.replace("((!cancelled() &&", "((", 1),
+        release.replace("if: success() && !cancelled() && needs.build", "if: needs.build", 1),
         release.replace("    needs: [build, probe, plan_retry, retry]\n", "    needs: build\n", 1),
         release.replace("needs.probe.result == 'success'", "needs.probe.result != 'cancelled'", 1),
         release.replace("needs.retry.result == 'success'", "needs.retry.result != 'failure'", 1),
@@ -370,14 +373,16 @@ RELEASE_PROBES = (("mesh-linux-amd64", "ubuntu-24.04"), ("mesh-linux-arm64", "ub
                   ("mesh-darwin-arm64", "macos-15"))
 
 
-
 def check_unassigned_probes(release):
-    # Attempt 1 of run 51422093976 had a started_at value even though there
-    # was no runner. A successful sibling must never run a second time.
+    # Run 52123331576, attempt 1. The cancelled job had a start timestamp
+    # even though GitHub never assigned a runner.
     plan = workflow_job(release, "plan_retry")
     retry = workflow_job(release, "retry")
     assert "/attempts/$GITHUB_RUN_ATTEMPT/jobs" in plan and "needs.probe.result" in plan
-    assert "actions: read" in plan and "!cancelled()" in plan
+    assert "actions: read" in plan and "checks: read" in plan
+    for job in (plan, retry):
+        assert "if: >-\n      always() &&" in job and "!cancelled()" not in job
+    assert "name: Probe the draft binary (${{ matrix.asset }})" in workflow_job(release, "probe")
     assert "steps: &probe_steps" in workflow_job(release, "probe") and "steps: *probe_steps" in retry
     assert "matrix: ${{ fromJSON(needs.plan_retry.outputs.matrix) }}" in retry
     assert "runs-on: ${{ matrix.runner }}" in retry and "needs.plan_retry.result == 'success'" in retry
@@ -385,18 +390,35 @@ def check_unassigned_probes(release):
     jobs = [{"name": f"Probe the draft binary ({target['asset']})", "status": "completed",
              "conclusion": "success", "runner_id": 15, "runner_name": "hosted", "steps": [{"name": "probe"}]}
             for target in targets]
-    dropped = dict(jobs[-1], conclusion="cancelled", runner_id=0, runner_name="", steps=[], started_at="2026-12-23T19:46:23Z")
+    dropped = dict(jobs[-1], conclusion="cancelled", runner_id=0, runner_name="", steps=[],
+                   check_run_url="https://api.github.com/repos/ShaulLavo/mesh/check-runs/42",
+                   started_at="2026-12-27T14:34:50Z")
     completed = jobs[:-1]
 
-    def select(rows, expected=None):
-        result = subprocess.run(["python3", str(ROOT / "scripts/release-probes.py"), json.dumps(targets)],
-                                input=json.dumps({"jobs": rows}), text=True, capture_output=True, timeout=10)
+    # A human cancelling a queued probe can produce the same job row.
+    missed = {"annotation_level": "failure", "path": ".github",
+              "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+
+    def select(rows, expected=None, annotations=(missed,)):
+        with tempfile.TemporaryDirectory() as directory:
+            gh = Path(directory) / "gh"
+            gh.write_text('#!/bin/sh\n[ "$*" = "api repos/ShaulLavo/mesh/check-runs/42/annotations" ] || exit 1\n'
+                          'echo "$ANNOTATIONS"\n')
+            gh.chmod(0o700)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], ANNOTATIONS=json.dumps(annotations))
+            result = subprocess.run(["python3", str(ROOT / "scripts/release-probes.py"), json.dumps(targets)],
+                                    env=env, input=json.dumps({"jobs": rows}), text=True, capture_output=True, timeout=10)
         if expected is None:
             assert result.returncode and not result.stdout, f"unsafe retry for {rows}: {result}"
             return
         assert result.returncode == 0 and json.loads(result.stdout) == {"include": expected}, result
 
-    select(completed + [dropped], targets[-1:])
+    select(completed + [dropped], annotations=[])
+    cancelled = missed | {"message": "The run was canceled by a user."}
+    select(completed + [dropped], annotations=[cancelled])
+    select(completed + [dropped], annotations=[missed, cancelled])
+    select(completed + [dropped], annotations=[missed | {"annotation_level": "notice"}])
+    select(completed + [dropped], targets[-1:], [missed, {"annotation_level": "notice", "message": "capacity"}])
     select([dict(dropped, name=job["name"]) for job in jobs], targets)
     for changed in ({"conclusion": "failure"}, {"runner_id": 1}, {"runner_name": "hosted"},
                     {"steps": [{"conclusion": "failure"}]}, {"steps": None}, {"status": "queued"}):
