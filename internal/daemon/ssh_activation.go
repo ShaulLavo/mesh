@@ -65,22 +65,26 @@ func activateSSHPool(ctx context.Context, state, executable string, reporter *er
 		reporter.report(err)
 		return func() {}
 	}
-	go serveSSHPool(ctx, listener.UnixListener, executable, reporter)
+	go serveSSHPool(ctx, listener, executable, reporter)
 	return func() { reporter.report(listener.Close()) }
 }
 
 // One accept loop serializes activation. While the child runs, the kernel
 // queues arrivals for it. Closing the daemon's listener never waits for it.
-func serveSSHPool(ctx context.Context, listener *net.UnixListener, executable string, reporter *errorReporter) {
+func serveSSHPool(ctx context.Context, listener *ownedUnixListener, executable string, reporter *errorReporter) {
+	// After an accept failure new clients must see the direct path, not a
+	// listening socket with no reader. Close also releases queued clients.
+	defer func() { _ = listener.Close() }()
 	for {
 		first, err := listener.AcceptUnix()
-		if err != nil {
-			if !errors.Is(err, net.ErrClosed) {
-				reporter.report(fmt.Errorf("accept SSH pool connection: %w", err))
-			}
+		if errors.Is(err, net.ErrClosed) {
 			return
 		}
-		child, err := startSSHHelper(executable, listener, first)
+		if err != nil {
+			reporter.report(fmt.Errorf("accept SSH pool connection: %w", err))
+			return
+		}
+		child, err := startSSHHelper(executable, listener.UnixListener, first)
 		_ = first.Close()
 		if err != nil {
 			reporter.report(err)

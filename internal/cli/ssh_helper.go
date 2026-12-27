@@ -114,14 +114,14 @@ func admitSSHHelper(ctx context.Context, conn *net.UnixConn, state string, pool 
 // unread data resets it, and the client would lose the fallback answer.
 func refuseSSHHelper(conn *net.UnixConn) {
 	defer conn.Close() //nolint:errcheck // refusal is best effort
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(sshOwnerTimeout))
 	files, err := receiveSSHFiles(conn)
 	closeSSHFiles(files)
 	var request sshHelperRequest
 	if err == nil {
 		_ = json.NewDecoder(io.LimitReader(conn, 300<<10)).Decode(&request)
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(sshOwnerTimeout))
 	_, _ = conn.Write([]byte{sshOwnerFallback})
 }
 
@@ -138,7 +138,7 @@ func serveSSHHelperConn(ctx context.Context, conn *net.UnixConn, state string, p
 		return accepted
 	}
 	result := handleSSHHelper(ctx, conn, state, pool, accept)
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(sshOwnerTimeout))
 	if result.fallback {
 		_, _ = conn.Write([]byte{sshOwnerFallback})
 		return
@@ -244,7 +244,7 @@ func closeSSHFiles(files []*os.File) {
 }
 
 func handleSSHHelper(parent context.Context, conn *net.UnixConn, state string, pool *sshCommandPool, accept func() bool) sshHelperResult {
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(sshOwnerTimeout))
 	files, err := receiveSSHFiles(conn)
 	if err != nil {
 		return sshHelperResult{Code: 1, Error: err.Error()}

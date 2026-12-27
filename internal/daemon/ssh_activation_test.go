@@ -79,7 +79,7 @@ func TestSSHPoolAcceptErrorWithdrawsListener(t *testing.T) {
 	if err := listener.SetDeadline(time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	serveSSHPool(t.Context(), listener.UnixListener, "", nil)
+	serveSSHPool(t.Context(), listener, "", nil)
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("accept loop left an unserved socket: %v", err)
 	}
