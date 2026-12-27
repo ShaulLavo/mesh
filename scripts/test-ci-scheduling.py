@@ -92,11 +92,13 @@ def check_release_cadence(ci, release):
         "release reservation must run only on refs/heads/main for the owner"
     assert "          SOURCE: ${{ github.sha }}\n" in build, "the release source must be the dispatched main commit"
     publish = workflow_job(release, "publish")
-    assert "    needs: [build, probe]\n" in publish, "publication must wait for every probe"
+    assert "    needs: [build, probe, plan_retry, retry]\n" in publish, "publication must wait for every probe"
     assert "!cancelled() && !inputs.dry_run &&" in publish, "cancelled and dry runs cannot publish"
     assert RESERVE_GUARD in publish, "rerunning just publication must still require the owner on main"
     assert "needs.build.result == 'success' &&" in publish, "a failed build cannot publish"
-    assert "(needs.build.outputs.state == 'draft' && needs.probe.result == 'success')" in publish
+    assert """(needs.build.outputs.state == 'draft' &&
+        (needs.probe.result == 'success' ||
+         (needs.plan_retry.result == 'success' && needs.retry.result == 'success')))""" in publish
     assert "needs.build.outputs.state == 'published' ||" in publish, "published runs may only reconcile the Cask"
     assert "if: needs.build.outputs.state == 'draft'\n        env:\n          GH_TOKEN:" in publish
     assert "GORELEASER_CURRENT_TAG: ${{ steps.reserve.outputs.tag }}" in build, \
@@ -149,8 +151,9 @@ def check_mutations(ci, release):
         release.replace(f"      {RESERVE_GUARD} &&", "      true &&", 1),
         release.replace("SOURCE: ${{ github.sha }}", "SOURCE: ${{ inputs.source }}", 1),
         release.replace("!inputs.dry_run &&", "", 1),
-        release.replace("    needs: [build, probe]\n", "    needs: build\n", 1),
+        release.replace("    needs: [build, probe, plan_retry, retry]\n", "    needs: build\n", 1),
         release.replace("needs.probe.result == 'success'", "needs.probe.result != 'cancelled'", 1),
+        release.replace("needs.retry.result == 'success'", "needs.retry.result != 'failure'", 1),
         release.replace("    environment: mesh-release\n", "", 1),
     )
     for mutated in release_mutations:
@@ -408,8 +411,10 @@ def check_release_probes(workflows):
     """The release probes the draft binary natively on every published platform."""
     release = workflows["release.yml"]
     probe = workflow_job(release, "probe")
-    legs = re.findall(r"^          - asset: (.+)\n            runner: (.+)$", probe, re.MULTILINE)
-    assert tuple(legs) == RELEASE_PROBES, f"release probes cover {legs}"
+    assert "include: ${{ fromJSON(needs.build.outputs.targets) }}" in probe
+    raw = workflow_job(release, "build").split("targets: >-", 1)[1].split("state:", 1)[0]
+    legs = tuple((row["asset"], row["runner"]) for row in json.loads(raw))
+    assert legs == RELEASE_PROBES, f"release probes cover {legs}"
     assert "if: github.triggering_actor == 'ShaulLavo' && needs.build.outputs.state == 'draft'" in probe
     assert "      fail-fast: false\n" in probe
     assert 'scripts/release.sh probe "$TAG" "$SOURCE" "$MANIFEST_SHA256" "$ASSET"' in probe
@@ -419,8 +424,8 @@ def check_release_probes(workflows):
 def reject_release_probe_mutations(workflows):
     release = workflows["release.yml"]
     mutations = (
-        release.replace("          - asset: mesh-darwin-arm64\n            runner: macos-15\n", "", 1),
-        release.replace("            runner: ubuntu-24.04-arm\n", "            runner: ubuntu-24.04\n", 1),
+        release.replace("mesh-darwin-arm64", "mesh-linux-arm64", 1),
+        release.replace("ubuntu-24.04-arm", "ubuntu-24.04", 1),
         release.replace("      fail-fast: false\n", "", 1),
     )
     for mutated in mutations:
