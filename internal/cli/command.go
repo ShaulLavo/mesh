@@ -1791,11 +1791,11 @@ func (a *application) daemonCommand() *cobra.Command {
 func (a *application) workerCommand() *cobra.Command {
 	var recoveredFrom, label, instance, boot, purpose, requestHash, launchDigest, requestCwd, executionKind, executionStdin, imageHint string
 	var (
-		id      string
-		dir     string
-		cols    int
-		rows    int
-		standby bool
+		id             string
+		dir            string
+		cols           int
+		rows           int
+		standby, gated bool
 	)
 	command := &cobra.Command{
 		Use:    "session-worker [-- command...]",
@@ -1817,7 +1817,9 @@ func (a *application) workerCommand() *cobra.Command {
 			worker.HoldTerminationSignals()
 			// Before the emulator and ring allocate.
 			worker.TuneProcess()
-			worker.IsolateSession(id)
+			if err := worker.IsolateSession(id, gated); err != nil {
+				return err
+			}
 			cwd, err := workerLaunchDirectory(binding, requestCwd)
 			if err != nil {
 				return err
@@ -1854,6 +1856,7 @@ func (a *application) workerCommand() *cobra.Command {
 	command.Flags().StringVar(&dir, "dir", "", "session state directory")
 	command.Flags().IntVar(&cols, "cols", 80, "initial terminal width")
 	command.Flags().IntVar(&rows, "rows", 24, "initial terminal height")
+	command.Flags().BoolVar(&gated, worker.ScopeGateFlag, false, "wait for placement before starting the command")
 	command.Flags().BoolVar(&standby, strings.TrimPrefix(worker.StandbyFlag, "--"), false, "start now and wait for the launch on descriptor 3")
 	return command
 }

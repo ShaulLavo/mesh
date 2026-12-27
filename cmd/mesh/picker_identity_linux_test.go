@@ -38,9 +38,6 @@ func TestPickerFirstCreateEstablishesIdentityAtSpawn(t *testing.T) {
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "busctl"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil { //nolint:gosec // isolated executable fixture prevents calls to the real user manager
-		t.Fatal(err)
-	}
 	shell := filepath.Join(bin, "fixture-shell")
 	if err := os.WriteFile(shell, []byte("#!/bin/sh\nsleep 0.2\nprintf 'first-create-complete\\n'\n"), 0o700); err != nil { //nolint:gosec // the private shell fixture must be executable
 		t.Fatal(err)

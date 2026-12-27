@@ -28,7 +28,13 @@ These six rules are in `CLAUDE.md` because they are the product:
 - **Daemon** (`mesh daemon`): one per host. Creates workers, finds them again after a restart, serves WebSocket and SSH, and keeps the SQLite catalog `mesh.db`.
 - **Worker** (`mesh session-worker`): one per session. Owns the PTY and the process on it, a replay ring, and the rendered screen. Listens on a Unix socket in `s/<ID>/sock`.
 
-The daemon starts each worker detached with `Setsid`. A worker writes `meta.json` into its own directory under the state directory (`~/.local/state/mesh/s/<ID>/` by default), and the daemon finds workers again by scanning that directory. We chose a directory scan over `systemd-run --scope` because macOS needs the same mechanism, so one code path serves both.
+The daemon starts each worker detached with `Setsid`. Local creation and recovery
+also work when the daemon is absent. On Linux, a client inside a systemd user
+job first places a waiting worker in its own scope in `app.slice`. If placement
+fails, the worker exits without running its command. A recovery request can
+try again with the same reservation.
+
+A worker writes `meta.json` into its own directory under the state directory (`~/.local/state/mesh/s/<ID>/` by default), and the daemon finds workers again by scanning that directory. We chose a directory scan over `systemd-run --scope` because macOS needs the same mechanism, so one code path serves both.
 
 A session ID is four characters from a base-32 alphabet without `I`, `L`, `O` and `U`, so you can read one aloud.
 

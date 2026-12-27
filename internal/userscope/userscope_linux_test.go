@@ -14,22 +14,22 @@ func TestUnifiedCgroupPathReadsV2Line(t *testing.T) {
 	}
 }
 
-func TestParentSliceKeepsLauncherSlice(t *testing.T) {
-	cases := map[string]string{
-		"/user.slice/user-1000.slice/user@1000.service/app.slice/mesh.service": "app.slice",
-		"/user.slice/user-1000.slice/session-3.scope":                          "user-1000.slice",
-		"/user.slice/user-1000.slice/user@1000.service/init.scope":             "",
-		"/": "",
-	}
-	for path, want := range cases {
-		if got := parentSlice(path); got != want {
-			t.Errorf("parentSlice(%q) = %q, want %q", path, got, want)
+func TestUserJobDependsOnKernelPlacement(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/user.slice/user-1000.slice/user@1000.service/app.slice/mesh.service":  false,
+		"/user.slice/user-1000.slice/user@1000.service/job.slice/task.service":  true,
+		"/user.slice/user-1000.slice/user@1000.service/app.slice/another.scope": true,
+		"/user.slice/user-1000.slice/session-3.scope":                           false,
+		"/": false,
+	} {
+		if got := inUserJob(path, 1000); got != want {
+			t.Errorf("inUserJob(%q) = %v, want %v", path, got, want)
 		}
 	}
 }
 
 func TestStartArgsCountsProperties(t *testing.T) {
-	scope := Scope{Unit: "mesh-session-T8BT.scope", Description: "Mesh session T8BT", Slice: "app.slice"}
+	scope := Scope{Unit: "mesh-session-T8BT.scope", Description: "Mesh session T8BT"}
 	args := startArgs(scope, 42)
 	want := []string{"--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
 		"org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", "mesh-session-T8BT.scope", "fail", "4",
@@ -40,9 +40,5 @@ func TestStartArgsCountsProperties(t *testing.T) {
 		"0"}
 	if !slices.Equal(args, want) {
 		t.Fatalf("startArgs =\n%q\nwant\n%q", args, want)
-	}
-	scope.Slice = ""
-	if args := startArgs(scope, 42); args[9] != "3" || slices.Contains(args, "Slice") {
-		t.Fatalf("startArgs without slice = %q", args)
 	}
 }
