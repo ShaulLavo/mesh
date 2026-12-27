@@ -394,7 +394,8 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	defer lifecycle.standbys.close()
 	defer lifecycle.runs.shutdown(runShutdownBudget)
 	if cfg.SpawnHelpers {
-		defer activateSSHPool(daemonCtx, stateDir, helperExecutable(lifecycle.executable), reporter)()
+		closePool := activateSSHPool(daemonCtx, stateDir, helperExecutable(lifecycle.executable), reporter)
+		defer closePool()
 		go lifecycle.standbys.activate()
 	}
 	state.hostChanged(lifecycle.declaredHostInfo())
