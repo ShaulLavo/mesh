@@ -17,7 +17,10 @@ inherited the launching job's slice. Stopping the slice killed the new scope.
 The Mesh daemon owns a private Unix listener per state directory. The first
 connection wakes a detached helper. The daemon passes the listener and that
 connection together, then waits to reap the helper before accepting again.
-The kernel queues concurrent arrivals. The helper serves the first connection
+Accepting one connection gives the daemon something to close if exec fails,
+without a platform-specific poll loop. It closes its copy after handoff.
+The helper takes close-on-exec copies of both sockets before starting any
+other process. The kernel queues concurrent arrivals. The helper serves the first connection
 through the same admission path as every other one. It inherits the daemon's
 environment and limits. Only the helper holds outbound transports.
 
@@ -31,9 +34,20 @@ This includes a package-only install, a daemon outage and a host without a
 user manager or a running daemon. An explicitly started daemon works there too.
 
 Delete client startup, both locks, the readiness pipe and the helper's scope
-move. Keep the private peer, pipe and state checks, admission bounds, idle
+move. For memory pressure isolation on Linux the daemon asks the user
+manager for a separate scope for the child while it serves. This best-effort
+request never delays acceptance. Failure leaves the helper in the daemon's
+unit, where a unit-wide OOM kill can still take both down.
+
+Keep the private peer, pipe and state checks, admission bounds, idle
 expiry, cancellation and acceptance boundary from ADR 010. A failed start
-closes the first connection. A client can retry before acceptance only.
+closes the first connection. Bound the wait for acceptance to ten seconds.
+A timeout waiting for a reply is ambiguous and must fail without retry.
+A definite pre-accept closure still allows a retry. The helper must confirm
+successfully before dispatch. Only the daemon supplies the activated entry's
+arguments and inherited sockets. An earlier binary rejects that invocation.
+Keep the descriptor handoff and local request format stable across replacement.
+Admission limits apply to each generation while an older one drains.
 
 ## Installation, removal and updates
 
@@ -42,7 +56,9 @@ The Linux installer already enables a lingering user service with
 domain with `AbandonProcessGroup`. Detached children survive the restart
 in [012](012-hosts-adopt-signed-releases-and-roll-back.md), including rollback.
 Stopping and removing the daemon leaves no second service to unregister.
-A stale socket after a crash must be reclaimable under the daemon lock.
+After a crash the daemon lock authorizes replacing the previous private
+socket even when a draining helper still answers. Check type and ownership
+before removing it. Leave unrelated filesystem entries alone.
 
 Native socket activation would also give the helper stable limits and could
 start it during a daemon outage. It needs a socket and service on Linux and
@@ -59,16 +75,24 @@ and Mesh never repeats a dispatched command. A lost reply can hide an effect
 that already happened. For long jobs use [keyed pipe sessions](../guides/agent-execution.md).
 They already have separate output cursors, durable exit status and keyed stdin.
 A script that needs live output must read pages as the job runs and check for
-gaps. A closed reader leaves the job running.
+gaps. A closed reader leaves the job running. Keep this explicit reader
+contract. A follow command would also need a policy for gaps and for mapping
+uncertain completion to a shell exit. It is outside this lifetime change.
 
 ## Session workers
 
 The daemon already launches hosted sessions, including keyed jobs and standby
-workers. Keep daemonless local shells and recovery. On Linux place each worker
+workers. Local recovery, like local creation, asks the daemon first. Only a
+failed dial proving it absent permits a local launch. Keep daemonless local
+shells and recovery. On Linux place each worker
 in its own scope in `app.slice` before starting its command, including local
-recovery. A client launching from a user manager job must fail before running
-the command if placement fails. The managed daemon is already a stable parent
-if memory isolation fails. Keep `internal/userscope` for per-session OOM
+recovery. A worker under a systemd user job may run only after verified placement
+outside that job or in the installed daemon unit. The worker must report a
+definite placement refusal before dispatch so the launcher can release its
+reservation and recovery can retry. Unknown outcomes stay uncertain. Detect
+a user unit from the unified cgroup, independently of the caller's environment.
+An explicitly started daemon needs a stable supervisor. It can give its helper
+only the lifetime and resource limits of that supervisor. Keep `internal/userscope` for per-session OOM
 isolation and process accounting. Drop slice inheritance. On macOS and hosts
 without a user manager, a private process session separates the worker from
 the caller's process group. Workers still own their PTYs and exit records.
@@ -101,9 +125,9 @@ would duplicate Mesh's existing supervisor.
 1. Switch the helper and its clients together. Stop an isolated first caller
    during another command on Linux and macOS. Check the actual helper's parent,
    environment and limits, complete output and status, idle reactivation,
-   direct operation and restart of each endpoint. Compare 21 alternating
-   launches to the original 6.6 ms median, through the first serviceable request.
+   direct operation and restart of each endpoint. Kill the daemon with a live helper and verify
+   replacement, memory isolation and drain. Measure 21 alternating cold
+   starts of the pre-scope, current and new binaries through the first reply
+   on one machine. Also record the old readiness signal for the 6.6 ms target.
 2. Fix worker placement. Stop a private job slice and verify the session still
-   answers. Exercise a failed move, recovery, and a macOS job teardown.
-3. Separately retry a release probe that never acquired a hosted runner.
-   A probe that executed and failed must still block publication.
+   answers. Exercise recovery after a refused move and a macOS job teardown.

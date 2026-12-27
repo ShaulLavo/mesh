@@ -3,6 +3,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -16,6 +18,9 @@ import (
 var signedFixture string
 
 func updateFixture(args []string) bool {
+	if len(args) > 0 && args[0] == "ssh-helper" && strings.HasPrefix(os.Getenv("MESH_TEST_UPDATE_TRIAL"), "mesh-signed-proof-") {
+		observeFixtureHelper()
+	}
 	fault := os.Getenv("MESH_TEST_SUCCESSOR_FAULT")
 	if signedFixture != "successor" || fault == "" || len(args) == 0 || args[0] != "daemon" {
 		return false
@@ -59,5 +64,20 @@ func waitFixtureTermination(state string, hard bool) {
 		if err := os.WriteFile(filepath.Join(state, "fixture-ignored-term"), []byte("ignored"), 0600); err != nil {
 			panic(err)
 		}
+	}
+}
+
+func observeFixtureHelper() {
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
+		panic(err)
+	}
+	data, err := json.Marshal(map[string]any{"pid": os.Getpid(), "parent": os.Getppid(), "limit": limit.Max, "caller": os.Getenv("MESH_TEST_CALLER")})
+	if err != nil {
+		panic(err)
+	}
+	file := filepath.Join(os.Getenv("MESH_STATE_DIR"), fmt.Sprintf("helper-%d.json", os.Getpid()))
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		panic(err)
 	}
 }

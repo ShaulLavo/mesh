@@ -18,14 +18,14 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 # Keep imports of local fixture modules from leaving cache files in the checkout.
 sys.dont_write_bytecode = True
 
-from fixtures import installed_clock, installed_native, installed_paths, native_services  # noqa: E402
+from fixtures import installed_clock, installed_native, installed_paths, native_services, shared_owner  # noqa: E402
 from isolation import protected_cleanup, termination_cleanup  # noqa: E402
 
 REPO = installed_native.REPO
@@ -539,10 +539,11 @@ def run_good(proof, origin, old, new, asset, files, record, first_hop):
     terminal = proof.seed()
     record.update(bridge=start, bridgeService=initial, session=proof.session, before=terminal)
     marker = None if first_hop else proof.pause_at("trial-health")
-    origin.publish(new["version"], files)
-    record["updateResult"] = proof.update()
-    record["successor"] = native_services.wait_for(lambda: proof.updated(new, start["pid"]),
-                                                   "native manager did not start the signed successor")
+    with nullcontext() if first_hop else shared_owner.across_update(proof, start["pid"], record):
+        origin.publish(new["version"], files)
+        record["updateResult"] = proof.update()
+        record["successor"] = native_services.wait_for(lambda: proof.updated(new, start["pid"]),
+                                                       "native manager did not start the signed successor")
     if marker is not None:
         record["result"] = wait_for_commit_with_unix_slot_occupied(proof, marker)
     record["exitStatus"] = proof.unit.exit_status(start["pid"], proof.observed_exit)
