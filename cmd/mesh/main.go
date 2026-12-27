@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/fang"
 	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/cli"
+	"github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/release"
@@ -25,9 +26,14 @@ func main() {
 	if len(os.Args) > 1 && runInternalUpdate(os.Args[1], os.Args[2:]) {
 		return
 	}
-	if !updateFixture(os.Args[1:]) {
-		clientMain()
+	if updateFixture(os.Args[1:]) {
+		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == daemon.SSHHelperCommand && os.Args[2] == daemon.SSHActivation {
+		finishAgentCommand(daemon.SSHHelperCommand, cli.RunSSHHelper(context.Background()))
+		return
+	}
+	clientMain()
 }
 
 func runInternalUpdate(command string, args []string) bool {
@@ -121,7 +127,7 @@ func plainAgentCommand(arguments []string) bool {
 	switch arguments[0] {
 	// session-worker sets its own signal policy; Fang's NotifyContext would
 	// silently decide which signals end a session.
-	case "ssh-helper", "session-worker", "agent", "agent-hook", "agent-resume", mcpCommandName, "version", "update":
+	case "session-worker", "agent", "agent-hook", "agent-resume", mcpCommandName, "version", "update":
 		return true
 	default:
 		return false

@@ -82,7 +82,7 @@ func runNativePipeDaemon(role string, args []string) error {
 		return worker.LaunchDetached(cfg)
 	}
 	// The fixture's own workers handle the standby handoff, so it keeps one.
-	return run(context.Background(), Config{StateDir: filepath.Join(role, "state"), ConfigDir: filepath.Join(role, "config"), StandbyWorkers: true}, opts)
+	return run(context.Background(), Config{StateDir: filepath.Join(role, "state"), ConfigDir: filepath.Join(role, "config"), SpawnHelpers: true}, opts)
 }
 
 // runNativeStandbyWorker is the fixture's standby: the same handoff as the

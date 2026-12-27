@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/identity"
 	"golang.org/x/crypto/ssh"
-	"golang.org/x/sys/unix"
 )
 
 func newBoundaryPeer(capacity int) *setupPeer {
@@ -48,13 +48,6 @@ func cleanupBoundaryPool(t *testing.T, pool *sshCommandPool, stopOwner func(), c
 		pool.setups.Wait()
 		pool.lifetimes.Wait()
 	})
-}
-
-func replaceSSHOwnerStart(t *testing.T, start func(context.Context) error) {
-	t.Helper()
-	previous := startSSHOwnerProcess
-	startSSHOwnerProcess = start
-	t.Cleanup(func() { startSSHOwnerProcess = previous })
 }
 
 func poolLive(pool *sshCommandPool) int {
@@ -172,59 +165,6 @@ func TestSSHPoolEvictsLeastRecentlyUsedIdleDestination(t *testing.T) {
 	}
 }
 
-func TestSSHOwnerStartWaitsForExitingOwner(t *testing.T) {
-	peer := newBoundaryPeer(2)
-	host, port := poolTestServerWith(t, peer.channel)
-	state := boundaryState(t)
-	writeBoundaryHosts(t, state, host)
-	// The previous owner has closed its socket but still holds its lock while
-	// it finishes shutting down.
-	previous, err := openSSHOwnerLock(state, "ssh-owner.lock")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := unix.Flock(int(previous.Fd()), unix.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	var starts atomic.Int32
-	var waited atomic.Bool
-	var served error
-	replaceSSHOwnerStart(t, func(context.Context) error {
-		starts.Add(1)
-		ready := make(chan struct{})
-		go func() {
-			defer close(done)
-			served = ownSSHHelper(ctx, state, func() { close(ready) }, func() { waited.Store(true); _ = previous.Close() })
-		}()
-		select {
-		case <-ready:
-			return nil
-		case <-done:
-			return served
-		}
-	})
-	t.Cleanup(func() {
-		cancel()
-		if starts.Load() != 0 {
-			<-done
-		}
-	})
-	var commands sync.WaitGroup
-	value := awaitBoundaryResult(t, startBoundaryCommand(t.Context(), t, host, port, "sibling", &commands))
-	commands.Wait()
-	assertBoundarySuccess(t, value)
-	if !waited.Load() || starts.Load() != 1 {
-		t.Fatalf("new owner waited=%v starts=%d", waited.Load(), starts.Load())
-	}
-	select {
-	case <-done:
-		t.Fatalf("new owner exited instead of serving: %v", served)
-	default:
-	}
-}
-
 func TestSSHOwnerEndingBeforeAcceptanceRetriesOnce(t *testing.T) {
 	// One lost owner is retried through the shared owner; a second loss runs
 	// the command on its own connection. Each loss happens before acceptance.
@@ -237,7 +177,6 @@ func assertOwnerLossBeforeAcceptance(t *testing.T, losses int32, pooled int) {
 	host, port := poolTestServerWith(t, peer.channel)
 	state := boundaryState(t)
 	writeBoundaryHosts(t, state, host)
-	replaceSSHOwnerStart(t, func(context.Context) error { return errors.New("fixture owner is already listening") })
 	pool := newBoundaryPool(t)
 	var connections atomic.Int32
 	stop := fixtureSSHOwner(t, state, func(conn *net.UnixConn) bool {
@@ -263,7 +202,6 @@ func TestSSHOwnerEndingAfterAcceptanceIsNotRetried(t *testing.T) {
 	host, port := poolTestServerWith(t, peer.channel)
 	state := boundaryState(t)
 	writeBoundaryHosts(t, state, host)
-	replaceSSHOwnerStart(t, func(context.Context) error { return errors.New("fixture owner is already listening") })
 	var connections atomic.Int32
 	stop := fixtureSSHOwner(t, state, func(conn *net.UnixConn) bool {
 		connections.Add(1)
@@ -293,17 +231,14 @@ func TestSSHUnreachableOwnerRunsDirect(t *testing.T) {
 	host, port := poolTestServerWith(t, peer.channel)
 	state := boundaryState(t)
 	writeBoundaryHosts(t, state, host)
-	var starts atomic.Int32
-	replaceSSHOwnerStart(t, func(context.Context) error {
-		starts.Add(1)
-		return errors.New("fixture owner cannot start")
-	})
 	var commands sync.WaitGroup
 	value := awaitBoundaryResult(t, startBoundaryCommand(t.Context(), t, host, port, "sibling", &commands))
 	commands.Wait()
 	assertBoundarySuccess(t, value)
-	if starts.Load() != 1 {
-		t.Fatalf("owner starts=%d", starts.Load())
+	for _, name := range []string{"ssh-start.lock", "ssh-owner.lock", "ssh-command.sock", "ssh-pool.sock"} {
+		if _, err := os.Lstat(filepath.Join(state, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("direct command left %s: %v", name, err)
+		}
 	}
 }
 
@@ -348,7 +283,7 @@ func TestSSHPoolReopensChannelOnLostTransport(t *testing.T) {
 // consumed a connection; otherwise a real owner admits it into pool.
 func fixtureSSHOwner(t *testing.T, state string, handle func(*net.UnixConn) bool, pool *sshCommandPool) func() {
 	t.Helper()
-	path := filepath.Join(state, "ssh-command.sock")
+	path := daemon.SSHPoolPath(state)
 	_ = os.Remove(path)
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {

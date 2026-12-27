@@ -768,6 +768,10 @@ func listenDaemonUnix(socketPath string) (*ownedUnixListener, error) {
 	if err := removeStaleUnixSocket(socketPath); err != nil {
 		return nil, err
 	}
+	return bindPrivateUnix(socketPath)
+}
+
+func bindPrivateUnix(socketPath string) (*ownedUnixListener, error) {
 	temporary, err := reserveTemporarySocketPath(socketPath)
 	if err != nil {
 		return nil, err

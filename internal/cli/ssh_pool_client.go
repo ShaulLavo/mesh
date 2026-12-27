@@ -8,84 +8,36 @@ import (
 	"io"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/term"
+	"github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/sshd"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 )
 
+const sshOwnerTimeout = 10 * time.Second
+
 func dialSSHOwner(ctx context.Context, state string) (*net.UnixConn, error) {
-	path := filepath.Join(state, "ssh-command.sock")
-	if conn, err := connectSSHOwner(path); err == nil {
-		return conn, nil
-	}
-	lock, err := openSSHOwnerLock(state, "ssh-start.lock")
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Close() //nolint:errcheck // closing releases the startup lock
-	if err := acquireClientConfigLock(ctx, lock); err != nil {
-		return nil, err
-	}
-	if conn, err := connectSSHOwner(path); err == nil {
-		return conn, nil
-	}
-	if err := startSSHOwnerProcess(ctx); err != nil {
-		return nil, err
-	}
-	return connectSSHOwner(path)
-}
-
-// startSSHOwnerProcess is replaced in tests, which cannot run the helper as a
-// separate executable.
-var startSSHOwnerProcess = startSSHOwner
-
-func connectSSHOwner(path string) (*net.UnixConn, error) {
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: path, Net: "unix"})
+	dialer := net.Dialer{Timeout: sshOwnerTimeout}
+	stream, err := dialer.DialContext(ctx, "unix", daemon.SSHPoolPath(state))
 	if err != nil {
 		return nil, fmt.Errorf("dial SSH command socket: %w", err)
+	}
+	conn, ok := stream.(*net.UnixConn)
+	if !ok {
+		_ = stream.Close()
+		return nil, errors.New("SSH command socket is not local")
 	}
 	if err := validateSSHPeer(conn); err != nil {
 		_ = conn.Close()
 		return nil, err
 	}
 	return conn, nil
-}
-
-func startSSHOwner(parent context.Context) error {
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
-	executable, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("locate SSH owner executable: %w", err)
-	}
-	read, write, err := os.Pipe()
-	if err != nil {
-		return fmt.Errorf("prepare SSH owner readiness: %w", err)
-	}
-	defer read.Close()                                //nolint:errcheck // readiness only
-	defer write.Close()                               //nolint:errcheck // child owns its duplicate
-	command := exec.Command(executable, "ssh-helper") //nolint:gosec // our current executable
-	command.ExtraFiles = []*os.File{write}
-	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := command.Start(); err != nil {
-		return fmt.Errorf("start SSH connection owner: %w", err)
-	}
-	go func() { _ = command.Wait() }()
-	_ = write.Close()
-	stop := context.AfterFunc(ctx, func() { _ = read.Close(); _ = command.Process.Kill() })
-	defer stop()
-	if _, err := io.ReadFull(read, make([]byte, 1)); err != nil {
-		return fmt.Errorf("SSH connection owner did not start: %w", err)
-	}
-	return nil
 }
 
 type sshCommandPipes struct {
@@ -173,6 +125,7 @@ func (a *application) tryPooledSSH(ctx context.Context, host HostRecord, state s
 		return sshPoolFinished, err
 	}
 	defer closeSSHFiles(pipes.files)
+	_ = conn.SetDeadline(time.Now().Add(sshOwnerTimeout))
 	if err := pipes.send(conn, sshHelperRequest{Host: host, Port: port, Run: payload}); err != nil {
 		return sshPoolInterrupted, err
 	}
@@ -181,9 +134,14 @@ func (a *application) tryPooledSSH(ctx context.Context, host HostRecord, state s
 	if ctx.Err() != nil {
 		return sshPoolFinished, fmt.Errorf("SSH command canceled: %w", ctx.Err())
 	}
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		// A late acceptance may already be in flight. Never dispatch twice.
+		return sshPoolFinished, fmt.Errorf("SSH owner did not confirm the command: %w", err)
+	}
 	if err != nil {
 		return sshPoolInterrupted, fmt.Errorf("SSH connection owner ended before accepting: %w", err)
 	}
+	_ = conn.SetDeadline(time.Time{})
 	switch status[0] {
 	case sshOwnerAccepted:
 		return sshPoolFinished, a.relayPooledSSH(ctx, conn, pipes)

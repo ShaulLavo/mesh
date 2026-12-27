@@ -6,7 +6,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -132,28 +131,10 @@ func TestSSHHelperRejectsFilesAndWrongPipeDirection(t *testing.T) {
 	}
 }
 
-func TestSSHHelperChecksPeerAndStateOwnership(t *testing.T) {
+func TestSSHHelperChecksPeer(t *testing.T) {
 	_, receiver := sshUnixPair(t)
 	if err := validateSSHPeer(receiver); err != nil {
 		t.Fatal(err)
-	}
-	state := t.TempDir()
-	if err := os.Chmod(state, 0777); err != nil { //nolint:gosec // Verify that the local boundary rejects an unsafe directory.
-		t.Fatal(err)
-	}
-	if lock, err := openSSHOwnerLock(state, "ssh-owner.lock"); err == nil {
-		_ = lock.Close()
-		t.Fatal("accepted writable-by-other-users state")
-	}
-	if err := os.Chmod(state, 0700); err != nil { //nolint:gosec // Restore the private fixture directory.
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(state, "elsewhere"), filepath.Join(state, "ssh-owner.lock")); err != nil {
-		t.Fatal(err)
-	}
-	if lock, err := openSSHOwnerLock(state, "ssh-owner.lock"); err == nil {
-		_ = lock.Close()
-		t.Fatal("followed a lock symlink")
 	}
 }
 

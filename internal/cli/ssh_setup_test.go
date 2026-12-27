@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/sshd"
 	"golang.org/x/crypto/ssh"
@@ -291,7 +292,7 @@ func writeBoundaryHosts(t *testing.T, state string, hosts ...HostRecord) {
 
 func boundaryOwnerListener(t *testing.T, pool *sshCommandPool, state string) func() {
 	t.Helper()
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(state, "ssh-command.sock"), Net: "unix"})
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: daemon.SSHPoolPath(state), Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
