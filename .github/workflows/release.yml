@@ -32,6 +32,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
+      targets: >-
+        [{"asset":"mesh-linux-amd64","runner":"ubuntu-24.04"},
+         {"asset":"mesh-linux-arm64","runner":"ubuntu-24.04-arm"},
+         {"asset":"mesh-darwin-arm64","runner":"macos-15"}]
       state: ${{ steps.reserve.outputs.state }}
       tag: ${{ steps.reserve.outputs.tag }}
       source: ${{ steps.reserve.outputs.source }}
@@ -85,16 +89,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - asset: mesh-linux-amd64
-            runner: ubuntu-24.04
-          - asset: mesh-linux-arm64
-            runner: ubuntu-24.04-arm
-          - asset: mesh-darwin-arm64
-            runner: macos-15
+        include: ${{ fromJSON(needs.build.outputs.targets) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
-    steps:
+    steps: &probe_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -110,14 +108,60 @@ jobs:
           ASSET: ${{ matrix.asset }}
         run: scripts/release.sh probe "$TAG" "$SOURCE" "$MANIFEST_SHA256" "$ASSET"
 
+  plan_retry:
+    name: Check for unassigned draft probes
+    needs: [build, probe]
+    if: >-
+      !cancelled() && github.triggering_actor == 'ShaulLavo' &&
+      needs.build.result == 'success' && needs.build.outputs.state == 'draft' &&
+      (needs.probe.result == 'failure' || needs.probe.result == 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release-probes.py
+          sparse-checkout-cone-mode: false
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGETS: ${{ needs.build.outputs.targets }}
+        run: |
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
+          matrix=$(gh api "$jobs?per_page=100" | python3 scripts/release-probes.py "$TARGETS")
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  retry:
+    name: Retry unassigned draft probe (${{ matrix.asset }})
+    needs: [build, plan_retry]
+    if: >-
+      !cancelled() && github.triggering_actor == 'ShaulLavo' && needs.plan_retry.result == 'success'
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan_retry.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps: *probe_steps
+
   publish:
     name: Sign, publish and update the Cask
-    needs: [build, probe]
+    needs: [build, probe, plan_retry, retry]
     if: >-
       !cancelled() && !inputs.dry_run &&
       github.repository == 'ShaulLavo/mesh' && github.ref == 'refs/heads/main' && github.actor == 'ShaulLavo' && github.triggering_actor == 'ShaulLavo' &&
       needs.build.result == 'success' &&
-      (needs.build.outputs.state == 'published' || (needs.build.outputs.state == 'draft' && needs.probe.result == 'success'))
+      (needs.build.outputs.state == 'published' ||
+       (needs.build.outputs.state == 'draft' &&
+        (needs.probe.result == 'success' ||
+         (needs.plan_retry.result == 'success' && needs.retry.result == 'success'))))
     environment: mesh-release
     permissions:
       actions: write
