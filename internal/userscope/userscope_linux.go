@@ -47,7 +47,14 @@ func Place(ctx context.Context, scope Scope, pid int) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
 	args := startArgs(scope, pid)
-	if output, err := exec.CommandContext(ctx, "busctl", args...).CombinedOutput(); err != nil { //nolint:gosec // fixed program; callers build the unit name from a validated ID or a PID
+	cmd := exec.CommandContext(ctx, "busctl", args...) //nolint:gosec // scope names come from a validated session ID or child PID
+	// A job can clear its environment or set a private XDG_RUNTIME_DIR.
+	// The kernel still identifies its user manager. Give only busctl the
+	// standard bus address, leaving the session environment unchanged.
+	if inUserJob(current, os.Getuid()) && os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		cmd.Env = append(cmd.Environ(), fmt.Sprintf("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus", os.Getuid()))
+	}
+	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("own scope %s: %w: %s", scope.Unit, err, strings.TrimSpace(string(output)))
 	}
 	return awaitJoin(pid, want)

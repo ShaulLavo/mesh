@@ -1,6 +1,5 @@
 """Exercise a daemonless session started inside an expendable native job."""
 import json
-import os
 import shlex
 import sys
 
@@ -13,9 +12,8 @@ def session_in_job(proof):
     state = root / "job-state"
     config = root / "job-config"
     env = proof.environment | {"MESH_STATE_DIR": str(state), "MESH_CONFIG_DIR": str(config)}
-    if sys.platform == "linux":
-        runtime = f"/run/user/{os.getuid()}"
-        env.update(XDG_RUNTIME_DIR=runtime, DBUS_SESSION_BUS_ADDRESS="unix:path=" + runtime + "/bus")
+    # first_job starts with env -i. In particular the user bus address
+    # and runtime directory are absent even inside a systemd user unit.
     marker = root / "running"
     gate = root / "continue"
     after = root / "survived"
