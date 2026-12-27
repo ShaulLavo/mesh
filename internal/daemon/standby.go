@@ -234,7 +234,7 @@ func (p *standbyPool) close() {
 	}
 }
 
-func standbyExecutable(configured string) string {
+func helperExecutable(configured string) string {
 	if configured != "" {
 		return configured
 	}

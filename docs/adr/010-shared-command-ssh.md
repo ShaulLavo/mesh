@@ -1,5 +1,7 @@
 # Share command SSH transports through a private helper
 
+Startup and placement are superseded by [014](014-shared-process-ownership.md).
+
 Pipe-mode `mesh ssh` calls use a private helper for each local state directory.
 The helper retains authenticated SSH transports across CLI processes. Interactive
 shells keep their own connection.

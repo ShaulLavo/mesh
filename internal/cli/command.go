@@ -385,7 +385,7 @@ func NewCommand(dependencies Dependencies) *Command {
 	device := deviceCommand()
 	device.AddCommand(app.deviceScopeCommand())
 	root.AddCommand(inGroup(groupSetup, daemonWithInstall(app), app.shellInitCommand(), localUpdateCommand(), app.skillCommand(), app.mcpCommand(), device, versionCommand())...)
-	root.AddCommand(app.workerCommand(), app.shellUpdateCommand(), app.agentHookCommand(), app.agentResumeCommand(), sshHelperCommand())
+	root.AddCommand(app.workerCommand(), app.shellUpdateCommand(), app.agentHookCommand(), app.agentResumeCommand())
 	protectPrivacyErrors(root, &privacyEnabled)
 	protectAgentFlagErrors(root, app.agent)
 	return identityArgumentCommand(root, app.agent)
@@ -1765,7 +1765,7 @@ func (a *application) daemonCommand() *cobra.Command {
 				StateDir:               stateDir, TailnetPort: uint16(port), SSHPort: uint16(sshPort), WebSocketPath: path, HTTPSPort: uint16(httpsPort),
 				TLSConfigPath: tlsConfigPath, EnableApps: enableApps, AppDataRoot: appDataRoot,
 
-				TailscaleServe: tailscaleServe, TailscaleServeProxyProtocol: tailscaleServeProxy, HibernateIdle: hibernateIdle, StandbyWorkers: true,
+				TailscaleServe: tailscaleServe, TailscaleServeProxyProtocol: tailscaleServeProxy, HibernateIdle: hibernateIdle, SpawnHelpers: true,
 				ReportError: func(err error) {
 					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "mesh daemon: %s\n", a.privacy.Value("error", err.Error()))
 				},

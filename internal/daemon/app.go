@@ -67,10 +67,9 @@ type Config struct {
 	// detached and quiet this long. Zero leaves every session running.
 	HibernateIdle time.Duration
 	ReportError   func(error)
-	// StandbyWorkers keeps one pre-started worker for keyed launches. Only
-	// the daemon command sets it: a daemon run inside a test process would
-	// start the test binary as its standby.
-	StandbyWorkers bool
+	// SpawnHelpers enables the standby worker and SSH socket activation.
+	// Embedded daemons may not have a Mesh executable to launch.
+	SpawnHelpers bool
 }
 
 type runOptions struct {
@@ -394,7 +393,9 @@ func run(ctx context.Context, cfg Config, opts runOptions) (runErr error) {
 	defer lifecycle.closeExecution()
 	defer lifecycle.standbys.close()
 	defer lifecycle.runs.shutdown(runShutdownBudget)
-	if cfg.StandbyWorkers {
+	if cfg.SpawnHelpers {
+		closePool := activateSSHPool(daemonCtx, stateDir, helperExecutable(lifecycle.executable), reporter)
+		defer closePool()
 		go lifecycle.standbys.activate()
 	}
 	state.hostChanged(lifecycle.declaredHostInfo())

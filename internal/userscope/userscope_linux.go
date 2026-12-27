@@ -33,13 +33,22 @@ func Join(ctx context.Context, scope Scope) error {
 	if scope.Slice == "" {
 		scope.Slice = parentSlice(path)
 	}
+	if err := PlaceChild(ctx, scope, os.Getpid()); err != nil {
+		return err
+	}
+	return awaitJoin(scope.Unit)
+}
+
+// PlaceChild asks the manager for a private OOM group. The caller must keep
+// the process unreaped until the manager has received the request.
+func PlaceChild(ctx context.Context, scope Scope, pid int) error {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	args := startArgs(scope, os.Getpid())
+	args := startArgs(scope, pid)
 	if output, err := exec.CommandContext(ctx, "busctl", args...).CombinedOutput(); err != nil { //nolint:gosec // fixed program; callers build the unit name from a validated ID or a PID
 		return fmt.Errorf("own scope %s: %w: %s", scope.Unit, err, strings.TrimSpace(string(output)))
 	}
-	return awaitJoin(scope.Unit)
+	return nil
 }
 
 // awaitJoin waits for the move, which lands when systemd starts the scope and

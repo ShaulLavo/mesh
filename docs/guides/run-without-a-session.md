@@ -39,20 +39,22 @@ Mesh passes command arguments directly, with no shell on the remote side. For pi
 mesh ssh pc -- sh -c 'df -h | head -n 2'
 ```
 
-Pipe-mode calls share authenticated connections across CLI processes. Mesh starts
-a private local helper for your state directory when needed. Commands use
+When the local Mesh daemon is running, it starts a private helper on the first
+pipe-mode call. The helper shares authenticated connections across CLI processes
+using the same state directory. Without the daemon, a new call connects directly.
+Commands use
 independent SSH channels. Cancelling one command closes its channel and remote
-process group; sibling commands keep running. A failed command is never replayed.
+process group. Sibling commands keep running. A failed command is never replayed.
 Future commands reconnect after a transport fails.
 Connection setup failures have a one-second cooldown. Mesh never retries a
 command whose launch may have reached the host.
 
 The helper closes connections after one minute without commands using them and
-exits after one minute without running commands. It adds no service or daemon
-installation. It keeps at most eight destinations, sixteen commands per
+exits after one minute without running commands. The daemon keeps its private
+socket ready for the next call. It keeps at most eight destinations, sixteen commands per
 destination, and thirty-two running commands. A ninth destination replaces the
 least recently used idle connection. A command beyond any other limit, or one
-that cannot reach the helper, runs on its own direct connection instead, as
+that cannot reach the helper, runs on its own direct connection, as
 interactive shells do. The host's existing admission limit also applies.
 
 The helper confirms each request before it starts the command. If the helper
@@ -73,4 +75,15 @@ finish.
 Interactive shells retain their own SSH connection. Destination identity checks
 and device grant revocation apply to both modes.
 
-To keep a command running after you disconnect, use a normal session instead: `mesh pc -- command`. See [Getting started](../getting-started.md).
+## During an update
+
+Replacing the local Mesh binary or restarting the local daemon leaves a
+running outbound command connected. Restarting the destination daemon closes
+the SSH connection and cancels the remote command. If the connection ends
+before the result arrives, the command may already have made changes.
+Check the destination before running it again.
+
+For a long build, use a [keyed detached command](agent-execution.md).
+Save the request key before starting. The job keeps running if either daemon
+restarts. You can read stdout and stderr as it runs, send input, and get its
+exit status when it finishes.

@@ -51,8 +51,7 @@ def exercise(fixture):
     # The destination account's configured shell is the fixture's interactive bash wrapper.
     require(b"no-pty-shell" in shell.stdout, f"default shell did not run: {shell}")
     require(fixture.daemon_listing() == before, "quick commands added catalog sessions")
-    owner_paths = {fixture.local / name for name in ("ssh-command.sock", "ssh-owner.lock", "ssh-start.lock")}
-    require(set(fixture.local.rglob("*")) - owner_paths == before_paths, "quick commands wrote session/worker/recovery artifacts")
+    require(set(fixture.local.rglob("*")) == before_paths, "quick commands wrote session or startup artifacts")
 
     for tty in (False, True):
         marker = fixture.root / ("pty-pids" if tty else "exec-pids")

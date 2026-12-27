@@ -6,27 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"os"
-	"path/filepath"
-	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/sshd"
-	"github.com/shaul/mesh/internal/userscope"
-	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 )
-
-func sshHelperCommand() *cobra.Command {
-	return &cobra.Command{Use: "ssh-helper", Hidden: true, Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error { return runSSHHelper(cmd.Context()) }}
-}
 
 // The status byte a helper sends once it has read a request. Before it, no
 // command can have started, so a client may safely try again or connect
@@ -36,110 +26,40 @@ const (
 	sshOwnerFallback byte = 'F'
 )
 
-// sshOwnerLockWait stays inside the client's ten-second startup budget.
-const sshOwnerLockWait = 8 * time.Second
+const (
+	sshListenerFD = 3 + iota
+	sshFirstRequestFD
+)
 
-func runSSHHelper(ctx context.Context) error {
-	state, err := paths.StateDir()
+// RunSSHHelper serves the listener and first connection inherited from the
+// daemon. FileListener and FileConn take close-on-exec duplicates. Only the
+// daemon owns the filesystem entry.
+func RunSSHHelper(ctx context.Context) error {
+	socket := os.NewFile(sshListenerFD, "SSH listener")
+	request := os.NewFile(sshFirstRequestFD, "SSH request")
+	listener, err := net.FileListener(socket)
+	_ = socket.Close()
 	if err != nil {
-		return fmt.Errorf("locate SSH owner state: %w", err)
+		_ = request.Close()
+		return fmt.Errorf("inherit SSH listener: %w", err)
 	}
-	isolated := make(chan struct{})
-	go func() { defer close(isolated); isolateSSHHelper(ctx) }()
-	// The move overlaps the lock wait, so both fit the client's startup budget.
-	// It has to land before the first command is served.
-	ready := func() { <-isolated; signalSSHOwnerReady() }
-	return ownSSHHelper(ctx, state, ready, nil)
-}
-
-// isolateSSHHelper moves this helper out of the unit of the job that happened
-// to start it. Every command of the user shares the helper, and systemd kills a
-// unit's whole cgroup when the unit stops. A job can also have its own slice,
-// so the scope goes into a slice that no job owns. An owner that is idling out
-// can overlap its successor; the PID keeps their unit names apart. Best effort:
-// without a user manager the helper stays where it was started.
-func isolateSSHHelper(ctx context.Context) {
-	scope := userscope.Scope{
-		Unit:        "mesh-ssh-helper-" + strconv.Itoa(os.Getpid()) + ".scope",
-		Description: "Shared mesh ssh connections",
-		Slice:       userscope.SharedSlice,
-	}
-	if err := userscope.Join(ctx, scope); err != nil {
-		log.Printf("ssh-helper: %v", err)
-	}
-}
-
-// ownSSHHelper serves commands for state once it holds the owner lock. busy,
-// when set, runs once if another owner still holds the lock.
-func ownSSHHelper(ctx context.Context, state string, ready, busy func()) error {
-	lock, err := openSSHOwnerLock(state, "ssh-owner.lock")
+	defer listener.Close() //nolint:errcheck // inherited socket
+	first, err := net.FileConn(request)
+	_ = request.Close()
 	if err != nil {
-		return err
+		return fmt.Errorf("inherit SSH connection: %w", err)
 	}
-	defer lock.Close() //nolint:errcheck // dropping the descriptor releases ownership
-	if err := waitSSHOwnerLock(ctx, lock, busy); err != nil {
-		return err
+	local, socketOK := listener.(*net.UnixListener)
+	client, clientOK := first.(*net.UnixConn)
+	state, err := paths.StateDirPath()
+	if err != nil || !socketOK || !clientOK {
+		_ = first.Close()
+		return errors.Join(err, errors.New("SSH helper requires local daemon sockets and state"))
 	}
-	path := filepath.Join(state, "ssh-command.sock")
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove inactive SSH owner socket: %w", err)
-	}
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
-	if err != nil {
-		return fmt.Errorf("listen for SSH commands: %w", err)
-	}
-	defer listener.Close() //nolint:errcheck // listener removes only its own socket
-	if err := os.Chmod(path, 0600); err != nil {
-		return fmt.Errorf("protect SSH command socket: %w", err)
-	}
-	ready()
-	return serveSSHHelper(ctx, listener, state)
+	return serveSSHHelper(ctx, local, client, state)
 }
 
-// An owner that is idling out holds its lock until its connections close.
-// A new owner started in that gap waits for it instead of failing.
-func waitSSHOwnerLock(ctx context.Context, lock *os.File, busy func()) error {
-	deadline := time.Now().Add(sshOwnerLockWait)
-	for {
-		err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			return wrapSSHOwnerLock(err)
-		}
-		if busy != nil {
-			busy()
-			busy = nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("SSH connection owner is already running: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for SSH connection owner lock: %w", ctx.Err())
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-}
-
-func wrapSSHOwnerLock(err error) error {
-	if err != nil {
-		return fmt.Errorf("lock SSH connection owner: %w", err)
-	}
-	return nil
-}
-
-// The starting client passes a pipe as descriptor 3. Anything else there, such
-// as a file opened by a hand-run helper, is left alone.
-func signalSSHOwnerReady() {
-	var stat unix.Stat_t
-	if unix.Fstat(3, &stat) != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
-		return
-	}
-	ready := os.NewFile(3, "ssh-owner-ready")
-	_, _ = ready.Write([]byte{1})
-	_ = ready.Close()
-}
-
-func serveSSHHelper(ctx context.Context, listener *net.UnixListener, state string) error {
+func serveSSHHelper(ctx context.Context, listener *net.UnixListener, first *net.UnixConn, state string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	pool := &sshCommandPool{ctx: ctx, entries: make(map[sshPoolKey]*sshPoolEntry), dial: dialMeshSSHWithKey}
 	var handlers sync.WaitGroup
@@ -156,6 +76,7 @@ func serveSSHHelper(ctx context.Context, listener *net.UnixListener, state strin
 	slots := make(chan struct{}, 32)
 	var last atomic.Int64
 	last.Store(time.Now().UnixNano())
+	admitSSHHelper(ctx, first, state, pool, slots, &handlers, &last)
 	for {
 		pool.expire(time.Now(), false)
 		if len(slots) == 0 && time.Since(time.Unix(0, last.Load())) >= sshPoolIdle {
@@ -193,29 +114,31 @@ func admitSSHHelper(ctx context.Context, conn *net.UnixConn, state string, pool 
 // unread data resets it, and the client would lose the fallback answer.
 func refuseSSHHelper(conn *net.UnixConn) {
 	defer conn.Close() //nolint:errcheck // refusal is best effort
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetReadDeadline(time.Now().Add(sshOwnerTimeout))
 	files, err := receiveSSHFiles(conn)
 	closeSSHFiles(files)
 	var request sshHelperRequest
 	if err == nil {
 		_ = json.NewDecoder(io.LimitReader(conn, 300<<10)).Decode(&request)
 	}
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(sshOwnerTimeout))
 	_, _ = conn.Write([]byte{sshOwnerFallback})
 }
 
 func serveSSHHelperConn(ctx context.Context, conn *net.UnixConn, state string, pool *sshCommandPool, slots chan struct{}, last *atomic.Int64) {
 	defer func() { _ = conn.Close(); last.Store(time.Now().UnixNano()); <-slots }()
 	accepted := false
-	accept := func() {
-		if !accepted {
-			accepted = true
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			_, _ = conn.Write([]byte{sshOwnerAccepted})
+	accept := func() bool {
+		if accepted {
+			return true
 		}
+		_ = conn.SetWriteDeadline(time.Now().Add(sshOwnerTimeout))
+		_, err := conn.Write([]byte{sshOwnerAccepted})
+		accepted = err == nil
+		return accepted
 	}
 	result := handleSSHHelper(ctx, conn, state, pool, accept)
-	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetWriteDeadline(time.Now().Add(sshOwnerTimeout))
 	if result.fallback {
 		_, _ = conn.Write([]byte{sshOwnerFallback})
 		return
@@ -304,18 +227,6 @@ func validateSSHFile(file *os.File, input bool) error {
 	return nil
 }
 
-func openSSHOwnerLock(state, name string) (*os.File, error) {
-	directory, err := openClientConfigDirectory(state, false)
-	if err != nil {
-		return nil, err
-	}
-	if directory == nil {
-		return nil, os.ErrNotExist
-	}
-	defer directory.Close() //nolint:errcheck // lock has an independent descriptor
-	return openClientConfigFile(directory, name, unix.O_CREAT|unix.O_RDWR, 0600)
-}
-
 func appendSSHFiles(files []*os.File, rights []int) []*os.File {
 	for _, fd := range rights {
 		unix.CloseOnExec(fd)
@@ -332,8 +243,8 @@ func closeSSHFiles(files []*os.File) {
 	}
 }
 
-func handleSSHHelper(parent context.Context, conn *net.UnixConn, state string, pool *sshCommandPool, accept func()) sshHelperResult {
-	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+func handleSSHHelper(parent context.Context, conn *net.UnixConn, state string, pool *sshCommandPool, accept func() bool) sshHelperResult {
+	_ = conn.SetReadDeadline(time.Now().Add(sshOwnerTimeout))
 	files, err := receiveSSHFiles(conn)
 	if err != nil {
 		return sshHelperResult{Code: 1, Error: err.Error()}
@@ -352,9 +263,12 @@ func handleSSHHelper(parent context.Context, conn *net.UnixConn, state string, p
 	if errors.Is(err, errSSHPoolFull) {
 		return sshHelperResult{fallback: true}
 	}
-	accept()
 	if err != nil {
 		return sshHelperResult{Code: 1, Error: err.Error()}
+	}
+	if !accept() {
+		pool.release(ticket.key, ticket.entry)
+		return sshHelperResult{}
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 	ctx, cancel := context.WithCancel(parent)

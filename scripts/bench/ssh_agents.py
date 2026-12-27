@@ -83,13 +83,23 @@ def resources(pid):
         return {"pid": pid, "exited": True}
 
 
+def children(pid):
+    result = set()
+    for path in bench.Path(f"/proc/{pid}/task").glob("*/children"):
+        try:
+            result.update(map(int, path.read_text().split()))
+        except FileNotFoundError:
+            continue
+    return result
+
+
 def usage(fixture):
-    children = resource.getrusage(resource.RUSAGE_CHILDREN)
-    direct = bench.Path(f"/proc/{os.getpid()}/task/{os.getpid()}/children").read_text().split()
-    processes = [resources(int(pid)) for pid in direct]
+    reaped = resource.getrusage(resource.RUSAGE_CHILDREN)
+    owned = children(os.getpid()) | children(fixture.daemon.pid)
+    processes = [resources(pid) for pid in owned]
     for process in processes:
         process["role"] = process_role(process["pid"], fixture.daemon.pid)
-    return {"reaped_child_cpu_seconds": children.ru_utime + children.ru_stime,
+    return {"reaped_child_cpu_seconds": reaped.ru_utime + reaped.ru_stime,
             "daemon": resources(fixture.daemon.pid), "children": processes}
 
 
