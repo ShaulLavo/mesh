@@ -61,3 +61,31 @@ func TestSSHPoolFailedStartClosesFirstRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHPoolAcceptErrorWithdrawsListener(t *testing.T) {
+	state := compactSocketTempDir(t)
+	listener, err := listenSSHPool(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	path := SSHPoolPath(state)
+	queued, err := net.DialTimeout("unix", path, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = queued.Close() }()
+	// A deadline forces a non-close accept failure with a real request queued.
+	if err := listener.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	serveSSHPool(t.Context(), listener.UnixListener, "", nil)
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("accept loop left an unserved socket: %v", err)
+	}
+	_ = queued.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_, err = queued.Read(make([]byte, 1))
+	if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("queued connection was not closed: %v", err)
+	}
+}
