@@ -75,9 +75,10 @@ def peer(stack, proof):
 
 
 def hold(stack, prefix, env, marker):
-    script = 'echo once >> "$1"; printf before; while ! test -f "$1.go"; do sleep 0.1; done; printf after'
+    script = 'echo $$ >> "$1"; printf before; while ! test -f "$1.go"; do sleep 0.1; done; printf after'
     proc = start(stack, [*prefix, "/bin/sh", "-c", script, "sh", str(marker)], env)
-    wait_for(lambda: marker.exists() or proc.poll() is not None, "ordinary SSH command never ran")
+    stack.callback(marker.with_suffix(".go").touch)
+    wait_for(lambda: (marker.exists() and marker.stat().st_size) or proc.poll() is not None, "ordinary SSH command never ran")
     if proc.poll() is not None:
         raise RuntimeError(f"SSH command exited before release: {proc.communicate()}")
     return proc
@@ -123,13 +124,16 @@ def across_update(proof, pid, record):
         inbound = [str(proof.binary), "ssh", "-T", "--ssh-port", str(proof.ssh_port), proof.remote_id, "--"]
         incoming = proof.root / "inbound"
         remote = hold(stack, inbound, proof.client_environment, incoming)
+        request = incoming.read_text()
+        command = int(request)
         require(not list((proof.root / "c").glob("ssh*")), "daemonless client started a shared process")
         yield
         marker.with_suffix(".go").touch()
         output = sibling.communicate(timeout=installed_clock.timeout())
         require((sibling.returncode, *output) == (0, b"beforeafter", b""), f"outbound command lost: {output}")
         remote.communicate(timeout=installed_clock.timeout())
-        require(remote.returncode != 0 and incoming.read_text() == "once\n", "destination restart hid loss or replayed")
-        run([*inbound, "/bin/true"], proof.client_environment)
-        require(incoming.read_text() == "once\n", "reconnection replayed an accepted request")
+        require(remote.returncode != 0 and incoming.read_text() == request, "destination restart hid loss or replayed")
+        wait_for(lambda: not native_services.alive(command), "lost SSH connection left its command running")
+        run([*inbound, "/usr/bin/true"], proof.client_environment)
+        require(incoming.read_text() == request, "reconnection replayed an accepted request")
         record["sshContinuity"] = True
