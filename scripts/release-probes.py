@@ -1,9 +1,14 @@
-"""Select only unassigned draft probes from one GitHub Actions attempt."""
+"""Wait for the current attempt's native draft probes and select any missed runners."""
 import json
 import subprocess
 import sys
+import time
 
 NO_RUNNER = "The job was not acquired by Runner of type hosted even after multiple attempts"
+
+
+def read_api(path):
+    return json.loads(subprocess.check_output(["gh", "api", path], timeout=30))
 
 
 def missed_runner(job):
@@ -12,31 +17,54 @@ def missed_runner(job):
     check = job["check_run_url"].rsplit("/", 1)[-1]
     if not check.isdecimal():
         return False
-    path = f"repos/ShaulLavo/mesh/check-runs/{check}/annotations"
-    annotations = json.loads(subprocess.check_output(["gh", "api", path], timeout=30))
+    annotations = read_api(f"repos/ShaulLavo/mesh/check-runs/{check}/annotations")
     failures = [row for row in annotations if row["annotation_level"] == "failure"]
     return len(failures) == 1 and failures[0]["path"] == ".github" and failures[0]["message"] == NO_RUNNER
 
 
-def unassigned(jobs, target):
-    name = f"Probe the draft binary ({target['asset']})"
-    matches = [job for job in jobs if job["name"] == name]
-    if len(matches) != 1 or matches[0]["status"] != "completed":
-        raise SystemExit(f"{name} has no unique completed job in this attempt")
-    job = matches[0]
+def completed_probes(jobs, names):
+    probes = {}
+    for job in jobs:
+        name = job["name"]
+        if name not in names:
+            continue
+        if name in probes:
+            raise SystemExit(f"Duplicate job for {name}")
+        probes[name] = job
+    if probes.keys() == names and all(job["status"] == "completed" for job in probes.values()):
+        return probes
+    return None
+
+
+def wait_for_probes(path, names):
+    # Jobs may appear after this sibling starts. The workflow bounds the wait.
+    while True:
+        probes = completed_probes(read_api(path)["jobs"], names)
+        if probes is not None:
+            return probes
+        time.sleep(10)
+
+
+def unassigned(job):
     if job["conclusion"] == "success":
         return False
     if (job["conclusion"] == "cancelled" and job["runner_id"] == 0
             and job["runner_name"] == "" and job["steps"] == [] and missed_runner(job)):
         return True
-    raise SystemExit(f"{name} did not pass and cannot be retried automatically")
+    raise SystemExit(f"{job['name']} did not pass and cannot be retried automatically")
+
+
+def plan(matrix, path):
+    # Runner labels and asset names come only from the original release matrix.
+    targets = {f"Probe the draft binary ({row['asset']})": row for row in matrix}
+    if not targets:
+        raise SystemExit("No release probes configured")
+    probes = wait_for_probes(path, targets.keys())
+    retry = [target for name, target in targets.items() if unassigned(probes[name])]
+    if retry:
+        return "matrix=" + json.dumps({"include": retry}, separators=(",", ":"))
+    return "passed=true"
 
 
 if __name__ == "__main__":
-    # Runner labels and asset names come only from the original release matrix.
-    targets = json.loads(sys.argv[1])
-    attempt = json.load(sys.stdin)
-    retry = [target for target in targets if unassigned(attempt["jobs"], target)]
-    if not retry:
-        raise SystemExit("No unassigned draft probes in this attempt")
-    print(json.dumps({"include": retry}, separators=(",", ":")))
+    print(plan(json.loads(sys.argv[1]), sys.argv[2]))

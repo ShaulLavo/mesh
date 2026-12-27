@@ -307,11 +307,6 @@ publish() {
   "${MESH_UPDATE_ASSETS:?set MESH_UPDATE_ASSETS to the mesh-update-assets binary}" verify "$tag" "$work" "$work"
   gh release upload "$tag" --repo "$repository" --clobber "$work/$update_signature"
   require_asset_seal "$release_id" "$before" "${names[@]/#/$work/}" "$work/$update_signature"
-  # The original probe may be cancelled. Check the workflow attempt itself
-  # immediately before making the verified draft visible.
-  gh api "repos/$repository/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" |
-    jq -e '.status == "in_progress" and has("conclusion") and .conclusion == null' >/dev/null ||
-    fail 'release attempt is no longer active or could not be verified'
   gh api --method PATCH "repos/$repository/releases/$release_id" -F draft=false -f make_latest=true --jq .html_url
   printf 'release: published %s from %s\n' "$tag" "$source"
 }

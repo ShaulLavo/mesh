@@ -119,12 +119,6 @@ if [[ $1 == api && $2 == --paginate ]]; then
   paginated=true
 fi
 case "$1 $2" in
-  'api repos/ShaulLavo/mesh/actions/runs/123/attempts/2')
-    if [[ ${CANCEL_ATTEMPT:-0} == 1 ]]; then
-      echo '{"status":"completed","conclusion":"cancelled"}'
-    else
-      echo '{"status":"in_progress","conclusion":null}'
-    fi ;;
   'api repos/ShaulLavo/mesh/releases/latest') cat "$GH_STATE/latest" ;;
   'api repos/ShaulLavo/mesh/releases/99/assets?per_page=100')
     [[ ${paginated:-false} == true ]]
@@ -219,7 +213,7 @@ chmod +x "$test_root/bin/gh"
 
 release() {
   (cd "$checkout" && env PATH="$test_root/bin:$PATH" GIT_CONFIG_GLOBAL="$test_root/gitconfig" \
-    GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=2 RUNNER_TEMP="$test_root" GH_LOG="$test_root/gh.log" GH_STATE="$state" FIXTURE_REMOTE="$remote" \
+    RUNNER_TEMP="$test_root" GH_LOG="$test_root/gh.log" GH_STATE="$state" FIXTURE_REMOTE="$remote" \
     MESH_UPDATE_ASSETS="$test_root/mesh-update-assets" MESH_UPDATE_PUBLIC_KEY="${PUBLIC_KEY-$public_key}" \
     "$test_root/scripts/release.sh" "$@")
 }
@@ -341,7 +335,6 @@ check_publish_refusals() {
   cp "$test_root/dist/homebrew/Casks/mesh.rb" "$state/releases/$tag/assets/mesh.rb"
   expect_failure 'draft asset seal differs from the original asset IDs' release_env REPLACE_AFTER_SIGN=id publish "$tag" "$source_sha" "$manifest_sha" "$packages_sha"
   rm "$state/releases/$tag/replaced-id"
-  expect_failure 'release attempt is no longer active' release_env CANCEL_ATTEMPT=1 publish "$tag" "$source_sha" "$manifest_sha" "$packages_sha"
   [[ $(cat "$state/releases/$tag/draft") == true && $(cat "$state/latest") == v0.1.1 ]] || fail 'a refused publish changed the release'
 }
 

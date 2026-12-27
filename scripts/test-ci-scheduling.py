@@ -5,8 +5,10 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 APT_ACTION = "        uses: ./.github/actions/apt-packages\n"
@@ -92,16 +94,20 @@ def check_release_cadence(ci, release):
         "release reservation must run only on refs/heads/main for the owner"
     assert "          SOURCE: ${{ github.sha }}\n" in build, "the release source must be the dispatched main commit"
     publish = workflow_job(release, "publish")
-    assert "    needs: [build, probe, plan_retry, retry]\n" in publish, "publication must wait for every probe"
-    assert "always() && !inputs.dry_run &&" in publish
+    # A cancelled matrix leg must be outside the ancestry of every release job.
+    plan = workflow_job(release, "plan_retry")
+    retry = workflow_job(release, "retry")
+    assert "    needs: build\n" in plan and "    needs: [build, plan_retry]\n" in retry
+    assert "    needs: [build, plan_retry, retry]\n" in publish
+    assert all("always()" not in job for job in (plan, retry, publish))
+    assert "!cancelled() && !inputs.dry_run &&" in publish, "cancelled and dry runs cannot publish"
     assert RESERVE_GUARD in publish, "rerunning just publication must still require the owner on main"
     assert "needs.build.result == 'success' &&" in publish, "a failed build cannot publish"
-    assert """((!cancelled() && (needs.build.outputs.state == 'published' ||
-        (needs.build.outputs.state == 'draft' && needs.probe.result == 'success'))) ||
-       (needs.build.outputs.state == 'draft' &&
-        needs.plan_retry.result == 'success' && needs.retry.result == 'success'))""" in publish
-    assert "if: success() && !cancelled() && needs.build.outputs.state == 'draft'\n        env:\n          GH_TOKEN:" in publish
-    assert "Update the Cask from the latest release\n        if: success() && !cancelled()" in publish
+    assert """(needs.build.outputs.state == 'draft' && needs.plan_retry.result == 'success' &&
+        ((needs.plan_retry.outputs.passed == 'true' && needs.retry.result == 'skipped') ||
+         (needs.plan_retry.outputs.matrix != '' && needs.retry.result == 'success')))""" in publish
+    assert "needs.build.outputs.state == 'published' ||" in publish, "published runs may only reconcile the Cask"
+    assert "if: needs.build.outputs.state == 'draft'\n        env:\n          GH_TOKEN:" in publish
     assert "GORELEASER_CURRENT_TAG: ${{ steps.reserve.outputs.tag }}" in build, \
         "GoReleaser must build the reserved tag even when the commit has other tags"
     assert "    environment: mesh-release\n" in publish, "only the release environment holds the signing key"
@@ -152,10 +158,10 @@ def check_mutations(ci, release):
         release.replace(f"      {RESERVE_GUARD} &&", "      true &&", 1),
         release.replace("SOURCE: ${{ github.sha }}", "SOURCE: ${{ inputs.source }}", 1),
         release.replace("!inputs.dry_run &&", "", 1),
-        release.replace("((!cancelled() &&", "((", 1),
-        release.replace("if: success() && !cancelled() && needs.build", "if: needs.build", 1),
-        release.replace("    needs: [build, probe, plan_retry, retry]\n", "    needs: build\n", 1),
-        release.replace("needs.probe.result == 'success'", "needs.probe.result != 'cancelled'", 1),
+        release.replace("!cancelled()", "always()", 1),
+        release.replace("    needs: build\n", "    needs: [build, probe]\n"),
+        release.replace("    needs: [build, plan_retry, retry]\n", "    needs: build\n", 1),
+        release.replace("needs.plan_retry.outputs.passed == 'true'", "true", 1),
         release.replace("needs.retry.result == 'success'", "needs.retry.result != 'failure'", 1),
         release.replace("    environment: mesh-release\n", "", 1),
     )
@@ -373,19 +379,30 @@ RELEASE_PROBES = (("mesh-linux-amd64", "ubuntu-24.04"), ("mesh-linux-arm64", "ub
                   ("mesh-darwin-arm64", "macos-15"))
 
 
+def replay_probe_result(selector, targets, rows, annotations):
+    def read(command, timeout):
+        if command == ["gh", "api", "attempt/jobs"]:
+            return json.dumps({"jobs": rows})
+        assert command == ["gh", "api", "repos/ShaulLavo/mesh/check-runs/42/annotations"]
+        return json.dumps(annotations)
+
+    with patch("subprocess.check_output", read), patch("time.sleep", side_effect=AssertionError):
+        return selector(targets, "attempt/jobs")
+
+
 def check_unassigned_probes(release):
     # Run 52123331576, attempt 1. The cancelled job had a start timestamp
     # even though GitHub never assigned a runner.
     plan = workflow_job(release, "plan_retry")
     retry = workflow_job(release, "retry")
-    assert "/attempts/$GITHUB_RUN_ATTEMPT/jobs" in plan and "needs.probe.result" in plan
+    assert "/attempts/$GITHUB_RUN_ATTEMPT/jobs" in plan and "needs.probe" not in plan
     assert "actions: read" in plan and "checks: read" in plan
-    for job in (plan, retry):
-        assert "if: >-\n      always() &&" in job and "!cancelled()" not in job
+    assert "passed: ${{ steps.select.outputs.passed }}" in plan
+    assert all("cancelled()" not in job for job in (plan, retry))
     assert "name: Probe the draft binary (${{ matrix.asset }})" in workflow_job(release, "probe")
     assert "steps: &probe_steps" in workflow_job(release, "probe") and "steps: *probe_steps" in retry
     assert "matrix: ${{ fromJSON(needs.plan_retry.outputs.matrix) }}" in retry
-    assert "runs-on: ${{ matrix.runner }}" in retry and "needs.plan_retry.result == 'success'" in retry
+    assert "runs-on: ${{ matrix.runner }}" in retry and "needs.plan_retry.outputs.matrix != ''" in retry
     targets = [{"asset": asset, "runner": runner} for asset, runner in RELEASE_PROBES]
     jobs = [{"name": f"Probe the draft binary ({target['asset']})", "status": "completed",
              "conclusion": "success", "runner_id": 15, "runner_name": "hosted", "steps": [{"name": "probe"}]}
@@ -399,19 +416,27 @@ def check_unassigned_probes(release):
     missed = {"annotation_level": "failure", "path": ".github",
               "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
 
+    selector = runpy.run_path(str(ROOT / "scripts/release-probes.py"))["plan"]
+
     def select(rows, expected=None, annotations=(missed,)):
-        with tempfile.TemporaryDirectory() as directory:
-            gh = Path(directory) / "gh"
-            gh.write_text('#!/bin/sh\n[ "$*" = "api repos/ShaulLavo/mesh/check-runs/42/annotations" ] || exit 1\n'
-                          'echo "$ANNOTATIONS"\n')
-            gh.chmod(0o700)
-            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], ANNOTATIONS=json.dumps(annotations))
-            result = subprocess.run(["python3", str(ROOT / "scripts/release-probes.py"), json.dumps(targets)],
-                                    env=env, input=json.dumps({"jobs": rows}), text=True, capture_output=True, timeout=10)
-        if expected is None:
-            assert result.returncode and not result.stdout, f"unsafe retry for {rows}: {result}"
+        try:
+            result = replay_probe_result(selector, targets, rows, annotations)
+        except SystemExit:
+            assert expected is None, f"unexpected refusal for {rows}"
             return
-        assert result.returncode == 0 and json.loads(result.stdout) == {"include": expected}, result
+        assert expected is not None, f"unsafe retry for {rows}"
+        if not expected:
+            assert result == "passed=true", result
+            return
+        key, payload = result.split("=", 1)
+        assert key == "matrix" and json.loads(payload) == {"include": expected}, result
+
+    # The planner can start before any probe appears. A partial listing or
+    # queued job must never count as a passing matrix.
+    pending = completed + [dict(dropped, status="queued", conclusion=None)]
+    snapshots = [json.dumps({"jobs": rows}) for rows in ([], completed, pending, jobs)]
+    with patch("subprocess.check_output", side_effect=snapshots), patch("time.sleep"):
+        assert selector(targets, "attempt/jobs") == "passed=true"
 
     select(completed + [dropped], annotations=[])
     cancelled = missed | {"message": "The run was canceled by a user."}
@@ -421,12 +446,11 @@ def check_unassigned_probes(release):
     select(completed + [dropped], targets[-1:], [missed, {"annotation_level": "notice", "message": "capacity"}])
     select([dict(dropped, name=job["name"]) for job in jobs], targets)
     for changed in ({"conclusion": "failure"}, {"runner_id": 1}, {"runner_name": "hosted"},
-                    {"steps": [{"conclusion": "failure"}]}, {"steps": None}, {"status": "queued"}):
+                    {"steps": [{"conclusion": "failure"}]}, {"steps": None}):
         select(completed + [dropped | changed])
     select([dict(jobs[0], conclusion="failure"), jobs[1], dropped])
-    select(completed)
     select(completed + [dropped, dropped])
-    select(jobs)
+    select(jobs, [])
 
 
 def check_release_probes(workflows):

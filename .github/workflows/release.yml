@@ -110,21 +110,19 @@ jobs:
 
   plan_retry:
     name: Check for unassigned draft probes
-    needs: [build, probe]
-    # A cancelled probe can skip its dependents. Inspect the check annotation
-    # even then. Only a confirmed hosted runner allocation failure can retry.
-    if: >-
-      always() && github.triggering_actor == 'ShaulLavo' &&
-      needs.build.result == 'success' && needs.build.outputs.state == 'draft' &&
-      (needs.probe.result != 'success' || cancelled())
+    # Observe the matrix as a sibling. A cancelled probe must never become
+    # an ancestor of the release jobs, and a user must be able to cancel them.
+    needs: build
+    if: github.triggering_actor == 'ShaulLavo' && needs.build.outputs.state == 'draft'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 30
     permissions:
       actions: read
       checks: read
       contents: read
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
+      passed: ${{ steps.select.outputs.passed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -137,14 +135,13 @@ jobs:
           TARGETS: ${{ needs.build.outputs.targets }}
         run: |
           jobs="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs"
-          matrix=$(gh api "$jobs?per_page=100" | python3 scripts/release-probes.py "$TARGETS")
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          python3 scripts/release-probes.py "$TARGETS" "$jobs?per_page=100" >> "$GITHUB_OUTPUT"
 
   retry:
     name: Retry unassigned draft probe (${{ matrix.asset }})
     needs: [build, plan_retry]
     if: >-
-      always() && github.triggering_actor == 'ShaulLavo' && needs.plan_retry.result == 'success'
+      github.triggering_actor == 'ShaulLavo' && needs.plan_retry.outputs.matrix != ''
     permissions:
       contents: write
     strategy:
@@ -156,17 +153,15 @@ jobs:
 
   publish:
     name: Sign, publish and update the Cask
-    needs: [build, probe, plan_retry, retry]
-    # Only a successful recovery can cross a cancelled dependency. The
-    # publishing step still observes cancellation of its own job.
+    needs: [build, plan_retry, retry]
     if: >-
-      always() && !inputs.dry_run &&
+      !cancelled() && !inputs.dry_run &&
       github.repository == 'ShaulLavo/mesh' && github.ref == 'refs/heads/main' && github.actor == 'ShaulLavo' && github.triggering_actor == 'ShaulLavo' &&
       needs.build.result == 'success' &&
-      ((!cancelled() && (needs.build.outputs.state == 'published' ||
-        (needs.build.outputs.state == 'draft' && needs.probe.result == 'success'))) ||
-       (needs.build.outputs.state == 'draft' &&
-        needs.plan_retry.result == 'success' && needs.retry.result == 'success'))
+      (needs.build.outputs.state == 'published' ||
+       (needs.build.outputs.state == 'draft' && needs.plan_retry.result == 'success' &&
+        ((needs.plan_retry.outputs.passed == 'true' && needs.retry.result == 'skipped') ||
+         (needs.plan_retry.outputs.matrix != '' && needs.retry.result == 'success'))))
     environment: mesh-release
     permissions:
       actions: write
@@ -185,7 +180,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Revalidate, sign and publish
-        if: success() && !cancelled() && needs.build.outputs.state == 'draft'
+        if: needs.build.outputs.state == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
           MESH_UPDATE_SIGNING_KEY: ${{ secrets.MESH_UPDATE_SIGNING_KEY }}
@@ -198,7 +193,6 @@ jobs:
           go build -trimpath -o "$RUNNER_TEMP/mesh-update-assets" ./cmd/mesh-update-assets
           MESH_UPDATE_ASSETS="$RUNNER_TEMP/mesh-update-assets" scripts/release.sh publish "$TAG" "$SOURCE" "$MANIFEST_SHA256" "$PACKAGES_SHA256"
       - name: Update the Cask from the latest release
-        if: success() && !cancelled()
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/release.sh cask
