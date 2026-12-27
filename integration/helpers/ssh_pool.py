@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -38,6 +39,7 @@ def exercise(fixture):
     command = bench.prepare_mesh(fixture)[:-len(bench.COMMAND)-1]
     environment = fixture.environment
     with ExitStack() as stack:
+        owner_restart(fixture)
         run(command + ["-T", "--", "/bin/true"], environment)
         first = transport_inodes(fixture)
         require(len(first) == 1, f"expected one authenticated transport: {first}")
@@ -108,28 +110,77 @@ def output_and_slow_sibling(command, fixture, stack):
     require((slow.returncode, output, error) == (0, b"s" * size, b""), "slow consumer lost bytes or final status")
 
 
+def helper_children(fixture):
+    # Go may fork from any runtime thread.
+    tasks = Path(f"/proc/{fixture.daemon.pid}/task")
+    children = set()
+    for path in tasks.glob("*/children"):
+        try:
+            children.update(path.read_text().split())
+        except FileNotFoundError:
+            continue
+    return [int(pid) for pid in children if helper_process(pid)]
+
+
+def helper_process(pid):
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[1:2] == [b"ssh-helper"]
+    except FileNotFoundError:
+        return False
+
+
+def owner_restart(fixture):
+    path = fixture.local / "ssh-pool.sock"
+    require(path.is_socket(), "daemon did not publish a helper socket")
+    with socket.socket(socket.AF_UNIX) as pending:
+        pending.settimeout(TIMEOUT)
+        pending.connect(str(path))
+        malformed_control(fixture)
+        helpers = helper_children(fixture)
+        require(len(helpers) == 1, f"cold callers started {helpers}")
+        args = fixture.daemon.args
+        fixture.daemon.kill()
+        fixture.stop_daemon()
+        restart(fixture, args)
+        malformed_control(fixture)
+        require(len(helper_children(fixture)) == 1 and alive(helpers[0]), "live predecessor blocked replacement")
+        malformed_reply(pending)
+
+
+def restart(fixture, args):
+    fixture.daemon_log = (fixture.root / "daemon.log").open("ab")
+    fixture.daemon = subprocess.Popen(args, env=fixture.environment, stdin=subprocess.DEVNULL,
+                                      stdout=fixture.daemon_log, stderr=subprocess.STDOUT)
+    eventually(fixture.listening, "replacement fixture daemon did not listen", timeout=TIMEOUT)
+
+
 def malformed_control(fixture):
-    import socket
     with socket.socket(socket.AF_UNIX) as connection:
-        connection.connect(str(fixture.local / "ssh-command.sock"))
-        connection.sendall(b"x")
-        with connection.makefile("rb") as reply:
-            data = reply.read()
-        # The owner answers for a malformed request itself; the client must not retry it.
-        require(data[:1] == b"A", f"malformed request status: {data[:1]!r}")
-        result = json.loads(data[1:])
-        require(result["code"] != 0, "missing descriptors were accepted")
+        connection.settimeout(TIMEOUT)
+        connection.connect(str(fixture.local / "ssh-pool.sock"))
+        malformed_reply(connection)
+
+
+def malformed_reply(connection):
+    connection.sendall(b"x")
+    with connection.makefile("rb") as reply:
+        data = reply.read()
+    require(data[:1] == b"A", f"malformed request status: {data[:1]!r}")
+    result = json.loads(data[1:])
+    require(result["code"] != 0, "missing descriptors were accepted")
 
 
 def idle_cleanup(fixture):
-    children = Path(f"/proc/{os.getpid()}/task/{os.getpid()}/children").read_text().split()
-    helpers = [int(pid) for pid in children if b"ssh-helper" in Path(f"/proc/{pid}/cmdline").read_bytes()]
+    helpers = helper_children(fixture)
     require(len(helpers) == 1, f"expected one owned helper before idle cleanup: {helpers}")
-    socket = fixture.local / "ssh-command.sock"
+    socket = fixture.local / "ssh-pool.sock"
     require(socket.stat().st_mode & 0o777 == 0o600, "helper socket is not private")
-    eventually(lambda: not socket.exists() and not alive(helpers[0]),
-               "idle helper retained its listener/process", timeout=TIMEOUT)
+    eventually(lambda: not alive(helpers[0]),
+               "idle helper retained its process", timeout=TIMEOUT)
+    require(socket.is_socket(), "idle exit removed the activation socket")
     require(not transport_inodes(fixture), "idle cleanup retained an authenticated transport")
+    malformed_control(fixture)
+    require(len(helper_children(fixture)) == 1, "idle exit disabled activation")
 
 
 def unavailable_identity(command, fixture):
@@ -154,10 +205,7 @@ def transport_loss(command, fixture, stack):
     fixture.stop_daemon()
     process.communicate(timeout=TIMEOUT)
     require(process.returncode != 0 and marker.read_bytes() == b"accepted", "lost transport replayed or hid an uncertain command")
-    fixture.daemon_log = (fixture.root / "daemon.log").open("ab")
-    fixture.daemon = subprocess.Popen(args, env=fixture.environment, stdin=subprocess.DEVNULL,
-                                      stdout=fixture.daemon_log, stderr=subprocess.STDOUT)
-    eventually(fixture.listening, "replacement fixture daemon did not listen", timeout=TIMEOUT)
+    restart(fixture, args)
     run(command + ["--", "/bin/true"], fixture.environment)
     require(marker.read_bytes() == b"accepted", "future reconnect replayed a previous command")
     time.sleep(0.2)
