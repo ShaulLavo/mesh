@@ -40,7 +40,7 @@ func (r RecoveryRuntime) Inspect(ctx context.Context, id string) (recovery.Sourc
 	if err != nil {
 		return recovery.Source{}, fmt.Errorf("session %s: read recovery metadata: %w", id, err)
 	}
-	if meta.Reservation != nil && meta.Reservation.Purpose.IsPipe() {
+	if !meta.HasTerminal() {
 		return recovery.Source{}, fmt.Errorf("session %s has no terminal to recover: %w", id, os.ErrNotExist)
 	}
 	if meta.ID != id {

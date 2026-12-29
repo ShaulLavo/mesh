@@ -168,7 +168,7 @@ func TestAgentSessionCachedOfflineAndCacheFailure(t *testing.T) {
 	}
 	cache := &SQLiteCatalogCache{store: store, now: time.Now}
 	row := protocol.SessionInfo{ID: "7K3D", HostID: id, State: "running", Command: []string{"sh"}, Cwd: "/private", CreatedAt: time.Now()}
-	if _, err := cache.SaveObserved(t.Context(), host, []protocol.SessionInfo{row}); err != nil {
+	if _, err := cache.saveSessions(t.Context(), host, accountView, []protocol.SessionInfo{row}); err != nil {
 		t.Fatal(err)
 	}
 	if err := cache.Close(); err != nil {
@@ -216,9 +216,8 @@ func TestAgentSessionDecodedGoldens(t *testing.T) {
 	host := HostRecord{ID: argumentIdentities(t)[1], MeshIdentity: argumentIdentities(t)[1]}
 	at := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
 	row := protocol.SessionInfo{ID: "7K3D", HostID: host.ID, Command: []string{"sh"}, Cwd: "/work", State: "running", CreatedAt: at}
-	rows, err := listAgentSessions(t.Context(), host, serviceRemoteDial(host, func(protocol.Control) protocol.Control {
-		return protocol.Control{Type: protocol.TypeListed, Sessions: []protocol.SessionInfo{row}}
-	}))
+	app := &application{agent: &agentInvocation{operation: agentSessionsList}, dependencies: Dependencies{DialPassive: cacheLiveDial(host, []protocol.SessionInfo{row})}}
+	rows, err := accountView.listAgentSessions(t.Context(), host, app.exchangeAgentControl)
 	if err != nil {
 		t.Fatal(err)
 	}

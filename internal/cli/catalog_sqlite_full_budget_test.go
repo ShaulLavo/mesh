@@ -31,10 +31,10 @@ func TestCatalogSQLiteWriterContentionWithoutCancellation(t *testing.T) {
 	})
 	host := HostRecord{MachineName: "pc", ID: "host-pc", MeshIdentity: "identity-pc"}
 	old := protocol.SessionInfo{ID: "OLD1", HostID: host.ID, Command: []string{"sh"}, State: "detached", CreatedAt: time.Now().UTC()}
-	if _, err := cache.SaveObserved(t.Context(), host, []protocol.SessionInfo{old}); err != nil {
+	if _, err := cache.saveSessions(t.Context(), host, accountView, []protocol.SessionInfo{old}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := cache.LoadObserved(t.Context(), host)
+	before, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestCatalogSQLiteWriterContentionWithoutCancellation(t *testing.T) {
 	if err != nil || len(cached) != 1 || cached[0].ID != "OLD1" || cached[0].State != "detached" {
 		t.Fatalf("held writer changed old rows: %#v, %v", cached, err)
 	}
-	after, err := cache.LoadObserved(t.Context(), host)
+	after, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatalf("skipped write changed sessions or facts: %#v, %v", after, err)
 	}

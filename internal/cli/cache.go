@@ -112,12 +112,23 @@ func cachedSessionInfo(row storage.Session) protocol.SessionInfo {
 	}
 }
 
-// LoadObserved is the agent's joined read. Human Load never decodes facts.
-func (c *SQLiteCatalogCache) LoadObserved(ctx context.Context, host HostRecord) ([]CachedSession, error) {
+type sessionView uint8
+
+const (
+	pickerView sessionView = iota
+	accountView
+	humanView
+)
+
+func (c *SQLiteCatalogCache) loadObserved(ctx context.Context, host HostRecord, view sessionView) ([]CachedSession, error) {
 	if c.store == nil {
 		return nil, c.unavailable(ctx)
 	}
-	rows, err := c.store.ListObservedHostSessions(ctx, storage.HostID(host.ID))
+	load := c.store.ListObservedHostSessions
+	if view == humanView {
+		load = c.store.LoadHumanSessions
+	}
+	rows, err := load(ctx, storage.HostID(host.ID))
 	if err != nil {
 		return nil, fmt.Errorf("load observed catalog: %w", err)
 	}
@@ -135,15 +146,10 @@ func observedSessionFacts(row protocol.SessionInfo) storage.SessionFacts {
 // Save reports whether shared rows committed, without certifying picker facts.
 // A skipped advisory write returns false without a caller-visible error.
 func (c *SQLiteCatalogCache) Save(ctx context.Context, host HostRecord, rows []protocol.SessionInfo) (bool, error) {
-	return c.saveSessions(ctx, host, rows, false)
+	return c.saveSessions(ctx, host, pickerView, rows)
 }
 
-// SaveObserved records a complete successful agent session.list observation.
-func (c *SQLiteCatalogCache) SaveObserved(ctx context.Context, host HostRecord, rows []protocol.SessionInfo) (bool, error) {
-	return c.saveSessions(ctx, host, rows, true)
-}
-
-func (c *SQLiteCatalogCache) saveSessions(ctx context.Context, host HostRecord, rows []protocol.SessionInfo, complete bool) (bool, error) {
+func (c *SQLiteCatalogCache) saveSessions(ctx context.Context, host HostRecord, view sessionView, rows []protocol.SessionInfo) (bool, error) {
 	if c.store == nil {
 		return false, c.unavailable(ctx)
 	}
@@ -163,13 +169,17 @@ func (c *SQLiteCatalogCache) saveSessions(ctx context.Context, host HostRecord, 
 			ExitCode:           cloneInt(row.ExitCode),
 			LastOutputSequence: row.LastOutputSequence,
 		}
-		if complete {
+		if view != pickerView {
 			facts := observedSessionFacts(row)
 			observed[i].Facts = &facts
 		}
 	}
 	at := c.now().UTC().Truncate(time.Millisecond)
-	saved, err := catalogWriteOutcome(ctx, host, "sessions", c.store.ReconcileHost(ctx, cachedHost(host, at), observed))
+	save := c.store.ReconcileHost
+	if view == humanView {
+		save = c.store.SaveHumanSessions
+	}
+	saved, err := catalogWriteOutcome(ctx, host, "sessions", save(ctx, cachedHost(host, at), observed))
 	if saved {
 		c.recordReply(host, at)
 	}

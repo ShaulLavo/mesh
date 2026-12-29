@@ -67,10 +67,10 @@ func TestCatalogCacheConcurrentWriters(t *testing.T) {
 	for index := range writers {
 		final[index] = protocol.SessionInfo{ID: "SESSION-writer-" + strconv.Itoa(index) + "-open", HostID: host.ID, Command: []string{"sh"}, Cwd: "/tmp", State: "detached", CreatedAt: observedAt}
 	}
-	if _, err := cache.SaveObserved(t.Context(), host, final); err != nil {
+	if _, err := cache.saveSessions(t.Context(), host, accountView, final); err != nil {
 		t.Fatalf("save after contention: %v", err)
 	}
-	observed, err := cache.LoadObserved(t.Context(), host)
+	observed, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil || len(observed) != writers {
 		t.Fatalf("eventual snapshot: %#v, %v", observed, err)
 	}

@@ -118,7 +118,7 @@ func checkSessionCacheFidelity(t *testing.T, label string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cache.Close() }()
-	observed, err := cache.LoadObserved(t.Context(), host)
+	observed, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil || len(observed) != len(rows) {
 		t.Fatal(observed, err)
 	}
@@ -240,7 +240,7 @@ func TestAgentSessionCacheHumanAndPendingPickerWrites(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(before, after) {
 		t.Fatal("advisory corruption changed human Load", after, err)
 	}
-	if _, err := cache.LoadObserved(t.Context(), host); err == nil {
+	if _, err := cache.loadObserved(t.Context(), host, accountView); err == nil {
 		t.Fatal("agent accepted corrupt facts")
 	}
 	// Human Save never owned validation of these advisory-only fields.
@@ -251,7 +251,7 @@ func TestAgentSessionCacheHumanAndPendingPickerWrites(t *testing.T) {
 		t.Fatal("human Save acquired advisory validation", err)
 	}
 	assertCacheUnavailable(t, host)
-	if _, err := cache.SaveObserved(t.Context(), host, rows); err != nil {
+	if _, err := cache.saveSessions(t.Context(), host, accountView, rows); err != nil {
 		t.Fatal(err)
 	}
 	pending := rows[0]
@@ -262,7 +262,7 @@ func TestAgentSessionCacheHumanAndPendingPickerWrites(t *testing.T) {
 	if _, err := picker.saveCache(t.Context(), host, view, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	observed, err := cache.LoadObserved(t.Context(), host)
+	observed, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -61,6 +61,11 @@ type Meta struct {
 	Label string `json:"label,omitempty"`
 }
 
+// HasTerminal includes workers created before reservations were recorded.
+func (m *Meta) HasTerminal() bool {
+	return m.Reservation == nil || !m.Reservation.Purpose.IsPipe()
+}
+
 // WriteMeta atomically replaces the metadata file in dir.
 func WriteMeta(dir string, m Meta) error {
 	if m.Reservation != nil && m.Reservation.Purpose.IsExecution() {
