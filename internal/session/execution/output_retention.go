@@ -19,7 +19,7 @@ func (j *Journal) prepareOutputAdmission(ctx context.Context, k Key) error {
 	if !errors.Is(recordErr, os.ErrNotExist) {
 		return errors.Join(recordErr, gate.Close())
 	}
-	entries, err := j.files.Names("execution/requests")
+	entries, err := j.entriesForNewReceipt()
 	err = errors.Join(err, gate.Close())
 	if err != nil {
 		return err
