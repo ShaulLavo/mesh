@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 )
@@ -239,20 +240,31 @@ func (j *Journal) prepareAttempt(binding Binding, hooks acceptHooks) error {
 	}
 	return errors.Join(err, r.close())
 }
-func (j *Journal) capacity() error {
+
+// Expiring output frees a slot but keeps its receipt. Check for room before
+// eviction and again under the lock that accepts the new reservation.
+func (j *Journal) entriesForNewReceipt() ([]os.DirEntry, error) {
 	entries, err := j.files.Names("execution/requests")
+	if err != nil {
+		return nil, err
+	}
+	entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool { return entry.Name() == ".barrier" })
+	if len(entries) >= j.maxRecords {
+		return nil, ErrLimit
+	}
+	return entries, nil
+}
+
+func (j *Journal) capacity() error {
+	entries, err := j.entriesForNewReceipt()
 	if err != nil {
 		return err
 	}
-	count, active := 0, 0
+	active := 0
 	for _, entry := range entries {
-		if entry.Name() == ".barrier" {
-			continue
-		}
-		count++
 		active += j.activeEntry(entry.Name())
 	}
-	if count >= j.maxRecords || active >= j.maxActive {
+	if active >= j.maxActive {
 		return ErrLimit
 	}
 	return nil
