@@ -19,9 +19,18 @@ func obsoleteConfigFixture() []byte {
 	return []byte(`{"version":1,"hosts":[{"alias":"obsolete","id":"owner","meshIdentity":"pin","endpoint":"ws://127.0.0.1:7777/mesh","addresses":["127.0.0.1"]}],"dashboard":{"theme":"oled"}}`)
 }
 
+func privateConfigFixtureDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(t.TempDir(), "private-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func writeClientConfigFixture(t *testing.T, contents []byte) string {
 	t.Helper()
-	t.Setenv("MESH_CONFIG_DIR", t.TempDir())
+	t.Setenv("MESH_CONFIG_DIR", privateConfigFixtureDir(t))
 	t.Setenv("MESH_STATE_DIR", t.TempDir())
 	path, err := ConfigPath()
 	if err != nil {
