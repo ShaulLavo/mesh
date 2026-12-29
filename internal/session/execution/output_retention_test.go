@@ -46,9 +46,52 @@ func terminalOutputFixture(t *testing.T) (*Journal, Key, Intent, []string, Recei
 	}
 	return j, k, intent, env, r
 }
+
+func TestReceiptLimitPreservesTerminalOutput(t *testing.T) {
+	j, k, intent, env, r := terminalOutputFixture(t)
+	j.maxRecords, j.maxActive = 1, 1
+	next := k
+	next.Opaque = "next"
+	if _, owner, err := reserveTest(t, j, next, intent, env); !errors.Is(err, ErrLimit) || owner {
+		t.Fatalf("new key at receipt limit: owner=%v err=%v", owner, err)
+	}
+	replay, owner, err := reserveTest(t, j, k, intent, env)
+	if err != nil || owner || replay.Binding != r.Binding {
+		t.Fatalf("replay at receipt limit: owner=%v receipt=%+v err=%v", owner, replay, err)
+	}
+	output, err := OpenOutput(j.files.root.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = output.Close() }()
+	page, err := output.Page(t.Context(), r.Binding, KindPTY, "", MaxPage)
+	if err != nil || replay.OutputExpired || !page.Available || string(page.Bytes) != "retained output" {
+		t.Fatalf("output after refusal: expired=%v available=%v bytes=%q err=%v", replay.OutputExpired, page.Available, page.Bytes, err)
+	}
+}
+
+func TestReservationRechecksReceiptLimitAfterOutputAdmission(t *testing.T) {
+	j, k, intent, env := journalFixture(t)
+	j.maxRecords = 1
+	if err := j.prepareOutputAdmission(t.Context(), k); err != nil {
+		t.Fatal(err)
+	}
+	other := k
+	other.Opaque = "other"
+	if _, owner, err := reserveTest(t, j, other, intent, env); err != nil || !owner {
+		t.Fatalf("competing reservation: owner=%v err=%v", owner, err)
+	}
+	_, owner, err := j.reserve(t.Context(), k, intent, func() (Binding, error) {
+		return newTestBinding(t, j, k, intent, env)
+	}, acceptHooks{})
+	if !errors.Is(err, ErrLimit) || owner {
+		t.Fatalf("reservation after last receipt taken: owner=%v err=%v", owner, err)
+	}
+}
+
 func TestTerminalOutputQuotaPreservesReceiptAndRecovery(t *testing.T) {
 	j, k, intent, env, r := terminalOutputFixture(t)
-	j.maxActive = 1
+	j.maxRecords, j.maxActive = 2, 1
 	if _, err := j.files.Publish(filepath.Join("s", r.Binding.Reservation.ID, "recovery.json"), map[string]string{"saved": "recovery"}, true); err != nil {
 		t.Fatal(err)
 	}
