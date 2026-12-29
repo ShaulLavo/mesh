@@ -155,6 +155,13 @@ func TestWindowPromptForgetsOnlyInterruptedSession(t *testing.T) {
 			t.Fatalf("forget calls %d, old row exists %t, failure %t", calls, exists, failure)
 		}
 		assertFits(t, current.View().Content, 80, 24)
+		if failure {
+			continue
+		}
+		updated, _ = current.Update(key(tea.KeyEnter))
+		if got := updated.(windowModel).selection; got == nil || *got != (cli.WindowSelection{SessionID: "BC45"}) {
+			t.Fatalf("Enter after Forget = %+v, want the newest detached session BC45", got)
+		}
 	}
 }
 

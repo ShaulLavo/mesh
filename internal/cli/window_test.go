@@ -195,6 +195,18 @@ func TestWindowSessionRowsOrdersByUpdateAcrossStates(t *testing.T) {
 	}
 }
 
+func TestWindowSessionRowsExcludePreviousAttemptsWhileReplacementExists(t *testing.T) {
+	source := protocol.SessionInfo{ID: "Q8ME", State: worker.StateInterrupted, ReplacementID: "91AZ"}
+	replacement := protocol.SessionInfo{ID: source.ReplacementID, State: worker.StateExited}
+	rows := []protocol.SessionInfo{source, replacement}
+	if got := windowSessionRows(rows); len(got) != 0 {
+		t.Fatalf("window offered %s after its replacement exited", got[0].ID)
+	}
+	if got := windowSessionRows(rows[:1]); len(got) != 1 || got[0].ID != source.ID {
+		t.Fatal("window dropped the source after its replacement disappeared")
+	}
+}
+
 func TestLeaveKeyCannotShadowDefaultInnerDetach(t *testing.T) {
 	command := NewCommand(Dependencies{})
 	if err := command.PersistentFlags().Set("leave-key", "ctrl+]"); err != nil {
