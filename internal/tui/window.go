@@ -13,8 +13,8 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"github.com/shaul/mesh/internal/cli"
-	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
+	"github.com/shaul/mesh/internal/worker"
 )
 
 func NewCLIWindowPicker(input, output *os.File) cli.WindowPickerFunc {
@@ -47,21 +47,8 @@ type windowModel struct {
 }
 
 func newWindowModel(ctx context.Context, input cli.WindowInput, now time.Time) windowModel {
-	rows := make([]protocol.SessionInfo, 0, len(input.Sessions))
-	known := make(map[string]bool, len(input.Sessions))
-	for _, current := range input.Sessions {
-		known[current.ID] = true
-	}
-	for _, current := range input.Sessions {
-		if current.ReplacementID != "" && known[current.ReplacementID] && current.State == "interrupted" {
-			continue
-		}
-		if current.State == "detached" || current.State == "interrupted" || current.State == "running" {
-			rows = append(rows, current)
-		}
-	}
 	picker := newPickerModel(ctx, cli.PickerInput{
-		Hosts:   []cli.HostSessions{{Host: cli.HostRecord{ID: input.HostID, MachineName: input.MachineName, NameRevision: input.NameRevision, NameVerified: input.NameVerified}, Sessions: rows, Local: true}},
+		Hosts:   []cli.HostSessions{{Host: cli.HostRecord{ID: input.HostID, MachineName: input.MachineName, NameRevision: input.NameRevision, NameVerified: input.NameVerified}, Sessions: input.Sessions, Local: true}},
 		Inspect: input.Inspect, Action: input.Action, OpenHostID: input.HostID,
 		Privacy: input.Privacy,
 	}, now)
@@ -71,19 +58,23 @@ func newWindowModel(ctx context.Context, input cli.WindowInput, now time.Time) w
 		picker.enterSessions(0)
 		picker.refreshOnInit = true
 	}
-	sessions := picker.hosts[0].sessions
-	selected := false
-	for index, current := range sessions {
-		if current.state == "running" {
-			continue
-		}
-		picker.list.Select(index)
-		selected = true
-		break
-	}
-	current := windowModel{picker: picker, selected: selected, hostNames: input.HostNames}
+	current := windowModel{picker: picker, hostNames: input.HostNames}
+	current.selectAvailable()
 	current.resize()
 	return current
+}
+
+func (m *windowModel) selectAvailable() {
+	for index, current := range m.picker.currentHost().sessions {
+		if current.state == worker.StateRunning {
+			continue
+		}
+		m.picker.list.Select(index)
+		m.selected = true
+		return
+	}
+	m.picker.list.ResetSelected()
+	m.selected = false
 }
 
 func (m windowModel) Init() tea.Cmd { return m.picker.Init() }
@@ -112,7 +103,7 @@ func (m windowModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		case "x":
 			if m.selected && !sessionActionBusy(m.picker.sessionAction) {
 				_, current, ok := m.picker.currentSession()
-				if ok && current.state == "interrupted" {
+				if ok && current.state == worker.StateInterrupted {
 					return m, m.picker.startSessionAction(cli.PickerRemoveSession)
 				}
 			}
@@ -171,8 +162,8 @@ func (m *windowModel) choose() {
 		m.selection = &cli.WindowSelection{New: true}
 		return
 	}
-	m.selection = &cli.WindowSelection{SessionID: current.id, Relaunch: current.state == "interrupted"}
-	if current.state == "running" || m.picker.selectedSessionAttached() {
+	m.selection = &cli.WindowSelection{SessionID: current.id, Relaunch: current.state == worker.StateInterrupted}
+	if current.state == worker.StateRunning || m.picker.selectedSessionAttached() {
 		m.selection.FullPicker = true
 	}
 }
@@ -198,8 +189,7 @@ func (m windowModel) applyForget(result sessionActionResultMsg) (tea.Model, tea.
 	m.picker.hosts[0].sessions = next
 	m.picker.notice = ""
 	command := m.picker.list.SetItems(sessionItems(next))
-	m.picker.list.Select(0)
-	m.selected = len(next) > 0 && next[0].state != "running"
+	m.selectAvailable()
 	inspection := m.picker.restartInspectionLoop()
 	m.resize()
 	return m, tea.Batch(command, inspection)
@@ -243,9 +233,9 @@ func (m windowModel) View() tea.View {
 	if !m.selected {
 		action = "new"
 	} else if _, current, ok := picker.currentSession(); ok {
-		if current.state == "interrupted" {
+		if current.state == worker.StateInterrupted {
 			action = recoveryActionLabel(current)
-		} else if current.state == "running" || picker.selectedSessionAttached() {
+		} else if current.state == worker.StateRunning || picker.selectedSessionAttached() {
 			action = "open picker"
 		}
 	}

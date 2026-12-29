@@ -227,17 +227,17 @@ func TestLaunchOnlyRecoveryDoesNotInventCheckpointTime(t *testing.T) {
 	}
 }
 
-func TestWindowKeepsPreviousAttemptsInFullPicker(t *testing.T) {
+func TestFullPickerRetainsInterruptedSourceAfterReplacementExits(t *testing.T) {
 	old := savedPickerSession()
 	old.ReplacementID = "91AZ"
-	input := cli.WindowInput{MachineName: "local", Sessions: []protocol.SessionInfo{old, {ID: "91AZ", State: "running", RecoveredFrom: old.ID}, {ID: "Q8ME", State: "exited"}}}
-	current := newWindowModel(context.Background(), input, pickerTestNow)
-	if len(current.picker.currentHost().sessions) != 1 || current.selected {
-		t.Fatalf("window selected previous or ended attempt: %#v", current)
-	}
-	updated, _ := current.Update(key(tea.KeyEnter))
-	if selection := updated.(windowModel).selection; selection == nil || !selection.New {
-		t.Fatalf("window restarted prior attempt: %#v", selection)
+	rows := []protocol.SessionInfo{old, {ID: old.ReplacementID, State: "exited", RecoveredFrom: old.ID}}
+	current := newPickerModel(t.Context(), cli.PickerInput{
+		Hosts:      []cli.HostSessions{{Host: cli.HostRecord{ID: "local"}, Local: true, Sessions: rows}},
+		OpenHostID: "local",
+	}, pickerTestNow)
+	assertSessionOrder(t, current, old.ID, old.ReplacementID)
+	if !current.currentHost().sessions[0].previousAttempt {
+		t.Fatal("full picker lost the previous attempt label")
 	}
 }
 

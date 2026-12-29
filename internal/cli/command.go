@@ -98,9 +98,9 @@ type PickerInput struct {
 	// picker's output. Each available snapshot was captured before the picker
 	// wrote its first frame.
 	ContainingSessions []PickerContainingSession
-	// OpenHostID keeps the session browser on this host after waking it and
-	// refreshing the catalog. An empty host ID opens the host list.
-	OpenHostID string
+	// An empty host ID or a missing requested session opens the host list.
+	OpenHostID    string
+	OpenSessionID string
 }
 
 // PickerContainingSession pairs one exact mirrored terminal with the last
@@ -198,7 +198,7 @@ type PickerSelection struct {
 	TakeOver       bool
 }
 
-// WindowInput is the local catalog available before any network discovery.
+// WindowInput contains the local rows eligible for the compact prompt.
 type WindowInput struct {
 	Privacy      *privacy.Mask
 	Sessions     []protocol.SessionInfo
@@ -469,10 +469,10 @@ func (a *application) runRoot(cmd *cobra.Command, args []string, resume bool, de
 }
 
 func (a *application) runPicker(cmd *cobra.Command, hosts []HostRecord, detachKey string, raw bool) error {
-	return a.runPickerOpen(cmd, hosts, detachKey, raw, "")
+	return a.runPickerOpen(cmd, hosts, detachKey, raw, "", "")
 }
 
-func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, detachKey string, raw bool, openHostID string) error {
+func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, detachKey string, raw bool, openHostID, openSessionID string) error {
 	if a.dependencies.Picker == nil {
 		return errors.New("the interactive picker is not installed yet; run mesh <host> or mesh <session-id>")
 	}
@@ -566,6 +566,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 				return CollectHostSessions(ctx, hosts, HostQueryBudget{Setup: remoteConnectTimeout, Reply: defaultCatalogTimeout}, a.queryHost, cache)
 			},
 			OpenHostID:         openHostID,
+			OpenSessionID:      openSessionID,
 			ContainingSessions: clonePickerContainingSessions(containingSessions),
 			Refresh: func(ctx context.Context, alias string) (PickerHostSnapshot, error) {
 				if !pickerOperations.begin(ctx) {
@@ -677,7 +678,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			return err
 		}
 		if selection.Wake {
-			openHostID = selection.HostID
+			openHostID, openSessionID = selection.HostID, ""
 			if err := a.wakeHost(cmd.Context(), host, cmd.ErrOrStderr()); err != nil {
 				return err
 			}

@@ -656,6 +656,13 @@ def window_entry(fixture):
     fixture.wait_local_detached(identities[1][0], "third window did not detach")
     window_takeover(fixture, {identities[0][0]: second, fourth_id: fourth})
 
+    listing = fixture.window()
+    start = len(listing.expect("1-9"))
+    listing.send("l")
+    eventually(lambda: b"enter sessions" in ANSI.sub(b"", listing.drain()[start:]), "l did not open the host list")
+    listing.send("q")
+    listing.expect_exit()
+
 
 def window_takeover(fixture, attached):
     picker = fixture.window()

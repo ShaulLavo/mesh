@@ -202,6 +202,10 @@ func TestWindowSessionRowsExcludePreviousAttemptsWhileReplacementExists(t *testi
 	if got := windowSessionRows(rows); len(got) != 0 {
 		t.Fatalf("window offered %s after its replacement exited", got[0].ID)
 	}
+	rows[1].State = worker.StateRunning
+	if got := windowSessionRows(rows); len(got) != 1 || got[0].ID != replacement.ID {
+		t.Fatal("only the running replacement belongs in the window")
+	}
 	if got := windowSessionRows(rows[:1]); len(got) != 1 || got[0].ID != source.ID {
 		t.Fatal("window dropped the source after its replacement disappeared")
 	}
