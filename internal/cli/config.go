@@ -236,11 +236,29 @@ func writeLockedHostConfig(dir *os.File, config hostConfig) error {
 	if len(config.Hosts) > maximumConfiguredHosts {
 		return fmt.Errorf("host count %d exceeds %d", len(config.Hosts), maximumConfiguredHosts)
 	}
-	contents, err := json.MarshalIndent(config, "", "  ")
+	contents, err := marshalConfigJSON(config, clientConfigLimit)
 	if err != nil {
 		return fmt.Errorf("encode host config: %w", err)
 	}
-	return publishClientConfig(dir, append(contents, '\n'), syncClientConfig)
+	return publishClientConfig(dir, contents, syncClientConfig)
+}
+
+func marshalConfigJSON(value any, limit int) ([]byte, error) {
+	compact, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("marshal JSON: %w", err)
+	}
+	if len(compact) >= limit {
+		return nil, fmt.Errorf("JSON with trailing newline exceeds %d bytes", limit)
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, compact, "", "  "); err != nil {
+		return nil, fmt.Errorf("indent JSON: %w", err)
+	}
+	if pretty.Len() < limit {
+		return append(pretty.Bytes(), '\n'), nil
+	}
+	return append(compact, '\n'), nil
 }
 
 func sortHosts(hosts []HostRecord) {
