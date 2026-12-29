@@ -77,16 +77,15 @@ func TestHumanSessionSnapshotReplacement(t *testing.T) {
 	host := sessionCacheHost(t)
 	rows := sessionCacheRows(host, "human")
 	live := listMCPSessions(t, host, cacheLiveDial(host, rows[:1]))
-	if live.Envelope.Status != agentapi.StatusOK {
+	want, ok := live.Envelope.Data.(agentapi.SessionPage)
+	if !ok || live.Envelope.Status != agentapi.StatusOK || len(want.Sessions) != 1 || !want.Sessions[0].Hibernated {
 		t.Fatal(live)
 	}
 	assertCacheUnavailable(t, host)
 	offline := listMCPSessions(t, host, cacheOffline)
-	if offline.Envelope.Status != agentapi.StatusPartial || !reflect.DeepEqual(offline.Envelope.Data, agentapi.SessionPage{
-		HostID: host.ID, Freshness: agentapi.FreshnessCached,
-		Sessions: []agentapi.SessionSummary{agentSessionSummary(liveAgentSessionRows(rows)[0], true)},
-	}) {
-		t.Fatalf("offline human list = %+v", offline)
+	want.Freshness = agentapi.FreshnessCached
+	if offline.Envelope.Status != agentapi.StatusPartial || !reflect.DeepEqual(offline.Envelope.Data, want) {
+		t.Fatalf("offline human list = %+v, want %+v", offline, want)
 	}
 	empty := listMCPSessions(t, host, cacheLiveDial(host, nil))
 	if empty.Envelope.Status != agentapi.StatusOK || !listMCPSessions(t, host, cacheOffline).IsError {
@@ -95,8 +94,9 @@ func TestHumanSessionSnapshotReplacement(t *testing.T) {
 }
 
 func TestAgentLocalSessionListExcludesPipes(t *testing.T) {
-	setupLocalCommandTest(t)
-	state := os.Getenv("MESH_STATE_DIR")
+	state := compactSocketTempDir(t)
+	t.Setenv("MESH_STATE_DIR", state)
+	t.Setenv("MESH_CONFIG_DIR", t.TempDir())
 	owner, _, err := identity.LoadOrCreate(state)
 	if err != nil {
 		t.Fatal(err)
@@ -124,4 +124,6 @@ func TestAgentLocalSessionListExcludesPipes(t *testing.T) {
 	if len(page.Sessions) != 1 || page.Sessions[0].ID != "9K3D" || page.Sessions[0].State != worker.StateDetached {
 		t.Fatalf("local terminals = %+v, want only the detached PTY", page.Sessions)
 	}
+	stdout, stderr, err := executeCommand(t, Dependencies{}, "session", "inspect", "7K3D", "--host", owner.ID, "--json")
+	assertAgentSessionFailure(t, stdout, stderr, err, agentSessionsInspect, "session.not_found", 1)
 }

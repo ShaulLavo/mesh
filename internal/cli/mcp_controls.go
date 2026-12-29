@@ -629,24 +629,10 @@ func (c *mcpControls) loadSessions(ctx context.Context, host HostRecord, operati
 		}
 		return agentSessionSnapshot{rows: liveAgentSessionRows(localPersonSessions(rows)), freshness: agentapi.FreshnessLive}, nil
 	}
-	return c.app.loadAgentRemoteSessionsBy(ctx, host, operation, c.listRemoteSessions)
-}
-
-func (c *mcpControls) listRemoteSessions(ctx context.Context, host HostRecord) ([]protocol.SessionInfo, error) {
-	response, _, err := c.pool.ExchangeShort(ctx, host, protocol.Control{Type: protocol.TypeList, Lean: true, HumanSessionOnly: true})
-	if err != nil {
-		return nil, err
-	}
-	if response.Type == protocol.TypeError {
-		return nil, daemonResponseError("session list", response.Message, response.ErrorCode)
-	}
-	if response.Type != protocol.TypeListed {
-		return nil, errors.New("host returned an unexpected session-list response")
-	}
-	if err := validateAgentSessionRows(host.ID, response.Sessions); err != nil {
-		return nil, err
-	}
-	return response.Sessions, nil
+	return humanView.loadRemoteSessions(ctx, host, operation, func(ctx context.Context, host HostRecord, request protocol.Control) (protocol.Control, error) {
+		response, _, err := c.pool.ExchangeShort(ctx, host, request)
+		return response, err
+	})
 }
 
 func hostDisplayName(host HostRecord, info protocol.HostInfo) string {

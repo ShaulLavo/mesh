@@ -140,7 +140,7 @@ func readLocalSession(dir string) (Session, bool) {
 		return Session{}, false
 	}
 	meta, err := worker.ReadMeta(dir)
-	if err != nil || meta.Reservation != nil && meta.Reservation.Purpose.IsPipe() {
+	if err != nil || !meta.HasTerminal() {
 		return Session{}, false
 	}
 	liveness := probeLiveness(dir, &meta)

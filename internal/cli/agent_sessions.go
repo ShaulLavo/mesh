@@ -288,22 +288,18 @@ func (a *application) loadAgentSessions(ctx context.Context, host HostRecord, op
 		}
 		return agentSessionSnapshot{rows: liveAgentSessionRows(rows), freshness: agentapi.FreshnessLive}, nil
 	}
-	return a.loadAgentRemoteSessions(ctx, host, operation)
+	return accountView.loadRemoteSessions(ctx, host, operation, a.exchangeAgentControl)
 }
 
-func (a *application) loadAgentRemoteSessions(ctx context.Context, host HostRecord, operation string) (agentSessionSnapshot, error) {
-	return a.loadAgentRemoteSessionsBy(ctx, host, operation, func(ctx context.Context, host HostRecord) ([]protocol.SessionInfo, error) {
-		return listAgentSessions(ctx, host, a.dependencies.DialPassive)
-	})
-}
+type sessionListExchange func(context.Context, HostRecord, protocol.Control) (protocol.Control, error)
 
-func (a *application) loadAgentRemoteSessionsBy(ctx context.Context, host HostRecord, operation string, list func(context.Context, HostRecord) ([]protocol.SessionInfo, error)) (agentSessionSnapshot, error) {
+func (view sessionView) loadRemoteSessions(ctx context.Context, host HostRecord, operation string, exchange sessionListExchange) (agentSessionSnapshot, error) {
 	cache, cacheErr := openAgentCatalogCache(ctx)
 	if cache == nil {
 		cache = &SQLiteCatalogCache{}
 	}
 	defer cache.Close() //nolint:errcheck // read errors are reported separately
-	stored, readErr := cache.LoadObserved(ctx, host)
+	stored, readErr := cache.loadObserved(ctx, host, view)
 	cached, withheld := cachedAgentSessionRows(stored)
 	if readErr == nil {
 		readErr = validateCachedAgentSessions(host.ID, cached)
@@ -311,7 +307,7 @@ func (a *application) loadAgentRemoteSessionsBy(ctx context.Context, host HostRe
 	if readErr != nil {
 		cached = nil
 	}
-	rows, err := list(ctx, host)
+	rows, err := view.listAgentSessions(ctx, host, exchange)
 	if err != nil {
 		failure := agentError(err, operation, host.ID, agentapi.HostUnreachable)
 		if failure.Code != agentapi.HostUnreachable || len(cached) == 0 {
@@ -324,7 +320,7 @@ func (a *application) loadAgentRemoteSessionsBy(ctx context.Context, host HostRe
 		return snapshot, nil
 	}
 	snapshot := agentSessionSnapshot{rows: liveAgentSessionRows(rows), freshness: agentapi.FreshnessLive}
-	_, saveErr := cache.SaveObserved(ctx, host, rows)
+	_, saveErr := cache.saveSessions(ctx, host, view, rows)
 	if err := errors.Join(cacheErr, readErr, saveErr); err != nil {
 		snapshot.errors = append(snapshot.errors, agentError(err, operation, host.ID, agentapi.StateUnavailable))
 	}
@@ -359,17 +355,8 @@ func validateCachedAgentSessions(hostID string, rows []agentSessionRow) error {
 	return nil
 }
 
-func listAgentSessions(ctx context.Context, host HostRecord, dial HostDialer) ([]protocol.SessionInfo, error) {
-	conn, _, err := openAgentHostInfo(ctx, host, dial)
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close() //nolint:errcheck // read result takes precedence
-	requestID, err := newDaemonRequestID()
-	if err != nil {
-		return nil, err
-	}
-	response, err := controlRequest(ctx, conn, protocol.Control{Type: protocol.TypeList, RequestID: requestID, Lean: true})
+func (view sessionView) listAgentSessions(ctx context.Context, host HostRecord, exchange sessionListExchange) ([]protocol.SessionInfo, error) {
+	response, err := exchange(ctx, host, protocol.Control{Type: protocol.TypeList, Lean: true, HumanSessionOnly: view == humanView})
 	if err != nil {
 		return nil, err
 	}
@@ -596,6 +583,9 @@ func readAgentLocalSession(ctx context.Context, dir string) (Session, bool, erro
 	meta, err := worker.ReadMeta(dir)
 	if err != nil {
 		return Session{}, false, fmt.Errorf("read passive session metadata: %w", err)
+	}
+	if !meta.HasTerminal() {
+		return Session{}, false, nil
 	}
 	if meta.ID != filepath.Base(dir) {
 		return Session{}, false, errors.New("session metadata belongs to a different directory")

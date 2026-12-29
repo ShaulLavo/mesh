@@ -227,7 +227,7 @@ func (c *Catalog) scan(ctx context.Context) ([]storage.Session, error) {
 			observed = append(observed, quarantined)
 			continue
 		}
-		if meta.Reservation != nil && meta.Reservation.Purpose.IsPipe() {
+		if !meta.HasTerminal() {
 			continue
 		}
 		// A record that decodes but contradicts itself is not a torn write; it

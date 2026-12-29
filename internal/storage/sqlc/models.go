@@ -10,6 +10,60 @@ type AppName struct {
 	Active   int64
 }
 
+type AppRegistryApp struct {
+	Label         string
+	OwnerID       string
+	Kind          string
+	Status        string
+	Ready         int64
+	Revision      string
+	Generation    []byte
+	ExpiresAtMs   int64
+	WorkspaceJson string
+}
+
+type AppRegistryHostname struct {
+	Hostname string
+	OwnerID  string
+	AppLabel *string
+	Active   int64
+}
+
+type AppRegistryImport struct {
+	ID           int64
+	ImportedAtMs int64
+	SummaryJson  string
+}
+
+type AppRegistryLabel struct {
+	Label       string
+	OwnerID     *string
+	FinalStatus *string
+}
+
+type AppRegistryOwnerReceipt struct {
+	OwnerID    string
+	Sequence   []byte
+	RequestID  string
+	BodyDigest string
+	ResultJson string
+	ErrorText  string
+}
+
+type AppRegistryUpload struct {
+	UploadID     string
+	OwnerID      string
+	ExpiresAtMs  int64
+	RecipeDigest string
+	AppLabel     *string
+	StateJson    string
+}
+
+type CachedHumanSession struct {
+	HostID   string
+	Snapshot string
+}
+
 type CachedService struct {
 	HostID      string
 	PrivateName string
@@ -40,20 +94,6 @@ type Host struct {
 	MeshIdentity  string
 	TailscaleName *string
 	LastSeenAt    int64
-}
-
-type McpInstance struct {
-	ID        string
-	ServiceID string
-	Record    string
-}
-
-type McpService struct {
-	ID        string
-	Name      string
-	Revision  int64
-	Transport string
-	Record    string
 }
 
 type PrivateAppState struct {

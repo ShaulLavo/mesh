@@ -99,10 +99,10 @@ func TestCatalogWriteErrorsRemainVisible(t *testing.T) {
 	t.Cleanup(func() { _ = cache.Close() })
 	host := HostRecord{ID: "host-pc", MachineName: "pc", MeshIdentity: "original"}
 	old := protocol.SessionInfo{ID: "OLD1", HostID: host.ID, Command: []string{"sh"}, State: "detached", CreatedAt: time.Now().UTC()}
-	if _, err := cache.SaveObserved(t.Context(), host, []protocol.SessionInfo{old}); err != nil {
+	if _, err := cache.saveSessions(t.Context(), host, accountView, []protocol.SessionInfo{old}); err != nil {
 		t.Fatal(err)
 	}
-	before, err := cache.LoadObserved(t.Context(), host)
+	before, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestCatalogWriteErrorsRemainVisible(t *testing.T) {
 	if _, err := cache.Save(t.Context(), host, []protocol.SessionInfo{{HostID: "another-host"}}); err == nil {
 		t.Fatal("invalid host was skipped")
 	}
-	if _, err := cache.SaveObserved(t.Context(), host, []protocol.SessionInfo{old, old}); err == nil {
+	if _, err := cache.saveSessions(t.Context(), host, accountView, []protocol.SessionInfo{old, old}); err == nil {
 		t.Fatal("duplicate session was skipped")
 	}
 	if _, err := cache.SaveServices(t.Context(), host, "", []protocol.ServiceInfo{{Name: "invalid name"}}); err == nil {
@@ -119,7 +119,7 @@ func TestCatalogWriteErrorsRemainVisible(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := cache.SaveObserved(canceled, host, nil); !errors.Is(err, context.Canceled) {
+	if _, err := cache.saveSessions(canceled, host, accountView, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled write = %v", err)
 	}
 	release()
@@ -134,10 +134,10 @@ func TestCatalogWriteErrorsRemainVisible(t *testing.T) {
 	next := old
 	next.ID = "NEW1"
 	host.MeshIdentity = "replacement"
-	if _, err := cache.SaveObserved(t.Context(), host, []protocol.SessionInfo{next}); err == nil || !strings.Contains(err.Error(), "database is locked") {
+	if _, err := cache.saveSessions(t.Context(), host, accountView, []protocol.SessionInfo{next}); err == nil || !strings.Contains(err.Error(), "database is locked") {
 		t.Fatalf("non-BUSY transaction failure = %v", err)
 	}
-	after, err := cache.LoadObserved(t.Context(), host)
+	after, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatalf("failed transaction changed sessions or facts: %#v, %v", after, err)
 	}
@@ -169,10 +169,10 @@ func TestAgentSessionBusyCacheKeepsLiveObservation(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cache.Close() })
 	old := sessionCacheRows(host, "old")
-	if _, err := cache.SaveObserved(t.Context(), host, old); err != nil {
+	if _, err := cache.saveSessions(t.Context(), host, accountView, old); err != nil {
 		t.Fatal(err)
 	}
-	before, err := cache.LoadObserved(t.Context(), host)
+	before, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestAgentSessionBusyCacheKeepsLiveObservation(t *testing.T) {
 	if output := readLog(); !strings.Contains(output, "catalog cache: skipped busy sessions write") {
 		t.Fatalf("missing agent skip log: %q", output)
 	}
-	after, err := cache.LoadObserved(t.Context(), host)
+	after, err := cache.loadObserved(t.Context(), host, accountView)
 	if err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatalf("busy agent save changed offline rows: %#v, %v", after, err)
 	}
