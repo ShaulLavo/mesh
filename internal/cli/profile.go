@@ -7,7 +7,6 @@ import (
 	"math"
 	"time"
 
-	"encoding/json"
 	"errors"
 	"fmt"
 	meshdaemon "github.com/shaul/mesh/internal/daemon"
@@ -305,7 +304,7 @@ func editProfile(cmd *cobra.Command) error {
 
 func editProfileDocument(cmd *cobra.Command, state string, next hostprofile.Editable, limits hostprofile.Limits, save func(hostprofile.Editable) error) error {
 	editor := cmp.Or(os.Getenv("VISUAL"), os.Getenv("EDITOR"))
-	data, err := json.MarshalIndent(next, "", "  ")
+	data, err := marshalConfigJSON(next, limits.Encoded)
 	if err != nil {
 		return fmt.Errorf("encode editable profile: %w", err)
 	}

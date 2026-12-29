@@ -108,11 +108,11 @@ func withoutClientAliases(contents []byte) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("encode retained host records: %w", err)
 	}
 	object["hosts"] = encoded
-	next, err := json.MarshalIndent(object, "", "  ")
+	next, err := marshalConfigJSON(object, clientConfigLimit)
 	if err != nil {
 		return nil, false, fmt.Errorf("encode retired host config: %w", err)
 	}
-	return append(next, '\n'), true, nil
+	return next, true, nil
 }
 
 func removeHostAliases(hosts []map[string]json.RawMessage) (bool, error) {

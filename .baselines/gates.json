@@ -1181,16 +1181,6 @@
       "function": "reportAgentHook"
     },
     {
-      "key": "[\"golangci\",\"internal/cli/agent_setup.go\",\"gocognit\",\"func `mergeAgentHooks`\",\"mergeAgentHooks\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",
-      "gate": "golangci",
-      "file": "internal/cli/agent_setup.go",
-      "rule": "gocognit",
-      "text": "func `mergeAgentHooks`",
-      "function": "mergeAgentHooks"
-    },
-    {
       "key": "[\"golangci\",\"internal/cli/agent_setup.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func encoding/json.Marshal(v any) ([]byte, error)\",\"removeAgentHookCommands\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",

@@ -148,16 +148,24 @@ func mergeAgentHooks(current, fragment []byte, remove bool) ([]byte, error) {
 		}
 		hooks[event] = merged
 	}
-	encoded, err := json.Marshal(hooks)
-	if err != nil {
-		return nil, fmt.Errorf("encode provider hooks: %w", err)
-	}
-	settings["hooks"] = encoded
+	return encodeAgentSettings(settings, hooks)
+}
+
+func encodeAgentSettings(settings map[string]json.RawMessage, hooks map[string][]json.RawMessage) ([]byte, error) {
 	if len(hooks) == 0 {
 		delete(settings, "hooks")
+	} else {
+		encoded, err := json.Marshal(hooks)
+		if err != nil {
+			return nil, fmt.Errorf("encode provider hooks: %w", err)
+		}
+		settings["hooks"] = encoded
 	}
-	result, err := json.MarshalIndent(settings, "", "  ")
-	return append(result, '\n'), err
+	data, err := marshalConfigJSON(settings, maximumAgentSettingsBytes)
+	if err != nil {
+		return nil, fmt.Errorf("encode provider settings: %w", err)
+	}
+	return data, nil
 }
 
 func mergeAgentHookEvent(current, additions []json.RawMessage, remove bool) ([]json.RawMessage, error) {
