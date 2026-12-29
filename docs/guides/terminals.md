@@ -38,22 +38,27 @@ shell mesh --window
 
 ## Resume your work
 
-Open a window to see detached sessions on this machine, with the newest selected.
+Open a window to see local sessions. The compact prompt and the full picker
+list sessions by latest activity, newest first. Mesh counts creation, attachment,
+saved output, and checkpoints. The prompt selects the most recently active
+detached or interrupted session. If none is available, Mesh starts a fresh shell.
+
 The prompt reads local session files and Unix sockets without waiting for the
 daemon's session list or a remote host.
 
 - Press `enter` to resume the selected session, or `1` through `9` to pick a row.
 - Press `n` to start a fresh shell.
-- Press `l` to open the full picker, with this machine first and remote hosts below.
+- Press `l` to open the host list, with this machine first and remote hosts below.
+- Pick a session marked **in use** to open the full picker on that session.
+  Check the highlighted row, then press `enter` to **take over**. This disconnects
+  the other window. If the session disappears before the picker opens, Mesh
+  shows the host list.
 - Select an interrupted session and press `enter` to recover a shell in its saved
-	directory, or reconnect to its exact saved remote target. Saved previews read
-	**Previous output** with the checkpoint time. Press `s` to request a local
-	shell instead of the remote target. Press `x` to forget an interrupted session.
-- Press `l` for the full picker. Press `c` there to explicitly restart the recorded
-	command. Exited sessions and previous attempts remain in the full picker.
-
-Attached sessions appear last and are never selected automatically. To use one,
-open the full picker and choose its explicit `take over` action.
+  directory, or reconnect to its exact saved remote target. Saved previews read
+  **Previous output** with the checkpoint time. Press `s` to request a local
+  shell. Press `x` to forget an interrupted session.
+- To restart a recorded command, press `l`, choose a host, select the session,
+  and press `c`. The full picker includes exited sessions and previous attempts.
 
 To resume without a prompt, add `--take` to your terminal command:
 
