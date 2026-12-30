@@ -73,6 +73,7 @@ func TestSleepInhibitorPreservesLeaseAfterInconclusiveProbe(t *testing.T) {
 		t.Fatal(err)
 	}
 	probeErr = errors.New("socket probe timed out")
+	catalog.workers = fixedWorkers(worker.LifeRunning, "")
 	if err := catalog.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}

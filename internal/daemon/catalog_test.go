@@ -444,8 +444,8 @@ func TestCatalogAcceptsAnExitBeforeItsCreation(t *testing.T) {
 }
 
 // A record that contradicts itself says nothing about the sessions next to it.
-// It is quarantined like a torn one, stays the same from scan to scan, and can
-// be removed.
+// Once its worker is gone the session is interrupted like one with a torn
+// record, stays the same from scan to scan, and can be removed.
 func TestCatalogQuarantinesContradictoryMetadata(t *testing.T) {
 	code := 0
 	for name, contradict := range map[string]func(*worker.Meta){
@@ -482,10 +482,15 @@ func testCatalogQuarantinesContradiction(t *testing.T, contradict func(*worker.M
 		SessionsDir: sessionsDir,
 		Host:        catalogTestHost(catalogTestTime),
 		Store:       store,
-		Probe:       probeFunc(func(context.Context, string) error { return nil }),
-		BootID:      func() string { return "boot-a" },
-		Now:         func() time.Time { return now },
-		OnChange:    func(diff SessionDiff) { changed += len(diff.Added) + len(diff.Changed) },
+		Probe: probeFunc(func(_ context.Context, socket string) error {
+			if filepath.Base(filepath.Dir(socket)) == "BR0K" {
+				return syscall.ECONNREFUSED
+			}
+			return nil
+		}),
+		BootID:   func() string { return "boot-a" },
+		Now:      func() time.Time { return now },
+		OnChange: func(diff SessionDiff) { changed += len(diff.Added) + len(diff.Changed) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -589,6 +594,19 @@ func (s *catalogStoreStub) ListHostSessions(context.Context, storage.HostID) ([]
 func (s *catalogStoreStub) GetSession(_ context.Context, hostID storage.HostID, sessionID storage.SessionID) (storage.Session, error) {
 	s.getCalls++
 	return storage.Session{HostID: hostID, ID: sessionID}, nil
+}
+
+type fixedWorkerTable struct {
+	life  worker.SessionLife
+	doubt string
+}
+
+func (f fixedWorkerTable) Session(string, session.CommandProcess) (worker.SessionLife, string) {
+	return f.life, f.doubt
+}
+
+func fixedWorkers(life worker.SessionLife, doubt string) func() WorkerTable {
+	return func() WorkerTable { return fixedWorkerTable{life: life, doubt: doubt} }
 }
 
 func newCatalogForTest(t *testing.T, sessionsDir string, store CatalogStore, probe WorkerProbe, bootID func() string) *Catalog {
@@ -786,6 +804,7 @@ func TestCatalogKeepsASessionWhoseProbeIsInconclusive(t *testing.T) {
 		}
 		return nil
 	}), func() string { return "boot-a" })
+	catalog.workers = fixedWorkers(worker.LifeRunning, "")
 
 	if err := catalog.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile() error = %v; one silent worker must not stop the daemon", err)

@@ -1254,7 +1254,7 @@ func (v listView) shows(row protocol.SessionInfo) bool {
 		return true
 	}
 	switch displayState(row) {
-	case worker.StateRunning, worker.StateDetached, stateHibernated:
+	case worker.StateRunning, worker.StateDetached, stateHibernated, stateUnknown:
 		return true
 	}
 	return false
@@ -1927,6 +1927,7 @@ func localSessionRowsMeasured(memory procmem.Table) ([]protocol.SessionInfo, err
 			CreatedAt:      current.CreatedAt,
 			LastAttachedAt: cloneTime(current.LastAttachedAt),
 			DetachedAt:     cloneTime(current.DetachedAt),
+			UnknownReason:  current.UnknownReason,
 		}
 		if current.ExitCode != nil {
 			code := *current.ExitCode

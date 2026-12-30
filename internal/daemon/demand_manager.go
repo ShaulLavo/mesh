@@ -456,8 +456,9 @@ func (m *demandManager) supervise() {
 		return
 	}
 	for _, route := range retiring {
-		route.settleUnlaunched()
-		m.retireRoute(route)
+		if route.settleUnlaunched() {
+			m.retireRoute(route)
+		}
 	}
 	for _, route := range routes {
 		route.settleUnlaunched()

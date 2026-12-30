@@ -46,6 +46,8 @@ func (s *runtimeSessions) reserveLabelled(context.Context) (session.Reservation,
 	}
 	return ref, nil
 }
+func (s *runtimeSessions) releaseReserved(session.Reservation) error  { return nil }
+func (s *runtimeSessions) neverLaunched(*storage.ServiceAttempt) bool { return false }
 func (s *runtimeSessions) startReserved(ctx context.Context, ref session.Reservation, service meshserve.Service) (session.CommandProcess, error) {
 	if s.beforeStart != nil {
 		s.beforeStart(ref, service)

@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -68,6 +69,11 @@ func (r RecoveryRuntime) Inspect(ctx context.Context, id string) (recovery.Sourc
 	}
 	if !unavailableRecoveryWorker(err) {
 		return recovery.Source{}, fmt.Errorf("session %s: worker liveness is inconclusive: %w", id, err)
+	}
+	// A refused connection alone does not show that the worker is gone, and a
+	// replacement must not start beside it.
+	if life, doubt := ObserveWorkers().Session(dir, meta.CommandProcess()); life != LifeGone {
+		return recovery.Source{}, fmt.Errorf("session %s may still run: %s", id, cmp.Or(doubt, "its worker does not answer"))
 	}
 	refreshed, err := ReadMeta(dir)
 	if err != nil {

@@ -178,25 +178,24 @@ type directoryRevision struct {
 	size     int64
 }
 
-// Recognition writers atomically replace files, changing their directory revision.
-func (c *Catalog) observeDirectory(entry os.DirEntry) error {
-	if c.onChange == nil {
-		return nil
-	}
+// observeDirectory returns the revision of one session directory. Recognition
+// writers atomically replace files, changing their directory's revision.
+func (c *Catalog) observeDirectory(entry os.DirEntry) (directoryRevision, error) {
 	info, err := entry.Info()
 	if err != nil {
-		return fmt.Errorf("daemon: observe session directory %s: %w", entry.Name(), err)
+		return directoryRevision{}, fmt.Errorf("daemon: observe session directory %s: %w", entry.Name(), err)
 	}
-	c.scannedMetadata[storage.SessionID(entry.Name())] = directoryRevision{modified: info.ModTime(), size: info.Size()}
-	return nil
+	revision := directoryRevision{modified: info.ModTime(), size: info.Size()}
+	c.scannedMetadata[storage.SessionID(entry.Name())] = revision
+	return revision, nil
 }
-func (c *Catalog) metadataChanges(rows map[storage.SessionID]storage.Session) []storage.SessionID {
+
+// metadataChanges returns the listed sessions whose directory or doubt changed
+// since the last scan.
+func (c *Catalog) metadataChanges(rows map[storage.SessionID]storage.Session, doubted []storage.SessionID) []storage.SessionID {
 	var changed []storage.SessionID
-	for _, id := range slices.Sorted(maps.Keys(c.scannedMetadata)) {
-		if _, exists := rows[id]; !exists {
-			continue
-		}
-		if c.metadata[id] != c.scannedMetadata[id] {
+	for _, id := range slices.Sorted(maps.Keys(rows)) {
+		if c.metadata[id] != c.scannedMetadata[id] || slices.Contains(doubted, id) {
 			changed = append(changed, id)
 		}
 	}
