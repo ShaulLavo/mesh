@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,11 @@ const wakeArmTimeout = 20 * time.Second
 // armed, so that a grant cannot promise more than the machine will do.
 func armWake(ctx context.Context, output io.Writer, arm bool) (wake.ArmState, bool, error) {
 	nic, err := wake.Discover(ctx)
+	if err != nil && !arm && wake.LeftSettings() {
+		// The wired NIC isn't in use now, but would wake again once it is.
+		state, err := armNIC(ctx, output, "", false)
+		return state, false, err
+	}
 	if err != nil {
 		// No wired NIC. The daemon reaches the same conclusion and says so;
 		// there is nothing to arm and nothing to warn about.
@@ -54,7 +60,8 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 	if arm {
 		verb = "arm"
 	}
-	if _, err := fmt.Fprintf(output, "Configuring wake on %s needs root.\n", mac); err != nil {
+	target := cmp.Or(mac, "this machine")
+	if _, err := fmt.Fprintf(output, "Configuring wake on %s needs root.\n", target); err != nil {
 		return wake.ArmState{}, err
 	}
 	stdout := &bytes.Buffer{}
@@ -63,7 +70,7 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 	command.Stdout = stdout
 	command.Stderr = output
 	if err := command.Run(); err != nil {
-		return wake.ArmState{}, fmt.Errorf("%s wake on %s: %w", verb, mac, err)
+		return wake.ArmState{}, fmt.Errorf("%s wake on %s: %w", verb, target, err)
 	}
 	var state wake.ArmState
 	if err := json.Unmarshal(stdout.Bytes(), &state); err != nil {
@@ -72,31 +79,32 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 	return state, nil
 }
 
+// nicControls are the two halves of the privileged work on the NIC.
+type nicControls struct {
+	arm, disarm func(ctx context.Context, mac string) (wake.ArmState, error)
+}
+
 // armWakeCommand is the privileged half of "wake allow" and "wake deny". It is
 // hidden because operators run the visible commands; this is what those re-run
 // under sudo.
-func armWakeCommand(arm bool) *cobra.Command {
-	verb, short, configure := "arm", "Enable wake on magic packet for this host's wired NIC", wake.Arm
+func armWakeCommand(arm bool, controls nicControls) *cobra.Command {
+	verb, short, configure := "arm", "Enable wake on magic packet for this host's wired NIC", controls.arm
 	if !arm {
-		verb, short, configure = "disarm", "Disable wake on magic packet for this host's wired NIC", wake.Disarm
+		verb, short, configure = "disarm", "Disable wake on magic packet for this host's wired NIC", controls.disarm
 	}
-	return privilegedWakeCommand(verb, short, configure)
-}
-
-func privilegedWakeCommand(verb, short string, configure func(context.Context, string) (wake.ArmState, error)) *cobra.Command {
 	var mac string
 	var emitJSON bool
 	command := &cobra.Command{
 		Use: verb, Short: short, Args: cobra.NoArgs, Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if mac == "" {
+			if arm && mac == "" {
 				return errors.New("--mac is required")
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), wakeArmTimeout)
 			defer cancel()
 			state, err := configure(ctx, mac)
 			if err != nil {
-				return err
+				return errors.Join(printWakeNotes(cmd.ErrOrStderr(), state), err)
 			}
 			if emitJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
@@ -107,7 +115,7 @@ func privilegedWakeCommand(verb, short string, configure func(context.Context, s
 			return printWakeNotes(cmd.ErrOrStderr(), state)
 		},
 	}
-	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure")
+	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure; without it, disarm only takes back what Mesh keeps across restarts")
 	command.Flags().BoolVar(&emitJSON, "json", false, "Print the resulting NIC state as JSON")
 	return command
 }

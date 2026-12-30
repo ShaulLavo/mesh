@@ -55,20 +55,35 @@ All other settings stay in their own files, including those that name the card.
 - This needs systemd 248 or newer. On an older one, or when no `.link` file
   applies to the card, Mesh writes nothing. Waking then lasts until the next
   restart, and the command says so.
+- Mesh changes or removes this file only while it holds exactly what Mesh wrote. If
+  you edit it, or put a link in its place, it stays as it is. The command fails if
+  waking is then not set as you asked.
+- A drop-in that systemd reads later can override the setting. Mesh then names
+  that file and says that waking doesn't last.
 - A `.link` file can apply to several cards. The setting then turns on waking for
   all of them from the next restart, and Mesh names the others. `mesh wake deny`
   turns it off for all of them.
 - For interfaces that cannot wake a machine, such as bridges and tunnels, systemd
   logs `Could not set WakeOnLan to magic, ignoring`. This is harmless.
 
-Earlier versions wrote a file of their own,
-`/etc/systemd/network/90-mesh-wake.link`. It replaced the file that applied to the
-card, so the card could lose its usual name. Mesh removes it only when systemd 256
-or newer confirms that the card keeps the name it has now, and only when the file
-holds nothing that you added. Otherwise Mesh leaves it, says why and tells you what
-to do. If a machine runs as `eth0` because of that file, for example, deleting it
-gives the card its usual name back at the next restart. Do that while you can also
-reach the machine another way, because network settings for `eth0` stop applying.
+### The file of earlier versions
+
+Earlier versions wrote `/etc/systemd/network/90-mesh-wake.link`. It replaces the
+file that applied to the card before, and the card may have its present name, such
+as `eth0`, only because of it. Mesh never changes or removes this file. While it is
+there, it keeps waking on. `mesh wake deny` overrides it with a drop-in that says
+`WakeOnLan=off`.
+
+systemd before 248 doesn't read that drop-in. There `mesh wake deny` turns waking
+off until the next restart and fails. Delete the line `WakeOnLan=magic` from the
+file to keep it off.
+
+To remove the file:
+
+1. Make sure that you can reach the machine another way.
+2. Check that no network setting depends on the card's present name. It can change.
+3. Delete the file and restart.
+4. Run `mesh wake allow` again.
 
 ## Sleep and sessions
 

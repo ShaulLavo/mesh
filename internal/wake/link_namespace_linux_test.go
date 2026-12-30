@@ -1,8 +1,6 @@
 package wake
 
 import (
-	"context"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,21 +16,23 @@ const (
 	// namespaceTest turns on the test that asks the machine's own systemd.
 	namespaceTest = "MESH_TEST_WAKE_NAMESPACE"
 	insideTest    = "inside"
-	systemLinkDir = "/etc/systemd/network"
+	// dryRunVersion is the first release whose "udevadm test-builtin" changes
+	// nothing on the card.
+	dryRunVersion = 256
 )
 
-// This asks the real systemd about a real card and changes neither: the files
-// lie in a memory filesystem that only a private mount namespace sees.
-func TestSystemdAppliesTheDropInToARealCard(t *testing.T) {
+// Mesh reads drop-ins in the order that systemd uses. This compares both for a
+// real card. It changes neither card nor files: the files lie in memory
+// filesystems that only a private mount namespace sees.
+func TestSystemdReadsTheSameDropIns(t *testing.T) {
 	switch os.Getenv(namespaceTest) {
 	case "":
-		t.Skipf("set %s=1 on a machine with systemd %d or newer and a renamed network card", namespaceTest, dryRunVersion)
+		t.Skipf("set %s=1 on a machine with systemd %d or newer and a wired card", namespaceTest, dryRunVersion)
 	case insideTest:
-		runNamespaceCases(t)
+		compareDropIns(t)
 		return
 	}
-	before := listLinkDir(t)
-	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSystemdAppliesTheDropInToARealCard$", "-test.v") //nolint:gosec // this test binary
+	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSystemdReadsTheSameDropIns$", "-test.v") //nolint:gosec // this test binary
 	command.Env = append(os.Environ(), namespaceTest+"="+insideTest)
 	command.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  unix.CLONE_NEWUSER | unix.CLONE_NEWNS,
@@ -44,114 +44,79 @@ func TestSystemdAppliesTheDropInToARealCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after := listLinkDir(t); after != before {
-		t.Fatalf("%s changed from %q to %q", systemLinkDir, before, after)
-	}
 }
 
-func listLinkDir(t *testing.T) string {
+func compareDropIns(t *testing.T) {
+	version, err := systemdVersion(t.Context())
+	if err != nil || version < dryRunVersion {
+		t.Fatalf("systemd %d, %v; asking it would change the card", version, err)
+	}
+	links := systemLinkFiles()
+	card, mac := wiredCard(t)
+	// /run/systemd/network often doesn't exist, so its parent is covered.
+	for _, dir := range []string{links.dirs[0], filepath.Dir(links.dirs[1])} {
+		if err := unix.Mount("tmpfs", dir, "tmpfs", 0, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := askedLinkFile(t, card)
+	extra := filepath.Base(file.path) + ".d/"
+	writeFixture(t, filepath.Join(links.dirs[0], extra+dropInFile), wakeOnContents)
+	writeFixture(t, filepath.Join(links.dirs[0], extra+"99-both.conf"), "[Link]\nMTUBytes=1500\n")
+	writeFixture(t, filepath.Join(links.dirs[1], extra+"99-both.conf"), "[Link]\nWakeOnLan=off\n")
+	writeFixture(t, filepath.Join(links.dirs[1], extra+"10-first.conf"), "[Link]\nWakeOnLan=off\n")
+	writeFixture(t, filepath.Join(links.dirs[1], extra+".hidden.conf"), "[Link]\nWakeOnLan=off\n")
+	requireSameDropIns(t, links, card, file.path)
+
+	writeFixture(t, links.oldPath(), "[Match]\nMACAddress="+mac+"\n\n[Link]\nWakeOnLan=magic\n")
+	writeFixture(t, links.dropInPath(links.oldPath()), wakeOffContents)
+	requireSameDropIns(t, links, card, links.oldPath())
+}
+
+type askedFile struct {
+	path    string
+	dropIns []string
+}
+
+func askedLinkFile(t *testing.T, card string) askedFile {
 	t.Helper()
-	entries, err := os.ReadDir(systemLinkDir)
+	output, err := runCommand(t.Context(), "udevadm", "test-builtin", "--action=add", "net_setup_link", filepath.Join(networkClass, card))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, entry := range entries {
-		names = append(names, entry.Name())
+	return askedFile{
+		path:    outputValue(output, "ID_NET_LINK_FILE"),
+		dropIns: strings.Split(outputValue(output, "ID_NET_LINK_FILE_DROPINS"), ":"),
 	}
-	return strings.Join(names, " ")
 }
 
-func renamedCard(t *testing.T) (device, mac string) {
+func requireSameDropIns(t *testing.T, links *linkFiles, card, file string) {
+	t.Helper()
+	asked := askedLinkFile(t, card)
+	own := links.dropInsOf(file)
+	t.Logf("systemd: %+v", asked)
+	if asked.path != file || !slices.Equal(asked.dropIns, own) {
+		t.Fatalf("systemd reads %+v, Mesh reads %s with %q", asked, file, own)
+	}
+}
+
+func wiredCard(t *testing.T) (card, mac string) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(networkClass, "*", "device"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range paths {
-		card := filepath.Dir(path)
-		assigned, _ := os.ReadFile(filepath.Join(card, "name_assign_type")) //nolint:gosec // sysfs
-		_, wireless := os.Stat(filepath.Join(card, "wireless"))
-		if strings.TrimSpace(string(assigned)) != nameChanged || wireless == nil {
+		dir := filepath.Dir(path)
+		if _, err := os.Stat(filepath.Join(dir, "wireless")); err == nil {
 			continue
 		}
-		address, err := os.ReadFile(filepath.Join(card, "address")) //nolint:gosec // sysfs
+		address, err := os.ReadFile(filepath.Join(dir, "address")) //nolint:gosec // sysfs
 		if err != nil {
 			t.Fatal(err)
 		}
-		return filepath.Base(card), strings.TrimSpace(string(address))
+		return filepath.Base(dir), strings.TrimSpace(string(address))
 	}
-	t.Fatal("this machine has no wired card that udev renamed")
+	t.Fatal("this machine has no wired card")
 	return "", ""
-}
-
-func runNamespaceCases(t *testing.T) {
-	device, mac := renamedCard(t)
-	old := func(settings string) string {
-		return "[Match]\nMACAddress=" + mac + "\n\n[Link]\n" + settings + "WakeOnLan=magic\n"
-	}
-	own := func(settings string) string { return "[Match]\nMACAddress=" + mac + "\n\n[Link]\n" + settings }
-	const later = "95-own.link"
-	for _, test := range []struct {
-		name      string
-		files     map[string]string
-		wantName  string
-		wantFiles string
-		wantNote  string
-	}{
-		{"nothing there", nil, device, "99-default.link.d/90-mesh-wake.conf", ""},
-		{"old file, same name", map[string]string{oldLinkFile: old("")}, device, "99-default.link.d/90-mesh-wake.conf", ""},
-		{"old file, other name", map[string]string{oldLinkFile: old(""), later: own("Name=mesh9\n")}, "", oldLinkFile + " " + later, "would be named mesh9"},
-		{"old file, name not told", map[string]string{oldLinkFile: old(""), later: own("Description=none\n")}, "", oldLinkFile + " " + later, "doesn't tell which name"},
-		{"old file, edited by hand", map[string]string{oldLinkFile: old("Name=mesh8\n")}, "mesh8", oldLinkFile, "Name=mesh8"},
-		{"own drop-in with a name", map[string]string{"99-default.link.d/name.conf": "[Link]\nNamePolicy=\nName=mesh7\n"}, "mesh7", "99-default.link.d/90-mesh-wake.conf 99-default.link.d/name.conf", ""},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := unix.Mount("tmpfs", systemLinkDir, "tmpfs", 0, ""); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				if err := unix.Unmount(systemLinkDir, unix.MNT_DETACH); err != nil {
-					t.Error(err)
-				}
-			}()
-			for path, contents := range test.files {
-				writeFixture(t, filepath.Join(systemLinkDir, path), contents)
-			}
-			checkRealCard(t, device, mac, test.wantName, test.wantFiles, test.wantNote)
-		})
-	}
-}
-
-func checkRealCard(t *testing.T, device, mac, wantName, wantFiles, wantNote string) {
-	t.Helper()
-	links := systemLinkFiles()
-	links.reload = func(context.Context) error { return nil }
-	for range 2 {
-		notes, err := links.persist(t.Context(), device)
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := strings.Join(notes, "\n")
-		if (wantNote == "") != (text == "") || !strings.Contains(text, wantNote) {
-			t.Fatalf("notes = %q, want %q", text, wantNote)
-		}
-		if got := sortedFiles(t); got != wantFiles {
-			t.Fatalf("files = %q, want %q", got, wantFiles)
-		}
-	}
-	lasts, err := links.persists(t.Context(), mac, device)
-	if err != nil || !lasts {
-		t.Fatalf("lasts=%t, %v; want true", lasts, err)
-	}
-	link, err := links.atBoot(t.Context(), device, "")
-	if err != nil || link.name != wantName {
-		t.Fatalf("at boot = %+v, %v; want name %q", link, err, wantName)
-	}
-	t.Logf("systemd: %+v", link)
-}
-
-func sortedFiles(t *testing.T) string {
-	t.Helper()
-	return strings.Join(slices.Sorted(maps.Keys(readFiles(t, systemLinkDir))), " ")
 }

@@ -185,11 +185,10 @@ func (a *application) configureWake(cmd *cobra.Command, allowed bool) error {
 	}
 	rememberWakeGrant(ctx, response.WakeGrant)
 	if !allowed {
-		if err := a.disarmRevoked(cmd); err != nil {
+		if _, err = fmt.Fprintln(cmd.OutOrStdout(), "Wake permission disabled on this host"); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Wake permission disabled on this host")
-		return err
+		return a.disarmRevoked(cmd)
 	}
 	if !wired || response.WakeGrant == nil || !response.WakeGrant.Enabled || response.WakeGrant.NIC == nil {
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Wake permission saved; waking is unavailable until a wired network is discovered")
@@ -202,12 +201,15 @@ func (a *application) configureWake(cmd *cobra.Command, allowed bool) error {
 	return err
 }
 
-// disarmRevoked turns waking off once its permission is gone. Leaving the NIC
-// armed is untidy but never unsafe, so a failure must not fail the command.
+// disarmRevoked turns waking off once its permission is gone. A card that still
+// wakes is not unsafe then, but it isn't what the user asked for.
 func (a *application) disarmRevoked(cmd *cobra.Command) error {
 	state, _, err := a.dependencies.ArmWake(cmd.Context(), cmd.ErrOrStderr(), false)
-	if err != nil {
-		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: wake permission is revoked, but the NIC stayed armed: %v\n", err)
+	if notesErr := printWakeNotes(cmd.ErrOrStderr(), state); notesErr != nil {
+		return notesErr
 	}
-	return printWakeNotes(cmd.ErrOrStderr(), state)
+	if err != nil {
+		return fmt.Errorf("wake permission is revoked, but waking isn't turned off: %w", err)
+	}
+	return nil
 }

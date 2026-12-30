@@ -1096,7 +1096,8 @@ func (a *application) wakeCommand() *cobra.Command {
 			return err
 		},
 	}
-	command.AddCommand(a.configureWakeCommand(true), a.configureWakeCommand(false), armWakeCommand(true), armWakeCommand(false))
+	controls := nicControls{arm: wake.Arm, disarm: wake.Disarm}
+	command.AddCommand(a.configureWakeCommand(true), a.configureWakeCommand(false), armWakeCommand(true, controls), armWakeCommand(false, controls))
 	return command
 }
 

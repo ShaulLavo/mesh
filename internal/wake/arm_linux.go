@@ -44,7 +44,7 @@ func Inspect(ctx context.Context, mac string) (ArmState, error) {
 	state.Supported = info.Supported&unix.WAKE_MAGIC != 0
 	state.Armed = info.Wolopts&unix.WAKE_MAGIC != 0
 	state.Firmware = firmwareWakeState(device)
-	state.Persisted, err = systemLinkFiles().persists(ctx, mac, device)
+	state.Persisted, err = systemLinkFiles().lasts(ctx, device)
 	if err != nil {
 		return state, err
 	}
@@ -97,7 +97,7 @@ func Arm(ctx context.Context, mac string) (ArmState, error) {
 			return state, err
 		}
 	}
-	notes, err := systemLinkFiles().persist(ctx, state.Device)
+	notes, err := systemLinkFiles().allow(ctx, state.Device)
 	if err != nil {
 		return state, err
 	}
@@ -115,40 +115,29 @@ func Arm(ctx context.Context, mac string) (ArmState, error) {
 }
 
 // Disarm reverses Arm, also for the other cards Arm reached. It is safe to run
-// twice.
+// twice. Without a card that has this MAC, or without a MAC, it still takes back
+// what lasts across restarts.
 func Disarm(ctx context.Context, mac string) (ArmState, error) {
-	// The NIC may be gone entirely. What lasts across restarts still has to go.
 	device, missing := deviceForMAC(mac)
-	others, notes, err := systemLinkFiles().forget(ctx, device)
-	if err != nil {
-		return ArmState{Device: device, Notes: notes}, err
+	notes, err := systemLinkFiles().deny(ctx, device)
+	state := ArmState{Device: device, Notes: notes}
+	if err != nil || missing != nil {
+		return state, err
 	}
-	for _, other := range others {
-		if err := clearWOL(other); err != nil {
-			return ArmState{Device: device, Notes: notes}, err
-		}
-	}
-	if len(others) != 0 {
-		notes = append(notes, fmt.Sprintf("Waking is off for %s too.", strings.Join(others, ", ")))
-	}
-	if missing != nil {
-		return ArmState{Notes: notes}, nil //nolint:nilerr // an absent NIC has nothing left to turn off
-	}
-	if err := clearWOL(device); err != nil {
-		return ArmState{Device: device, Notes: notes}, err
-	}
-	state, err := Inspect(ctx, mac)
+	state, err = Inspect(ctx, mac)
 	state.Notes = notes
 	return state, err
 }
 
+// clearWOL leaves a card without wake support alone.
 func clearWOL(device string) error {
 	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
-	if err := ethtoolWOL(device, &info); err != nil {
-		return err
-	}
-	if info.Wolopts&unix.WAKE_MAGIC == 0 {
+	err := ethtoolWOL(device, &info)
+	if errors.Is(err, ErrArmUnsupported) || err == nil && info.Wolopts&unix.WAKE_MAGIC == 0 {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 	return setWOL(device, info.Wolopts&^unix.WAKE_MAGIC)
 }

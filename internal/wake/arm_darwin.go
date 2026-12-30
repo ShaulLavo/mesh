@@ -74,3 +74,7 @@ func pmsetValue(contents []byte, key string) (string, bool) {
 	}
 	return "", false
 }
+
+// LeftSettings is always false: macOS keeps one wake setting for the whole
+// machine, which Disarm reads and changes itself.
+func LeftSettings() bool { return false }
