@@ -73,12 +73,7 @@ func ownedByAnother(dir string) bool {
 }
 
 func processParent(pid int) int {
-	stat := string(readLinuxProcessFile(fmt.Sprintf("/proc/%d/stat", pid), linuxProcessStatLimit))
-	end := strings.LastIndex(stat, ") ")
-	if end < 0 {
-		return 0
-	}
-	fields := strings.Fields(stat[end+2:])
+	fields := processStatus(pid)
 	if len(fields) < 2 {
 		return 0
 	}
@@ -87,4 +82,22 @@ func processParent(pid int) int {
 		return 0
 	}
 	return parent
+}
+
+// processDefunct reports a process that has ended and only waits for its
+// parent to collect it, which never happens under a parent that does not.
+func processDefunct(pid int) bool {
+	fields := processStatus(pid)
+	return len(fields) > 0 && (fields[0] == "Z" || fields[0] == "X")
+}
+
+// processStatus returns the fields after the process name: its state, its
+// parent and the rest.
+func processStatus(pid int) []string {
+	stat := string(readLinuxProcessFile(fmt.Sprintf("/proc/%d/stat", pid), linuxProcessStatLimit))
+	end := strings.LastIndex(stat, ") ")
+	if end < 0 {
+		return nil
+	}
+	return strings.Fields(stat[end+2:])
 }

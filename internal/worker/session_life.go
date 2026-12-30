@@ -132,5 +132,5 @@ func commandAlive(command session.CommandProcess) bool {
 		return false
 	}
 	current := CaptureProcessBirth(command.PID)
-	return current != nil && *current == command.Birth
+	return current != nil && *current == command.Birth && !processDefunct(command.PID)
 }

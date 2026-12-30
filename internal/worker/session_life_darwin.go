@@ -70,3 +70,7 @@ func processParent(pid int) int {
 	}
 	return info.PPID
 }
+
+// processDefunct is always false: the kernel gives no birth for a process that
+// has ended, so it never compares equal to a command.
+func processDefunct(int) bool { return false }

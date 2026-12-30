@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/session"
@@ -95,6 +96,40 @@ func TestSessionLifeKeepsACommandThatOutlivesItsWorker(t *testing.T) {
 	command.Birth.Ticks, command.Birth.Usec = command.Birth.Ticks+1, command.Birth.Usec+1
 	if life, _ := ObserveWorkers().Session(dir, command); life != LifeGone {
 		t.Fatalf("reused process = %d, want gone", life)
+	}
+}
+
+// A process that has ended stays in the process list until its parent collects
+// it. It must neither count as running nor make the list unreadable.
+func TestSessionLifeIgnoresAnEndedCommandNobodyCollected(t *testing.T) {
+	process := exec.Command("/bin/sh", "-c", "read line")
+	input, err := process.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Wait() })
+	birth := CaptureProcessBirth(process.Process.Pid)
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if birth == nil {
+		t.Fatal("missing birth of the command")
+	}
+	dir := filepath.Join(t.TempDir(), "7K3D")
+	command := session.CommandProcess{PID: process.Process.Pid, Birth: *birth}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		life, doubt := ObserveWorkers().Session(dir, command)
+		if life == LifeGone {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ended command = %d %q, want gone", life, doubt)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

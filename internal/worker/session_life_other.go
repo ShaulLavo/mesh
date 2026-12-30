@@ -11,3 +11,5 @@ func hostProcesses() ([]int, error) { return nil, errNoProcessTable }
 func processArguments(int) ([]string, error) { return nil, errNoProcessTable }
 
 func processParent(int) int { return 0 }
+
+func processDefunct(int) bool { return false }
