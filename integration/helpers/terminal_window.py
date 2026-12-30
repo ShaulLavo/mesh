@@ -642,13 +642,43 @@ def window_entry(fixture):
 
     fourth = fixture.window()
     fourth.expect(PROMPT)
-    require(fixture.shell_identity(fourth)[0] not in [identity[0] for identity in identities], "ordinary window stole an attached session")
+    fourth_id, _ = fixture.shell_identity(fourth)
+    require(fourth_id not in [identity[0] for identity in identities], "ordinary window stole an attached session")
     count = len(fixture.sessions(fixture.local))
     start = len(fourth.drain())
     fourth.send(shlex.quote(fixture.binary) + " --window\n")
     fourth.expect("Already inside a Mesh session", since=start)
     fourth.expect(PROMPT, since=start)
     require(len(fixture.sessions(fixture.local)) == count, "window inside a session created another worker")
+
+    third.send(b"\x1d")
+    third.expect_exit()
+    fixture.wait_local_detached(identities[1][0], "third window did not detach")
+    window_takeover(fixture, {identities[0][0]: second, fourth_id: fourth})
+
+    listing = fixture.window()
+    start = len(listing.expect("1-9"))
+    listing.send("l")
+    eventually(lambda: b"enter sessions" in ANSI.sub(b"", listing.drain()[start:]), "l did not open the host list")
+    listing.send("q")
+    listing.expect_exit()
+
+
+def window_takeover(fixture, attached):
+    picker = fixture.window()
+    screen = ANSI.sub(b"", picker.expect("1-9").split(b"1-9", 1)[0]).decode()
+    choices = [(line[0], session_id) for line in screen.splitlines()
+               for session_id in attached if line.endswith(session_id)]
+    require(len(choices) == 2, f"expected two attached choices in {screen!r}")
+    digit, target = choices[1]
+    start = len(picker.output)
+    picker.send(digit)
+    picker.expect("take over", since=start)
+    require(all(client.poll() is None for client in attached.values()), "opening the picker took over a session")
+    picker.send(b"\r")
+    displaced = eventually(lambda: [sid for sid, client in attached.items() if client.poll() is not None],
+                           "takeover did not detach the previous client")
+    require(displaced == [target], f"picked {digit} for {target}, displaced {displaced}")
 
 
 def relaunch_interrupted(fixture, old_id, old_metadata):

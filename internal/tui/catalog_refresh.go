@@ -133,21 +133,27 @@ func sessionCatalogChanged(previous, refreshed host) bool {
 }
 
 func preservedSessionIndex(sessions []session, selectedID string, previousIndex int) int {
-	for index := range sessions {
-		if sessions[index].id == selectedID {
-			return index
-		}
+	if index, found := sessionIndex(sessions, selectedID); found {
+		return index
 	}
 	return min(max(0, previousIndex), len(sessions)-1)
 }
 
 func sessionState(sessions []session, id string) (string, bool) {
+	index, found := sessionIndex(sessions, id)
+	if !found {
+		return "", false
+	}
+	return sessions[index].state, true
+}
+
+func sessionIndex(sessions []session, id string) (int, bool) {
 	for index := range sessions {
 		if sessions[index].id == id {
-			return sessions[index].state, true
+			return index, true
 		}
 	}
-	return "", false
+	return 0, false
 }
 
 func (m model) scheduleCatalogRefresh(epoch uint64) tea.Cmd {

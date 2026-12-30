@@ -90,8 +90,10 @@ func (a *application) runWindow(cmd *cobra.Command, take bool, detachKey string,
 			return err
 		}
 		switch {
+		case selection.FullPicker && selection.SessionID == "":
+			return a.runPicker(cmd, hosts, detachKey, raw)
 		case selection.FullPicker:
-			return a.runPickerOpen(cmd, hosts, detachKey, raw, localHostID())
+			return a.runPickerOpen(cmd, hosts, detachKey, raw, local.Host.ID, selection.SessionID)
 		case selection.New:
 			return a.startWindowSession(cmd, detachKey, raw)
 		case selection.SessionID != "":
@@ -162,8 +164,16 @@ func (a *application) legacyRelaunchSession(cmd *cobra.Command, resolved resolve
 }
 
 func windowSessionRows(source []protocol.SessionInfo) []protocol.SessionInfo {
+	// An exited replacement still retires its source from the compact prompt.
+	known := make(map[string]bool, len(source))
+	for _, row := range source {
+		known[row.ID] = true
+	}
 	rows := make([]protocol.SessionInfo, 0, len(source))
 	for _, row := range source {
+		if row.State == worker.StateInterrupted && row.ReplacementID != "" && known[row.ReplacementID] {
+			continue
+		}
 		if row.State == worker.StateDetached || row.State == worker.StateInterrupted || row.State == worker.StateRunning {
 			rows = append(rows, row)
 		}

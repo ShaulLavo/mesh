@@ -9,7 +9,9 @@ Several clients attached to one session force a resize policy and an input polic
 
 ## Decision
 
-A session has at most one attached client. A second client that attaches evicts the first, which is told `stolen`. Terminal windows (`mesh --window`) never take over silently: they attach with a detached-only request, which the worker refuses atomically if a client is attached, and the picker lists attached sessions last with an explicit take-over.
+A session has at most one attached client. When a second client takes over, the first receives `stolen`. A window resume request succeeds only if the worker can attach the client to a detached session atomically.
+
+The compact prompt and full picker sort sessions by latest activity. The compact prompt skips attached sessions when choosing the initial row. Picking an attached session opens the full picker on that session. Pressing `enter` there requests takeover.
 
 ## Alternatives considered
 

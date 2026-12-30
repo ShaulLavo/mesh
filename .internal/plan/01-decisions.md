@@ -350,10 +350,11 @@ flag, and it was chosen with a shrug.
 
 ## D28 — A window is a session, and opening one never steals
 
-Each terminal window attaches exactly one session. Opening a window offers
-only detached sessions; attached ones are listed last, never preselected, and
-need the picker's explicit take-over. Resuming several sessions means opening
-several windows, each of which offers what is still detached.
+Each terminal window attaches one session. The compact prompt and full
+picker list the most recently updated sessions first, including attached
+sessions. The prompt selects the first detached or interrupted session.
+Choosing an attached session opens the full picker on that row. Takeover
+requires pressing `enter` there.
 
 **Why:** a second window silently yanking the session out of the first is the
 one thing that would make people turn the feature off. Hyprland is the

@@ -5441,16 +5441,6 @@
       "function": ""
     },
     {
-      "key": "[\"golangci\",\"internal/tui/window.go\",\"goconst\",\"string `detached`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/tui/window.go",
-      "rule": "goconst",
-      "text": "string `detached`",
-      "function": ""
-    },
-    {
       "key": "[\"golangci\",\"internal/tui/window.go\",\"goconst\",\"string `enter`\",\"\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
@@ -5471,16 +5461,6 @@
       "function": ""
     },
     {
-      "key": "[\"golangci\",\"internal/tui/window.go\",\"goconst\",\"string `interrupted`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/tui/window.go",
-      "rule": "goconst",
-      "text": "string `interrupted`",
-      "function": ""
-    },
-    {
       "key": "[\"golangci\",\"internal/tui/window.go\",\"goconst\",\"string `new`\",\"\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
@@ -5488,16 +5468,6 @@
       "file": "internal/tui/window.go",
       "rule": "goconst",
       "text": "string `new`",
-      "function": ""
-    },
-    {
-      "key": "[\"golangci\",\"internal/tui/window.go\",\"goconst\",\"string `running`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/tui/window.go",
-      "rule": "goconst",
-      "text": "string `running`",
       "function": ""
     },
     {

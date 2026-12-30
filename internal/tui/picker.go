@@ -70,6 +70,14 @@ func newPickerModel(ctx context.Context, catalog cli.PickerInput, now time.Time)
 	if catalog.OpenHostID != "" {
 		current.openHostSessions(catalog.OpenHostID)
 	}
+	if current.screen == sessionScreen && catalog.OpenSessionID != "" {
+		index, found := sessionIndex(current.currentHost().sessions, catalog.OpenSessionID)
+		if !found {
+			current.showHosts()
+			return current
+		}
+		current.list.Select(index)
+	}
 	return current
 }
 

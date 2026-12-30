@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/shaul/mesh/internal/cli"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
@@ -125,4 +127,32 @@ func TestWindowPickerPrefersRecentlyUsedDetachedSession(t *testing.T) {
 	input.Sessions[2].LastAttachedAt = &attached
 	current := newWindowModel(context.Background(), input, pickerTestNow)
 	assertSessionOrder(t, current.picker, "7K3D", "91AZ", "BC45", "Q8ME")
+}
+
+func TestWindowPickerOpensExactSessionAfterSorting(t *testing.T) {
+	target := protocol.SessionInfo{ID: "7K3D", State: "running", CreatedAt: pickerTestNow}
+	newer := protocol.SessionInfo{ID: "91AZ", State: "running", CreatedAt: pickerTestNow.Add(time.Hour)}
+	input := cli.PickerInput{
+		Hosts: []cli.HostSessions{
+			{Host: cli.HostRecord{ID: "local"}, Local: true, Sessions: []protocol.SessionInfo{target, newer}},
+			{Host: cli.HostRecord{ID: "remote"}, Sessions: []protocol.SessionInfo{target}},
+		},
+		OpenHostID: "local", OpenSessionID: target.ID,
+	}
+	current := newPickerModel(t.Context(), input, pickerTestNow)
+	assertSessionOrder(t, current, newer.ID, target.ID)
+	if current.selection != nil || current.selectedSessionID() != target.ID {
+		t.Fatalf("initial focus = %q, action = %#v", current.selectedSessionID(), current.selection)
+	}
+	current = updateModel(t, current, key(tea.KeyEnter))
+	want := cli.PickerSelection{HostID: "local", SessionID: target.ID, TakeOver: true}
+	if got := cliSelection(current.selection); got != want {
+		t.Fatalf("Enter = %+v, want %+v", got, want)
+	}
+
+	input.Hosts[0].Sessions = []protocol.SessionInfo{newer}
+	current = newPickerModel(t.Context(), input, pickerTestNow)
+	if current.screen != hostScreen || current.selectedSessionID() != "" {
+		t.Fatalf("missing target focused %q on screen %d", current.selectedSessionID(), current.screen)
+	}
 }
