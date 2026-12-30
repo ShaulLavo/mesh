@@ -4,9 +4,9 @@ Use an awake machine on the PC's local network to wake its wired NIC. A Pi can
 fill that role. A Mac at home can also send the packet; away from home it asks
 an awake Mesh peer on the PC's LAN.
 
-1. Enable Wake-on-LAN in the PC's firmware and operating system. Keep the NIC
-   powered during sleep. Disable firmware ErP if it removes NIC standby power.
-   Mesh does not change firmware or NIC settings.
+1. Enable Wake-on-LAN in the PC's firmware. Keep the NIC powered during sleep.
+   Disable firmware ErP if it removes NIC standby power. Mesh does not change
+   firmware settings.
 2. Start the current Mesh daemon on the PC and at least one machine that stays
    awake on its LAN. Update the clients and senders too.
 3. On the PC, run `mesh wake allow`. If Mesh reports no wired network, check its
@@ -32,8 +32,15 @@ After a gateway change, bring the PC online so Mesh can discover its new LAN.
 After more than 30 days offline, bring it online to renew expired permission.
 Do not delete the wake policy files to reset permissions.
 
-On Linux, persist the NIC wake setting through your network manager or a systemd
-`.link` file with `WakeOnLan=magic`. A machine without mains or standby power
+On Linux, `mesh wake allow` needs root. It turns on the NIC's magic packet
+setting and keeps it across reboots with
+`/etc/systemd/network/90-mesh-wake.link`. systemd applies only the first `.link`
+file that matches a card, so Mesh's file carries over the settings of the one it
+replaces, including the policy that names the card. Settings you add to it stay
+when you run the command again. If Mesh cannot tell which file named the card, it
+changes no file and prints what to do. `mesh wake deny` removes the file.
+
+A machine without mains or standby power
 cannot receive a wake packet. Configure the firmware's AC power restoration
 behavior separately if it should start after an outage.
 

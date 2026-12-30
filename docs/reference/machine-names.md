@@ -35,6 +35,11 @@ an effect. If the destination has renamed, the command refuses the retained
 name and prints the exact ID to use. Exact IDs keep their targets across rename
 and can select offline update members.
 
+Waking comes before that reply, because a sleeping machine cannot give one.
+`mesh wake NAME` and `mesh NAME` wake the machine whose identity is stored for
+the name. Mesh checks the name when the machine answers. If the machine has
+been renamed, the command stops there: it starts no session and attaches to none.
+
 Two known owners can claim the same name. Viewers project the same received
 claims deterministically: the lower stable identity has priority, and conflict
 labels include identity suffixes extended until distinct. Bare-name commands
