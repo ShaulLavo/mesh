@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -120,11 +121,8 @@ func TestDaemonInstallKeepsServiceWhenPolicyCannotBeSaved(t *testing.T) {
 		{"read-only folder", func(config string) error { return os.Chmod(config, 0o500) }, "permission denied"}, //nolint:gosec // the owner may still search the folder
 		{"shared lock", func(config string) error {
 			lock := filepath.Join(config, ".domains.lock")
-			if err := os.WriteFile(lock, nil, 0o600); err != nil {
-				return err
-			}
 			// Set the mode itself: a strict umask would otherwise keep the lock private.
-			return os.Chmod(lock, 0o644) //nolint:gosec // the policy refuses a lock that others can read
+			return errors.Join(os.WriteFile(lock, nil, 0o600), os.Chmod(lock, 0o644)) //nolint:gosec // the policy refuses a lock that others can read
 		}, "private"},
 	} {
 		for _, arguments := range []string{"daemon install", "daemon install --yes"} {
