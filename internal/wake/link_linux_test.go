@@ -3,6 +3,7 @@ package wake
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -88,7 +89,10 @@ func (m *linkMachine) answer(_ context.Context, device, hidden string) (bootLink
 		return bootLink{file: m.oldPath(), asked: true}, nil
 	}
 	dropIns, err := filepath.Glob(filepath.Join(m.dir, filepath.Base(m.stock)+".d", "*.conf"))
-	return bootLink{file: m.stock, dropIns: dropIns, name: m.nameWithoutOld, asked: true}, err
+	if err != nil {
+		return bootLink{}, fmt.Errorf("list drop-ins: %w", err)
+	}
+	return bootLink{file: m.stock, dropIns: dropIns, name: m.nameWithoutOld, asked: true}, nil
 }
 
 func (m *linkMachine) stockDropIn() string { return m.dropInPath(m.stock) }
@@ -129,8 +133,11 @@ func readFiles(t *testing.T, dir string) map[string]string {
 			return err
 		}
 		contents, err := os.ReadFile(path) //nolint:gosec // the test's own temporary directory
+		if err != nil {
+			return fmt.Errorf("read fixture: %w", err)
+		}
 		files[strings.TrimPrefix(path, dir+"/")] = string(contents)
-		return err
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)

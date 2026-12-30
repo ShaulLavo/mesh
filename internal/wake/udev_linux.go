@@ -74,7 +74,7 @@ exec udevadm test-builtin --action=add net_setup_link "/sys/class/net/$3"`
 // kernel names it at boot. This needs systemd 256; older ones would apply the
 // settings.
 func linkAtBoot(ctx context.Context, device, hidden string) (bootLink, error) {
-	contents, err := os.ReadFile(filepath.Join(networkClass, device, "name_assign_type"))
+	contents, err := os.ReadFile(filepath.Join(networkClass, device, "name_assign_type")) //nolint:gosec // sysfs attribute of a card the kernel listed
 	if err != nil {
 		return bootLink{}, fmt.Errorf("inspect the name of %s: %w", device, err)
 	}

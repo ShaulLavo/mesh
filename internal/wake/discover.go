@@ -89,7 +89,7 @@ func runConfiguredCommand(ctx context.Context, configure func(*exec.Cmd), comman
 	configure(cmd)
 	err := cmd.Run()
 	if commandCtx.Err() != nil {
-		return nil, commandCtx.Err()
+		return nil, fmt.Errorf("run %s: %w", command, commandCtx.Err())
 	}
 	if output.overflow {
 		return nil, errors.New("wake discovery command output exceeds 64 KiB")

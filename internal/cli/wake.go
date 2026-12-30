@@ -185,13 +185,7 @@ func (a *application) configureWake(cmd *cobra.Command, allowed bool) error {
 	}
 	rememberWakeGrant(ctx, response.WakeGrant)
 	if !allowed {
-		// Permission is already revoked; leaving the NIC armed is untidy but
-		// never unsafe, so a failure here must not fail the command.
-		disarmed, _, disarmErr := a.dependencies.ArmWake(cmd.Context(), cmd.ErrOrStderr(), false)
-		if disarmErr != nil {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: wake permission is revoked, but the NIC stayed armed: %v\n", disarmErr)
-		}
-		if err := printWakeNotes(cmd.ErrOrStderr(), disarmed); err != nil {
+		if err := a.disarmRevoked(cmd); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Wake permission disabled on this host")
@@ -206,4 +200,14 @@ func (a *application) configureWake(cmd *cobra.Command, allowed bool) error {
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Mesh machines may now wake this host on %s\n", armed.Device)
 	return err
+}
+
+// disarmRevoked turns waking off once its permission is gone. Leaving the NIC
+// armed is untidy but never unsafe, so a failure must not fail the command.
+func (a *application) disarmRevoked(cmd *cobra.Command) error {
+	state, _, err := a.dependencies.ArmWake(cmd.Context(), cmd.ErrOrStderr(), false)
+	if err != nil {
+		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: wake permission is revoked, but the NIC stayed armed: %v\n", err)
+	}
+	return printWakeNotes(cmd.ErrOrStderr(), state)
 }

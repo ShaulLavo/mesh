@@ -303,7 +303,7 @@ func (l *linkFiles) reasonToKeep(ctx context.Context, version int, lines []strin
 	}
 	link, err := l.atBoot(ctx, device, l.oldPath())
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return "", fmt.Errorf("ask systemd about %s: %w", device, ctx.Err())
 	}
 	if err != nil || link.name == "" || link.file == "" {
 		return fmt.Sprintf("systemd doesn't tell which name %s gets without it", device), nil //nolint:nilerr // no answer means that the file stays
