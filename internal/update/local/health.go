@@ -1,6 +1,7 @@
 package local
 
 import (
+	"log"
 	"net"
 	"path/filepath"
 	"time"
@@ -10,31 +11,40 @@ import (
 )
 
 func checkTrialHealth(state string, r trialRecord, timing trialTiming) string {
-	var soakSince time.Time
 	var ready int
 	for {
-		pid, healthy := sampleHealth(state, r.To.Digest)
+		pid, ok := sampleHealth(state, r.To.Digest)
 		if ready != 0 && pid != 0 && pid != ready {
 			return "daemon_restarted"
 		}
 		// Only an unhealthy sample refuses the version. A daemon that is
 		// healthy at the deadline gets to finish its soak.
-		if !healthy && r.expired() {
+		if !ok && r.expired() {
 			return "readiness_timeout"
 		}
-		if !healthy {
-			soakSince = time.Time{}
-		}
-		if healthy {
+		if ok {
 			ready = pid
-			if soakSince.IsZero() {
-				soakSince = awakeNow()
-			}
-			if awakeNow().Sub(soakSince) >= timing.soak {
-				return ""
-			}
+		}
+		r.recordHealth(state, pid, ok)
+		if ok && awakeNow().Sub(r.Healthy.Since) >= timing.soak {
+			return ""
 		}
 		time.Sleep(timing.sample)
+	}
+}
+
+// recordHealth writes the record only when a healthy period begins or ends.
+func (r *trialRecord) recordHealth(state string, pid int, ok bool) {
+	current := healthy{}
+	if ok {
+		current = healthy{PID: pid, Since: awakeNow()}
+	}
+	if current.PID == r.Healthy.PID {
+		return
+	}
+	r.Healthy = current
+	if err := writeTrial(state, *r); err != nil {
+		log.Printf("Mesh update trial could not save the daemon's health: %v", err)
 	}
 }
 

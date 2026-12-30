@@ -19,7 +19,7 @@ func awakeNow() time.Time {
 
 // allow gives the current phase a fresh budget of waking time.
 func (r *trialRecord) allow(budget time.Duration) {
-	r.Boot, r.Deadline = worker.BootID(), awakeNow().Add(budget)
+	r.Boot, r.Deadline, r.Healthy = worker.BootID(), awakeNow().Add(budget), healthy{}
 }
 
 func (r trialRecord) remaining() time.Duration { return r.Deadline.Sub(awakeNow()) }

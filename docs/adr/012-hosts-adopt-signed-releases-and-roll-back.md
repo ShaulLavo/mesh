@@ -40,7 +40,9 @@ changes of the date: `CLOCK_MONOTONIC` on Linux and `CLOCK_UPTIME_RAW` on macOS.
 The trial record keeps the deadline as a reading of that clock together with
 the boot ID, so a replaced watcher continues the same budget and a rebooted
 machine starts a new one. Only an unhealthy answer, or none, ends the trial at
-the deadline. A daemon that is healthy then gets to finish its minute.
+the deadline. A daemon that is healthy then gets to finish its minute. The
+record also keeps since when that daemon has been healthy, so a replaced watcher
+continues the minute.
 
 For a same-schema failure, the watcher copies the previous executable back,
 restarts the service through its native manager and waits for the old daemon

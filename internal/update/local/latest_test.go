@@ -50,12 +50,14 @@ func TestUpdatesWhileGitHubAPIRefusesRequests(t *testing.T) {
 }
 
 func TestUnusableLatestReleaseIsReportedAndRetried(t *testing.T) {
-	redirect := func(location string) http.HandlerFunc {
+	answer := func(code int, location string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", location)
-			w.WriteHeader(http.StatusFound)
+			w.WriteHeader(code)
 		}
 	}
+	redirect := func(location string) http.HandlerFunc { return answer(http.StatusFound, location) }
+	malformed := "/releases/tag/%zz" + strings.Repeat("x", 5000)
 	status := func(code int) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
 	}
@@ -70,7 +72,8 @@ func TestUnusableLatestReleaseIsReportedAndRetried(t *testing.T) {
 		{"server error", status(http.StatusServiceUnavailable), "HTTP 503"},
 		{"page without redirect", status(http.StatusOK), "HTTP 200"},
 		{"redirect without address", status(http.StatusFound), "no Location header"},
-		{"malformed address", redirect("/releases/tag/%zz" + strings.Repeat("x", 5000)), "failed to parse Location header"},
+		{"malformed address", redirect(malformed), "failed to parse Location header"},
+		{"malformed choice", answer(http.StatusMultipleChoices, malformed), "find the latest Mesh release: parse"},
 		{"long address", redirect("/releases/tag/" + strings.Repeat("x", 5000)), "not a stable Mesh tag"},
 		{"other host", redirect("https://example.test/releases/tag/" + nextTag), "not a stable Mesh tag"},
 		{"other project", redirect("/other/releases/tag/" + nextTag), "not a stable Mesh tag"},

@@ -188,8 +188,14 @@ check_source_contract() {
     fail 'packaging contains a placeholder URL or repository'
   fi
 
-  sh -n scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh scripts/install/assets/launchd.sh
-  bash -n scripts/check-packaging.sh scripts/render-demos.sh integration/*.sh
+  # The shells read only the first script they are given.
+  local script
+  for script in scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh scripts/install/assets/launchd.sh; do
+    sh -n "$script"
+  done
+  for script in scripts/check-packaging.sh scripts/render-demos.sh integration/*.sh; do
+    bash -n "$script"
+  done
 }
 
 check_demo_commands() (

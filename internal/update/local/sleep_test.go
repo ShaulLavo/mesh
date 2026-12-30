@@ -22,6 +22,25 @@ func TestHealthyDaemonFinishesItsSoakAfterTheDeadline(t *testing.T) {
 	if reason := checkTrialHealth(f.u.stateDir, record, quickTrial); reason != "" {
 		t.Fatalf("a healthy daemon was refused: %s", reason)
 	}
+	saved, err := readTrial(f.u.stateDir)
+	if err != nil || saved.Healthy.PID != os.Getpid() {
+		t.Fatalf("a replaced watcher would not know the healthy daemon: %+v, %v", saved.Healthy, err)
+	}
+}
+
+func TestOnlyTheSameDaemonKeepsItsHealthyTime(t *testing.T) {
+	f := newUpdateFixture(t)
+	record := fixtureTrial(t, f.u, trial)
+	record.To = image(f.u.build)
+	record.Healthy = healthy{PID: os.Getpid() + 1, Since: awakeNow().Add(-time.Hour)}
+	serveFixtureHealth(t, f.u.stateDir, f.u.build, true)
+	start := awakeNow()
+	if reason := checkTrialHealth(f.u.stateDir, record, quickTrial); reason != "" {
+		t.Fatalf("a healthy daemon was refused: %s", reason)
+	}
+	if awakeNow().Sub(start) < quickTrial.soak {
+		t.Fatal("another daemon used the healthy time of the one before")
+	}
 }
 
 func TestDaemonThatNeverAnswersEndsTheTrialAtTheDeadline(t *testing.T) {
@@ -58,6 +77,31 @@ func TestReplacedWatcherKeepsTheDeadline(t *testing.T) {
 	f := newUpdateFixture(t)
 	record := fixtureTrial(t, f.u, trial)
 	record.To.StateVersion++ // a refused migration ends without the service manager
+	record.To.Digest = installSuccessor(t, f)
+	record.allow(-time.Second)
+	replaceWatcher(t, f, record)
+	if status := Status(f.u.stateDir); status == nil || status.Result != failed || status.Reason != "after_migration" {
+		t.Fatalf("trial result = %+v", status)
+	}
+}
+
+func TestReplacedWatcherKeepsTheHealthyMinute(t *testing.T) {
+	f := newUpdateFixture(t)
+	record := fixtureTrial(t, f.u, trial)
+	record.To.Digest = installSuccessor(t, f)
+	record.allow(-time.Second)
+	record.Healthy = healthy{PID: os.Getpid(), Since: awakeNow().Add(-updateTiming().soak)}
+	build := f.u.build
+	build.Digest = record.To.Digest
+	serveFixtureHealth(t, f.u.stateDir, build, true)
+	replaceWatcher(t, f, record)
+	if status := Status(f.u.stateDir); status == nil || status.Result != committed {
+		t.Fatalf("trial result = %+v", status)
+	}
+}
+
+func installSuccessor(t *testing.T, f *updateFixture) string {
+	t.Helper()
 	if err := os.WriteFile(f.u.executable, []byte("new Mesh executable"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -65,8 +109,12 @@ func TestReplacedWatcherKeepsTheDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	record.To.Digest = digest
-	record.allow(-time.Second)
+	return digest
+}
+
+// replaceWatcher runs a new watcher on a record whose outcome is already due.
+func replaceWatcher(t *testing.T, f *updateFixture, record trialRecord) {
+	t.Helper()
 	if err := writeTrial(f.u.stateDir, record); err != nil {
 		t.Fatal(err)
 	}
@@ -78,10 +126,7 @@ func TestReplacedWatcherKeepsTheDeadline(t *testing.T) {
 			t.Fatal(err)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("the replaced watcher started a new budget")
-	}
-	if status := Status(f.u.stateDir); status == nil || status.Result != failed || status.Reason != "after_migration" {
-		t.Fatalf("trial result = %+v", status)
+		t.Fatal("the replaced watcher began again")
 	}
 }
 
