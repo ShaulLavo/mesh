@@ -80,7 +80,7 @@ type askedFile struct {
 
 func askedLinkFile(t *testing.T, card string) askedFile {
 	t.Helper()
-	output, err := runCommand(t.Context(), "udevadm", "test-builtin", "--action=add", "net_setup_link", filepath.Join(networkClass, card))
+	output, err := udevadm(t.Context(), "test-builtin", "--action=add", "net_setup_link", filepath.Join(networkClass, card))
 	if err != nil {
 		t.Fatal(err)
 	}

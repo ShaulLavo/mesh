@@ -5461,16 +5461,6 @@
       "function": "interfaceAddress"
     },
     {
-      "key": "[\"golangci\",\"internal/wake/discover.go\",\"wrapcheck\",\"error returned from interface method should be wrapped: sig: func (context.Context).Err() error\",\"runCommand\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/wake/discover.go",
-      "rule": "wrapcheck",
-      "text": "error returned from interface method should be wrapped: sig: func (context.Context).Err() error",
-      "function": "runCommand"
-    },
-    {
       "key": "[\"golangci\",\"internal/wake/sender.go\",\"errorlint\",\"non-wrapping format verb for fmt.Errorf. Use `%w` to format errors\",\"Sender.prepare\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave error handling. Phase 4 must preserve errors.Is, errors.As, and wrapped error identity.",

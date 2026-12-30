@@ -11,15 +11,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
 const networkClass = "/sys/class/net"
 
+// udevLimit bounds one question to udev. It takes milliseconds, but seconds on
+// a machine whose disk is busy. The command that asks has its own limit for all
+// of them.
+const udevLimit = 10 * time.Second
+
+func udevadm(ctx context.Context, args ...string) ([]byte, error) {
+	return runCommandWithin(ctx, udevLimit, "udevadm", args...)
+}
+
 // systemdVersion returns 0 when the machine has no udevadm.
 func systemdVersion(ctx context.Context) (int, error) {
-	contents, err := runCommand(ctx, "udevadm", "--version")
+	contents, err := udevadm(ctx, "--version")
 	if errors.Is(err, exec.ErrNotFound) {
 		return 0, nil
 	}
@@ -39,7 +49,7 @@ func systemdVersion(ctx context.Context) (int, error) {
 
 // recordedLinkFile is the file that applied when the card last appeared.
 func recordedLinkFile(ctx context.Context, device string) (string, error) {
-	contents, err := runCommand(ctx, "udevadm", "info", "--query=property", "--path="+filepath.Join(networkClass, device))
+	contents, err := udevadm(ctx, "info", "--query=property", "--path="+filepath.Join(networkClass, device))
 	if errors.Is(err, exec.ErrNotFound) {
 		return "", nil
 	}
@@ -89,7 +99,7 @@ func wakeable(device string) bool {
 // reloadUdevRules makes the new setting apply to a card that is plugged in
 // again before the next restart.
 func reloadUdevRules(ctx context.Context) error {
-	_, err := runCommand(ctx, "udevadm", "control", "--reload")
+	_, err := udevadm(ctx, "control", "--reload")
 	if errors.Is(err, exec.ErrNotFound) {
 		return nil
 	}
