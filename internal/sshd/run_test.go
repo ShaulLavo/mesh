@@ -21,6 +21,7 @@ import (
 	"charm.land/wish/v2/testsession"
 	"github.com/creack/pty"
 	"github.com/shaul/mesh/internal/terminal"
+	"github.com/shaul/mesh/internal/worker"
 	"golang.org/x/sys/unix"
 )
 
@@ -63,10 +64,12 @@ func TestDirectTerminalControlsPreservePollability(t *testing.T) {
 }
 
 func TestDirectDisconnectWithRetainedSlave(t *testing.T) {
-	for _, before := range []bool{false, true} {
-		t.Run(fmt.Sprintf("leader_exits_before_disconnect=%t", before), func(t *testing.T) {
-			assertRetainedSlaveDisconnect(t, before)
-		})
+	for _, pty := range []bool{false, true} {
+		for _, before := range []bool{false, true} {
+			t.Run(fmt.Sprintf("pty=%t/leader_exits_before_disconnect=%t", pty, before), func(t *testing.T) {
+				assertRetainedSlaveDisconnect(t, pty, before)
+			})
+		}
 	}
 }
 
@@ -146,8 +149,9 @@ func (zeroReader) Read(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
+func assertRetainedSlaveDisconnect(t *testing.T, pty, before bool) {
 	t.Helper()
+	requireFencedGroupSignals(t)
 	directory := t.TempDir()
 	root, err := os.OpenRoot(directory)
 	if err != nil {
@@ -162,8 +166,10 @@ func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
 	// Teardown owns the descendant even if the SSH handler never returns.
 	t.Cleanup(func() { killRetainedSlave(t, root) })
 	keepInputOpen(t, client)
-	if err := client.RequestPty("xterm", 24, 80, nil); err != nil {
-		t.Fatal(err)
+	if pty {
+		if err := client.RequestPty("xterm", 24, 80, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	request, err := json.Marshal(RunRequest{Args: []string{os.Args[0], "-test.run=^TestRetainedSlaveHelper$", "--", directory, "leader"}})
 	if err != nil {
@@ -172,9 +178,14 @@ func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
 	if err := client.Start("run " + string(request)); err != nil {
 		t.Fatal(err)
 	}
-	awaitRetainedMarker(t, root, "holder")
-	if err := client.WindowChange(37, 101); err != nil {
+	holder, err := strconv.Atoi(string(awaitRetainedMarker(t, root, "holder")))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if pty {
+		if err := client.WindowChange(37, 101); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := client.Signal("USR1"); err != nil {
 		t.Fatal(err)
@@ -188,7 +199,8 @@ func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitRetainedExit(t, leader)
+		// An error means the leader was already reaped, which is an exit too.
+		_ = worker.ObserveChildExit(leader)
 	}
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
@@ -196,7 +208,21 @@ func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
 	select {
 	case <-finished:
 	case <-time.After(2 * time.Second):
-		t.Fatal("direct SSH handler retained its PTY relay after disconnect")
+		t.Fatal("direct SSH handler retained its output relay after disconnect")
+	}
+	awaitRetainedExit(t, holder)
+}
+
+// Only an unreaped leader keeps its group ID from being reused.
+func requireFencedGroupSignals(t *testing.T) {
+	t.Helper()
+	original := signalGroup
+	t.Cleanup(func() { signalGroup = original })
+	signalGroup = func(group int, signal syscall.Signal) {
+		if err := syscall.Kill(group, 0); err != nil {
+			t.Errorf("signal %v went to group %d without its leader: %v", signal, group, err)
+		}
+		original(group, signal)
 	}
 }
 
