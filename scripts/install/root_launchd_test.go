@@ -15,8 +15,9 @@ func TestRootDarwinInstallerActivatesLikeTheEmbeddedOne(t *testing.T) {
 		installed, binaryChanged                                bool
 		wantBootstraps, wantBootouts, wantWaits, wantKickstarts int
 	}{
-		{name: "launchd refuses while the old job is torn down", removal: 3, failures: 2, wantBootstraps: 3, wantBootouts: 1, wantWaits: 5, wantKickstarts: 1},
-		{name: "launchd never accepts the job", mode: "bootstrap-fails", problem: "Bootstrap failed: 5: fixture input/output error", wantBootstraps: 20, wantBootouts: 1, wantWaits: 19},
+		{name: "launchd refuses while the old job is torn down", removal: 3, failures: 2, wantBootstraps: 3, wantBootouts: 1, wantWaits: 5},
+		{name: "launchd kills the old daemon after its exit timeout", removal: 24, failures: 2, wantBootstraps: 3, wantBootouts: 1, wantWaits: 26},
+		{name: "launchd never accepts the job", mode: "bootstrap-fails", problem: "Bootstrap failed: 5: fixture input/output error", wantBootstraps: 40, wantBootouts: 1, wantWaits: 39},
 		{name: "a new binary keeps the job loaded", installed: true, binaryChanged: true, mode: "bootstrap-fails", wantKickstarts: 1},
 		{name: "nothing changed", installed: true, mode: "bootstrap-fails"},
 	} {
@@ -83,6 +84,22 @@ func TestDarwinInstallersFinishWhenTheDaemonEndsThem(t *testing.T) {
 				t.Fatalf("the finished activation kept its retry marker: %v", err)
 			}
 		})
+	}
+}
+
+// Nobody sees the output of an installer that the daemon has ended.
+func TestDarwinInstallerRecordsFailureAfterTheDaemonEndsIt(t *testing.T) {
+	f := newInstallerDefaultsFixture(t, "darwin")
+	f.loadDarwinJob(t, "daemon-ends-installer", 0, 1000)
+	if output, err := f.run(t, false); err == nil {
+		t.Fatalf("the installer was not ended:\n%s", output)
+	}
+	log, err := os.ReadFile(filepath.Join(f.home, ".local", "state", "mesh", "daemon.err.log")) //nolint:gosec // log beneath t.TempDir
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(log), "mesh installer: launchctl bootstrap failed") || strings.Count(string(log), "\n") != 1 {
+		t.Fatalf("daemon.err.log = %q, want one line with the reason", log)
 	}
 }
 

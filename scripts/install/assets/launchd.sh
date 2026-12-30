@@ -7,19 +7,30 @@
 # shellcheck shell=sh
 # shellcheck disable=SC2034,SC2154 # activation_required and activation_changed are shared with the caller
 
-# Teardown visibility and transient bootstrap errors share a five-second backoff budget.
-activation_attempts=20
+# The switch must outlast a slow stop, because running out leaves Mesh unloaded.
+# launchd kills a daemon that has not stopped after five seconds. Teardown and
+# transient bootstrap errors share these ten seconds.
+activation_attempts=40
 retry_activation() {
 	activation_attempts=$((activation_attempts - 1))
-	[ "$activation_attempts" -gt 0 ] || activation_failed "$1"
+	[ "$activation_attempts" -gt 0 ] || switch_failed "$1"
 	sleep 0.25
+}
+
+# The installer's output may be gone, so the reason also goes to the daemon's log.
+switch_failed() {
+	{
+		printf '%s mesh installer: %s\n' "$(date '+%Y/%m/%d %H:%M:%S')" "$1" \
+			>>"$HOME/.local/state/mesh/daemon.err.log"
+	} 2>/dev/null || :
+	activation_failed "$1"
 }
 
 bootout_service() {
 	if bootout_error=$(launchctl bootout "$1" 2>&1); then
 		:
 	else
-		activation_failed "launchctl bootout failed for $1: $bootout_error"
+		switch_failed "launchctl bootout failed for $1: $bootout_error"
 	fi
 	while launchctl print "$1" >/dev/null 2>&1; do
 		retry_activation "launchctl bootout timed out for $1"
@@ -43,29 +54,30 @@ replace_launchd_job() {
 	if [ "$other_loaded" -eq 1 ]; then
 		bootout_service "$other_service"
 	fi
-	# Binary and key changes use kickstart to preserve the registered job and KeepAlive.
 	if [ "$launchd_reload" -eq 1 ] && [ "$loaded" -eq 1 ]; then
 		bootout_service "$service"
 		loaded=0
 	fi
+	# Bootstrap starts the daemon. Killing that one would cost ten seconds, because
+	# launchd delays the next start. A job that stayed loaded, which preserves its
+	# registration and KeepAlive, needs kickstart for a new binary or key.
 	if [ "$loaded" -eq 0 ]; then
 		while ! bootstrap_error=$(launchctl bootstrap "$domain" "$launchd_plist" 2>&1); do
 			retry_activation "launchctl bootstrap failed for $launchd_plist: $bootstrap_error"
 		done
-	fi
-	if [ "$activation_required" -eq 1 ]; then
+	elif [ "$activation_required" -eq 1 ]; then
 		if kickstart_error=$(launchctl kickstart -k "$service" 2>&1); then
 			:
 		else
-			activation_failed "launchctl kickstart failed for $service: $kickstart_error"
+			switch_failed "launchctl kickstart failed for $service: $kickstart_error"
 		fi
 	fi
-	launchctl print "$service" >/dev/null 2>&1 || activation_failed "$service is not loaded"
+	launchctl print "$service" >/dev/null 2>&1 || switch_failed "$service is not loaded"
 	clear_activation_pending
 }
 
-# activate_launchd_service UID PLIST RELOAD loads PLIST and restarts the daemon
-# if activation_required is 1. RELOAD is 1 when launchd may hold an older plist.
+# activate_launchd_service UID PLIST RELOAD loads PLIST and makes sure that a new
+# daemon runs if activation_required is 1. RELOAD is 1 when launchd may hold an older plist.
 # It sets activation_changed to 1 when the job was not loaded where it belongs.
 activate_launchd_service() {
 	launchd_uid=$1
