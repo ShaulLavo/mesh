@@ -210,7 +210,8 @@ func bornBefore(info DarwinProcessInfo, sec, usec uint64) bool {
 func darwinSystemTCPListeners(ctx context.Context, port int) ([]netip.Addr, error) {
 	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(bounded, "/usr/sbin/netstat", "-an", "-p", "tcp").Output()
+	// Without -l, netstat cuts IPv6 addresses to 16 characters.
+	out, err := exec.CommandContext(bounded, "/usr/sbin/netstat", "-an", "-l", "-p", "tcp").Output()
 	if err != nil {
 		return nil, errors.New("cannot inspect system TCP listeners with netstat")
 	}
