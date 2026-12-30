@@ -111,6 +111,9 @@ func (m *linkMachine) denyOpen(t *testing.T, files ...string) {
 		t.Fatal("deny succeeded although another file has a say")
 	}
 	requireText(t, err.Error(), append(files, "can't tell whether it stays off", "Keep the other lines", "sudo ethtool lan0")...)
+	if slices.ContainsFunc(files, m.isVolatile) != strings.Contains(err.Error(), "run mesh wake deny again then") {
+		t.Fatalf("error = %q, want advice for after the restart only for files in /run", err)
+	}
 	if m.awake[testCard] {
 		t.Fatal("the card still wakes now")
 	}

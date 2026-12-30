@@ -185,8 +185,18 @@ func (l *linkFiles) deny(ctx context.Context, device string) ([]string, error) {
 	if len(cards) == 0 {
 		cards = []string{"CARD"}
 	}
-	return notes, fmt.Errorf("waking is off now, but Mesh can't tell whether it stays off after a restart, because of %s. To be sure, delete the %s lines there and run mesh wake deny again. Keep the other lines, because the names of cards can depend on them. %s", strings.Join(open, ", "), wakeKey, howToLook(cards))
+	return notes, fmt.Errorf("waking is off now, but Mesh can't tell whether it stays off after a restart, because of %s. To be sure, delete the %s lines there and run mesh wake deny again. Keep the other lines, because the names of cards can depend on them. %s%s", strings.Join(open, ", "), wakeKey, l.volatileAdvice(open), howToLook(cards))
 }
+
+// volatileAdvice is for files that are in the way even without a wake line.
+func (l *linkFiles) volatileAdvice(files []string) string {
+	if !slices.ContainsFunc(files, l.isVolatile) {
+		return ""
+	}
+	return fmt.Sprintf("Files in %s are gone after a restart, so run mesh wake deny again then. ", l.volatile)
+}
+
+func (l *linkFiles) isVolatile(path string) bool { return strings.HasPrefix(path, l.volatile+"/") }
 
 // denied looks at every .link file whose cards may wake because of Mesh, and at
 // the one of device.
@@ -279,7 +289,7 @@ func (l *linkFiles) look(name string) findings {
 		if filepath.Base(path) == dropInFile && !mine {
 			found.foreign = append(found.foreign, path)
 		}
-		if strings.HasPrefix(path, l.volatile+"/") || saysWake(path) {
+		if l.isVolatile(path) || saysWake(path) {
 			found.others = append(found.others, path)
 		}
 	}
