@@ -249,6 +249,9 @@ func TestTextMasksValuesAfterAColonLabel(t *testing.T) {
 		{"id:" + uuid, "id:" + m.Value("uuid", uuid)},
 		{"user:alice@example.com", "user:" + m.Value("email", "alice@example.com")},
 		{"path:/home/alice/project", "path:~/project"},
+		{"path:/home/alice/src,path:/Users/bob/app", "path:~/src,path:~/app"},
+		{"PATH=/home/alice/bin:/home/bob/bin", "PATH=~/bin:~/bin"},
+		{"a:/home/alice/project", "a:~/project"},
 		{"route:dev.mesh.mesh.test/ai", "route:<domain>/ai"},
 		{"/work/cache/addr:192.0.2.1", "/work/cache/addr:" + m.Value("ip", "192.0.2.1")},
 	} {
