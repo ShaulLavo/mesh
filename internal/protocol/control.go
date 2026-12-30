@@ -115,6 +115,10 @@ type SessionInfo struct {
 	// memory and resumes on the next attach. Its State stays exited so older
 	// clients, which reject unknown states, still list the host.
 	Hibernated *recovery.Hibernation `json:"hibernated,omitempty"`
+	// UnknownReason is set on a session that Mesh can call neither running nor
+	// over, and says why. Its State stays the last live one so older clients,
+	// which reject unknown states, still list the host.
+	UnknownReason string `json:"unknownReason,omitempty"`
 	// MemoryBytes is the proportional memory of the session's process tree,
 	// zero when the host cannot measure it.
 	MemoryBytes uint64 `json:"memoryBytes,omitempty"`

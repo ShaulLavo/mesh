@@ -213,7 +213,7 @@ func demandService(idle time.Duration) meshserve.Service {
 
 func waitForDemand(t *testing.T, manager *demandManager, want string) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for time.Now().Before(deadline) {
 		if manager.Status("dev").State == want {
 			return
@@ -402,7 +402,7 @@ func TestDemandRouteStopsWhenItsRecipeChangesOrItIsRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager.Sync(nil)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for {
 		if _, stopped := sessions.counts(); stopped == 2 {
 			break
@@ -517,7 +517,7 @@ func TestDemandListenerProxiesAndCountsConnections(t *testing.T) {
 	if started, _ := sessions.counts(); started != 1 {
 		t.Fatalf("started %d sessions, want 1 for the on-demand listener only", started)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for manager.Status("dev").Connections != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("a closed connection is still counted")
@@ -585,7 +585,7 @@ func TestDemandListenersCloseWhileConnectionsArrive(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(5 * time.Second):
+	case <-time.After(demandHangLimit):
 		t.Fatal("closing a listener with connections arriving deadlocked")
 	}
 	close(stop)
@@ -711,7 +711,7 @@ func TestDemandRemovalRetriesAFailedStop(t *testing.T) {
 	sessions.failStops(nil)
 	manager.Sync(nil)
 	waitForStops(t, sessions, 2)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for sessions.liveCount() != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("a removed route forgot the session its failed stop left running")
@@ -763,7 +763,7 @@ func waitForSettledRoute(t *testing.T, manager *demandManager) {
 		route = manager.retiring["dev"]
 	}
 	manager.mu.Unlock()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for {
 		route.mu.Lock()
 		settled := route.pending == nil
@@ -780,7 +780,7 @@ func waitForSettledRoute(t *testing.T, manager *demandManager) {
 
 func waitForStops(t *testing.T, sessions *fakeDemandSessions, want int) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for {
 		if _, stopped := sessions.counts(); stopped >= want {
 			return
@@ -875,7 +875,7 @@ func upgradeThrough(t *testing.T, address string) net.Conn {
 
 func expectClosed(t *testing.T, connection net.Conn, what string) {
 	t.Helper()
-	_ = connection.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_ = connection.SetReadDeadline(time.Now().Add(demandHangLimit))
 	if _, err := connection.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("%s left its hijacked upstream tunnel open (read: %v)", what, err)
 	}
@@ -907,7 +907,7 @@ func TestDemandManagerCloseClosesHijackedConnections(t *testing.T) {
 
 	manager.Close()
 	expectClosed(t, connection, "closing the manager")
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for manager.Status("dev").Connections != 0 {
 		if time.Now().After(deadline) {
 			t.Fatalf("connections = %d after close, want 0", manager.Status("dev").Connections)
@@ -952,7 +952,7 @@ func TestDemandRetirementRecoversWithoutAnotherSync(t *testing.T) {
 	waitForSettledRoute(t, manager)
 
 	sessions.failStops(nil)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for sessions.liveCount() != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("a removed route's worker kept running after its stop could succeed")

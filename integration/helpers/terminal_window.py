@@ -1102,13 +1102,16 @@ SCENARIOS = {
 
 def print_worker_logs(fixture):
     # The client reports a failed start without its errno, which only this log holds.
-    for log in sorted(fixture.root.glob("*/s/*/worker.log")):
+    # An empty log beside a launch marker means the worker ended without reporting an error.
+    for directory in sorted(fixture.root.glob("*/s/*/")):
+        name = directory.relative_to(fixture.root)
+        if (directory / ".launching").exists():
+            print(f"{name}: never published, metadata {(directory / 'meta.json').exists()}", file=sys.stderr)
         try:
-            text = log.read_text(errors="replace")
+            text = (directory / "worker.log").read_text(errors="replace")
         except FileNotFoundError:
             continue  # The daemon can still be removing a forgotten session.
-        if text:
-            print(f"{log.relative_to(fixture.root)}: {text[-3000:]}", file=sys.stderr)
+        print(f"{name}/worker.log: {text[-3000:] or '(empty)'}", file=sys.stderr)
 
 
 def print_diagnostics(fixture):

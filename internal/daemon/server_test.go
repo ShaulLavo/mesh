@@ -587,6 +587,8 @@ func (*serverTestCatalog) Remove(context.Context, storage.SessionID) error {
 	return nil
 }
 
+func (*serverTestCatalog) Doubt(storage.SessionID) string { return "" }
+
 func (*serverTestCatalog) PruneLabelled(context.Context, string, storage.SessionID) ([]storage.SessionID, error) {
 	return nil, nil
 }

@@ -73,12 +73,15 @@ func TestSessionIdleAndMemoryCells(t *testing.T) {
 	asleep := hibernatedRow("ZZ99", "khI9qfAZ1eqQXe4C2JhMIfS8lwSL_GC5Aef-MsKEYZE", now.Add(-2*24*time.Hour))
 	woken := asleep
 	woken.ReplacementID = "AB12"
+	uncertain := live
+	uncertain.UnknownReason = "its worker is gone"
 	for _, test := range []struct {
 		name                string
 		row                 protocol.SessionInfo
 		state, idle, memory string
 	}{
 		{"live since last output", live, "detached", "12m", "412M"},
+		{"neither running nor over", uncertain, "unknown", "12m", "412M"},
 		{"live never printed", silent, "running", "45s", "-"},
 		{"exited", exited, "exited", "-", "-"},
 		{"hibernated", asleep, "hibernated", "2d", "-"},

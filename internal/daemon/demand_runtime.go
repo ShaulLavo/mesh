@@ -26,6 +26,10 @@ type serviceRuntimeStore interface {
 
 type managedDemandSessions interface {
 	reserveLabelled(context.Context) (session.Reservation, error)
+	// releaseReserved gives back a reservation whose start launched nothing,
+	// and neverLaunched reads from it that nothing was launched.
+	releaseReserved(session.Reservation) error
+	neverLaunched(*storage.ServiceAttempt) bool
 	startReserved(context.Context, session.Reservation, meshserve.Service) (session.CommandProcess, error)
 	ownedFate(context.Context, *storage.ServiceAttempt) ownedObservation
 	stopOwned(context.Context, *storage.ServiceAttempt) error
@@ -430,7 +434,9 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 	ref, err := r.prepareRuntimeStart(transition, service, cause)
 	if err != nil {
 		m.finishPhase()
+		r.markUnlaunched(ref)
 		r.runtimeFailedAdmission()
+		r.settleUnlaunched()
 		r.finishStart(transition, "", err, cause)
 		return
 	}
@@ -443,7 +449,8 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 	if err != nil {
 		var noStart *recovery.LaunchFailure
 		if errors.As(err, &noStart) {
-			_ = r.consumeRuntime(ref, ownedObservation{fate: sessionEnded})
+			r.markUnlaunched(ref)
+			r.settleUnlaunched()
 			err = demandFailure{summary: err.Error(), message: err.Error(), ended: true}
 		}
 	} else {
@@ -459,6 +466,47 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 	if err == nil {
 		m.sessions.pruneLabelled(m.ctx, service.Label(), ref.ID)
 	}
+}
+
+func (r *demandRoute) markUnlaunched(ref session.Reservation) {
+	// A start refused before it reserved anything adds no attempt, and must
+	// not hide one that is still waiting to be given back.
+	if ref == (session.Reservation{}) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unlaunched = ref
+}
+
+// settleUnlaunched gives back an attempt no process was made for, because no
+// session will ever end to clear it: first its reservation, then its place in
+// the record. Until both are done it returns false, the attempt stays marked,
+// and the supervisor tries again. A daemon that restarts in between reads the
+// same from the reservation.
+func (r *demandRoute) settleUnlaunched() bool {
+	r.mu.Lock()
+	ref := r.unlaunched
+	r.mu.Unlock()
+	if ref == (session.Reservation{}) {
+		return true
+	}
+	releaseErr := r.manager.persistence.sessions.releaseReserved(ref)
+	err := r.changeRuntime(func(record *storage.ServiceRuntime) error {
+		if record.Attempt != nil && record.Attempt.Reference == ref {
+			consumeRuntimeObservation(record, ownedObservation{fate: sessionEnded}, true, r.manager.now())
+		}
+		return nil
+	}, r.mirrorRuntimeSchedule)
+	if err != nil || releaseErr != nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unlaunched == ref {
+		r.unlaunched = session.Reservation{}
+	}
+	return true
 }
 
 func (r *demandRoute) awaitRuntimeReady(service meshserve.Service, ref session.Reservation) error {
@@ -647,6 +695,10 @@ func (r *demandRoute) adoptRuntime(ctx context.Context, transition *demandTransi
 	observation := ownedObservation{}
 	if record.Attempt != nil {
 		observation = r.manager.persistence.sessions.ownedFate(ctx, record.Attempt)
+	}
+	if record.Attempt != nil && observation.fate == sessionUnknown && r.manager.persistence.sessions.neverLaunched(record.Attempt) {
+		r.markUnlaunched(record.Attempt.Reference)
+		observation = ownedObservation{fate: sessionEnded}
 	}
 	r.restoreObservedRuntime(transition, record, observation)
 }

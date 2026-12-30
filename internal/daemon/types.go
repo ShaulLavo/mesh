@@ -6,8 +6,10 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transport"
+	"github.com/shaul/mesh/internal/worker"
 )
 
 // CatalogStore is the durable boundary used while rediscovering local workers.
@@ -26,14 +28,24 @@ type WorkerProbe interface {
 	Probe(context.Context, string) error
 }
 
+// WorkerTable is one look at the session workers running on this host. It
+// decides whether the session in dir is over, and says what is in the way
+// when that cannot be decided.
+type WorkerTable interface {
+	Session(dir string, command session.CommandProcess) (worker.SessionLife, string)
+}
+
 // CatalogConfig contains the external boundaries needed for reconciliation.
 type CatalogConfig struct {
 	SessionsDir string
 	Host        storage.Host
 	Store       CatalogStore
 	Probe       WorkerProbe
-	BootID      func() string
-	Now         func() time.Time
+	// Workers reads the session workers running on this host. It defaults to
+	// the kernel's process table.
+	Workers func() WorkerTable
+	BootID  func() string
+	Now     func() time.Time
 	// OnReconcile observes successful passes, including unchanged passes.
 	// The caller observes failures through Reconcile's returned error.
 	OnReconcile func([]storage.Session)

@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -28,6 +27,7 @@ type Catalog struct {
 	host             storage.Host
 	store            CatalogStore
 	probe            WorkerProbe
+	workers          func() WorkerTable
 	bootID           func() string
 	now              func() time.Time
 	onReconcile      func([]storage.Session)
@@ -35,6 +35,8 @@ type Catalog struct {
 	onObservation    func(error)
 	executionJournal func() (*execution.Journal, error)
 
+	// currentBoot is the host's boot as the latest scan read it.
+	currentBoot     string
 	metadata        map[storage.SessionID]directoryRevision
 	scannedMetadata map[storage.SessionID]directoryRevision
 	// scannedExitedAt is each exited session's validated exit time, from the
@@ -43,15 +45,28 @@ type Catalog struct {
 	// ends.
 	scannedExitedAt map[storage.SessionID]time.Time
 	previous        map[storage.SessionID]storage.Session
-	lastSeenAt      time.Time
-	persistedAt     time.Time
-	reconcileGate   chan struct{}
+	// problems is what is wrong with each unusable record, by directory name,
+	// so it is logged once and not on every scan.
+	problems        map[string]string
+	scannedProblems map[string]string
+	// over holds the sessions already shown to be over, each with its
+	// directory as it was then. Starting anything there changes the directory,
+	// so the host's processes are read only when something changed.
+	over          map[storage.SessionID]directoryRevision
+	scannedOver   map[storage.SessionID]directoryRevision
+	doubts        sessionDoubts
+	lastSeenAt    time.Time
+	persistedAt   time.Time
+	reconcileGate chan struct{}
 }
 
 // NewCatalog validates and retains the boundaries used by a local catalog.
 func NewCatalog(cfg CatalogConfig) (*Catalog, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.Workers == nil {
+		cfg.Workers = func() WorkerTable { return worker.ObserveWorkers() }
 	}
 	if err := validateCatalogConfig(cfg); err != nil {
 		return nil, err
@@ -61,6 +76,7 @@ func NewCatalog(cfg CatalogConfig) (*Catalog, error) {
 		host:          cloneHost(cfg.Host),
 		store:         cfg.Store,
 		probe:         cfg.Probe,
+		workers:       cfg.Workers,
 		bootID:        cfg.BootID,
 		now:           cfg.Now,
 		onReconcile:   cfg.OnReconcile,
@@ -88,6 +104,9 @@ func (c *Catalog) Reconcile(ctx context.Context) (resultErr error) {
 			c.onObservation(resultErr)
 		}
 	}()
+	if err := c.loadPrevious(ctx); err != nil {
+		return err
+	}
 	observed, err := c.scan(ctx)
 	if err != nil {
 		return err
@@ -99,9 +118,6 @@ func (c *Catalog) Reconcile(ctx context.Context) (resultErr error) {
 	host.LastSeenAt = c.now().UTC()
 	if host.LastSeenAt.IsZero() || host.LastSeenAt.UnixMilli() < 0 {
 		return fmt.Errorf("daemon: reconcile host %s: clock returned invalid observation time", host.ID)
-	}
-	if err := c.loadPrevious(ctx); err != nil {
-		return err
 	}
 	observed, retired := c.retireFinishedSessions(observed)
 	next, changes, diff := c.sessionChanges(observed, retired)
@@ -118,7 +134,7 @@ func (c *Catalog) Reconcile(ctx context.Context) (resultErr error) {
 	if changes.Host != nil {
 		c.persistedAt = host.LastSeenAt
 	}
-	diff.MetadataChanged = c.metadataChanges(next)
+	diff.MetadataChanged = c.metadataChanges(next, c.doubts.publish())
 	c.metadata = c.scannedMetadata
 	c.publishDiff(diff)
 	if c.onReconcile != nil {
@@ -166,16 +182,25 @@ func (c *Catalog) Get(ctx context.Context, id storage.SessionID) (storage.Sessio
 	return session, nil
 }
 
+// scan observes every session in two steps. The first reads the records and
+// asks the workers. Whatever that does not show alive is settled together
+// afterwards, against one look at the host's processes that is newer than
+// everything read before it.
 func (c *Catalog) scan(ctx context.Context) ([]storage.Session, error) {
 	entries, err := os.ReadDir(c.sessionsDir)
 	if err != nil {
 		return nil, fmt.Errorf("daemon: read session directory %s: %w", c.sessionsDir, err)
 	}
 
+	c.currentBoot = c.bootID()
 	c.scannedMetadata = make(map[storage.SessionID]directoryRevision)
 	c.scannedExitedAt = make(map[storage.SessionID]time.Time)
-	currentBootID := c.bootID()
+	c.scannedProblems = make(map[string]string)
+	c.scannedOver = make(map[storage.SessionID]directoryRevision)
+	c.doubts.begin()
+	seen := make(map[storage.SessionID]bool, len(entries))
 	observed := make([]storage.Session, 0, len(entries))
+	var unsettled []sighting
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -183,109 +208,28 @@ func (c *Catalog) scan(ctx context.Context) ([]storage.Session, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("daemon: scan session directory %s: %w", c.sessionsDir, err)
 		}
-
-		if err := c.observeDirectory(entry); err != nil {
-			return nil, err
-		}
-		dir := filepath.Join(c.sessionsDir, entry.Name())
-		if _, err := os.Lstat(paths.Launching(dir)); err == nil {
-			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("daemon: inspect launching session %s: %w", entry.Name(), err)
-		}
-		meta, err := worker.ReadMeta(dir)
-		if err != nil && worker.ReservedPurpose(dir).IsPipe() {
+		current, found := c.sight(entry)
+		if !found {
 			continue
 		}
-		if err != nil {
-			// A directory with no metadata at all is a reservation whose marker
-			// has not landed yet. It belongs to a create still in flight, so it
-			// is not this scan's to report on.
-			if errors.Is(err, os.ErrNotExist) {
-				// Forgotten metadata may already be gone after an interrupted
-				// retirement. Keep its intent in the scan until cleanup finishes.
-				if _, markerErr := os.Lstat(paths.Forgotten(dir)); markerErr == nil {
-					if forgotten, ok := quarantinedSession(c.host.ID, entry.Name(), c.now()); ok {
-						observed = append(observed, forgotten)
-					}
-				}
-				continue
-			}
-			// Anything else is a damaged record, most likely a torn write from
-			// power loss. Quarantine it: one unreadable directory must not take
-			// down a daemon that has healthy sessions to coordinate, and this
-			// runs before the Unix socket exists, so failing here would leave no
-			// way in to repair it. It is reported as interrupted rather than
-			// dropped, because omitting it entirely would let ReconcileHost
-			// declare live sessions dead.
-			quarantined, ok := quarantinedSession(c.host.ID, entry.Name(), c.now())
-			if !ok {
-				log.Printf("daemon: ignoring session directory %s with unreadable metadata: %v", entry.Name(), err)
-				continue
-			}
-			log.Printf("daemon: session %s has unreadable metadata, recording it as interrupted: %v", entry.Name(), err)
-			observed = append(observed, quarantined)
+		seen[current.id()] = true
+		if c.answers(ctx, current) {
+			observed = append(observed, current.living())
 			continue
 		}
-		if !meta.HasTerminal() {
-			continue
-		}
-		// A record that decodes but contradicts itself is not a torn write; it
-		// means something wrote a session directory Mesh does not understand.
-		// That stays fatal, so the scan never mutates on a view it cannot trust.
-		session, probe, err := sessionFromMeta(c.host.ID, entry.Name(), meta)
-		if err != nil {
-			return nil, err
-		}
-
-		if (session.State == storage.StateRunning || session.State == storage.StateDetached) && meta.BootID != "" && currentBootID != "" && meta.BootID != currentBootID {
-			session.State = storage.StateInterrupted
-			probe = false
-		}
-		if probe {
-			probeErr := c.probe.Probe(ctx, paths.Socket(dir))
-			if err := ctx.Err(); err != nil {
-				return nil, fmt.Errorf("daemon: probe session %s: %w", meta.ID, err)
-			}
-			if probeErr != nil {
-				if !workerDefinitelyUnavailable(probeErr) {
-					return nil, fmt.Errorf("daemon: probe session %s inconclusive: %w", meta.ID, probeErr)
-				}
-				// A clean worker records exited metadata before removing its socket.
-				// Reread after a definitive dial failure so stale running metadata
-				// cannot turn a normal exit into an interruption.
-				refreshed, err := worker.ReadMeta(dir)
-				if err != nil {
-					return nil, fmt.Errorf("daemon: reread unavailable session %s metadata: %w", meta.ID, err)
-				}
-				refreshedSession, stillRunning, err := sessionFromMeta(c.host.ID, entry.Name(), refreshed)
-				if err != nil {
-					return nil, err
-				}
-				if stillRunning && refreshed.BootID != "" && currentBootID != "" && refreshed.BootID != currentBootID {
-					refreshedSession.State = storage.StateInterrupted
-					stillRunning = false
-				}
-				if stillRunning {
-					refreshedSession.State = storage.StateInterrupted
-				}
-				session, meta = refreshedSession, refreshed
-			}
-		}
-		if session.State == storage.StateExited && meta.ExitedAt != nil {
-			c.scannedExitedAt[session.ID] = *meta.ExitedAt
-		}
-		observed = append(observed, session)
+		unsettled = append(unsettled, current)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("daemon: scan session directory %s: %w", c.sessionsDir, err)
+	}
+	unsettled = append(unsettled, c.vanished(seen)...)
+	observed = append(observed, c.settle(unsettled)...)
+	c.problems, c.over = c.scannedProblems, c.scannedOver
 
 	sort.Slice(observed, func(i, j int) bool {
 		return observed[i].ID < observed[j].ID
 	})
 	return observed, nil
-}
-
-func workerDefinitelyUnavailable(err error) bool {
-	return errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func sessionFromMeta(hostID storage.HostID, directory string, meta worker.Meta) (storage.Session, bool, error) {
@@ -310,6 +254,9 @@ func sessionFromMeta(hostID storage.HostID, directory string, meta worker.Meta) 
 	}
 	if meta.CreatedAt.IsZero() || meta.CreatedAt.UnixMilli() < 0 {
 		return storage.Session{}, false, fmt.Errorf("daemon: session %s has invalid creation time", meta.ID)
+	}
+	if meta.LastAttachedAt != nil && (meta.LastAttachedAt.IsZero() || meta.LastAttachedAt.UnixMilli() < 0) {
+		return storage.Session{}, false, fmt.Errorf("daemon: session %s has invalid attachment time", meta.ID)
 	}
 
 	session := storage.Session{
@@ -336,7 +283,9 @@ func sessionFromMeta(hostID storage.HostID, directory string, meta worker.Meta) 
 		if meta.ExitedAt == nil || meta.ExitCode == nil {
 			return storage.Session{}, false, fmt.Errorf("daemon: exited session %s has incomplete exit fields", meta.ID)
 		}
-		if meta.ExitedAt.IsZero() || meta.ExitedAt.UnixMilli() < 0 || meta.ExitedAt.Before(meta.CreatedAt) {
+		// The exit may read earlier than the creation: both are wall-clock
+		// times, and the clock can be set back while the session runs.
+		if meta.ExitedAt.IsZero() || meta.ExitedAt.UnixMilli() < 0 {
 			return storage.Session{}, false, fmt.Errorf("daemon: exited session %s has invalid exit time", meta.ID)
 		}
 		exitCode := *meta.ExitCode
@@ -394,28 +343,6 @@ func cloneCatalogString(value *string) *string {
 	}
 	cloned := *value
 	return &cloned
-}
-
-// quarantinedSession is the record kept for a session directory whose metadata
-// cannot be trusted. The session is real — the directory exists and something
-// created it — but its command, PID and creation time are unknowable, so it is
-// reported as interrupted, which is exactly what "we cannot account for this
-// process any more" means everywhere else in Mesh.
-//
-// It returns false when the directory name is not a session ID at all, in which
-// case there is nothing to record and the caller skips it.
-func quarantinedSession(hostID storage.HostID, directory string, now time.Time) (storage.Session, bool) {
-	parsed, err := session.ParseID(directory)
-	if err != nil || parsed != directory {
-		return storage.Session{}, false
-	}
-	return storage.Session{
-		ID:        storage.SessionID(directory),
-		HostID:    hostID,
-		Command:   []string{"unknown"},
-		State:     storage.StateInterrupted,
-		CreatedAt: now,
-	}, true
 }
 
 const (

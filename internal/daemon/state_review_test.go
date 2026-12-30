@@ -32,7 +32,7 @@ func TestWatchReviewID1IndependentRecoveryRefresh(t *testing.T) {
 	if err := recovery.Write(dir, record); err != nil {
 		t.Fatal(err)
 	}
-	lifecycle := &lifecycle{sessionsDir: root, host: storage.Host{ID: "host"}}
+	lifecycle := &lifecycle{catalog: &lifecycleTestCatalog{}, sessionsDir: root, host: storage.Host{ID: "host"}}
 	broker.sessionsChanged(SessionDiff{Added: []storage.Session{row}})
 	sub, _, err := broker.subscribe(protocol.StateWatch{Topics: []string{protocol.TopicSessions}})
 	if err != nil {
@@ -209,7 +209,7 @@ func TestWatchReviewID1MetadataRevisionNoIdleProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer broker.unsubscribe(sub)
-	owner := &lifecycle{sessionsDir: root, host: catalog.host}
+	owner := &lifecycle{catalog: catalog, sessionsDir: root, host: catalog.host}
 	broker.projectDirty(t.Context(), owner)
 	if broker.snapshotLockedForTest(sub).Sessions[0].Recovery.ShellDirectory != root {
 		t.Fatal("known-good metadata projection missing")
@@ -256,7 +256,7 @@ func TestWatchReviewID1MetadataSupersededCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer broker.unsubscribe(sub)
-	owner := &lifecycle{sessionsDir: root, host: storage.Host{ID: "host"}}
+	owner := &lifecycle{catalog: &lifecycleTestCatalog{}, sessionsDir: root, host: storage.Host{ID: "host"}}
 	projection, _ := broker.nextProjection()
 	read, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() {
