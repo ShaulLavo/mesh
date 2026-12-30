@@ -139,7 +139,7 @@ func checkDaemonConfig() error {
 	}
 	stateDir, err := paths.StateDirPath()
 	if err != nil {
-		return err
+		return fmt.Errorf("check the deployment policy: %w", err)
 	}
 	if err := domainpolicy.InitializeReadOnlyDeployment(filepath.Join(filepath.Dir(path), "domains.json"), stateDir); err != nil {
 		return fmt.Errorf("check the deployment policy: %w", err)
