@@ -8,6 +8,7 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/session"
+	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -80,6 +81,7 @@ func (l *lifecycle) readRecovery(ctx context.Context, request protocol.Control) 
 }
 
 func (l *lifecycle) addRecoveryInfo(info *protocol.SessionInfo, lean bool) {
+	info.UnknownReason = l.catalog.Doubt(storage.SessionID(info.ID))
 	dir := filepath.Join(l.sessionsDir, info.ID)
 	meta, metaErr := worker.ReadMeta(dir)
 	if metaErr == nil {

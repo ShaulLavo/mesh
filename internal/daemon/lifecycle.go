@@ -39,6 +39,7 @@ type lifecycleCatalog interface {
 	Get(context.Context, storage.SessionID) (storage.Session, error)
 	Remove(context.Context, storage.SessionID) error
 	PruneLabelled(context.Context, string, storage.SessionID) ([]storage.SessionID, error)
+	Doubt(storage.SessionID) string
 }
 
 type launchWorker func(worker.LaunchConfig) (worker.Launched, error)
@@ -1107,7 +1108,10 @@ func (l *lifecycle) remove(ctx context.Context, request protocol.Control) (proto
 	if err != nil {
 		return protocol.Control{}, fmt.Errorf("daemon: %s: %w", request.Type, err)
 	}
-	if stored.State == storage.StateRunning || stored.State == storage.StateDetached {
+	if doubt := l.catalog.Doubt(storage.SessionID(id)); doubt != "" {
+		return protocol.Control{}, fmt.Errorf("daemon: session %s is kept because it may still run: %s", id, doubt)
+	}
+	if liveState(stored.State) {
 		return protocol.Control{}, fmt.Errorf("daemon: session %s is %s; kill it before removing it", id, stored.State)
 	}
 	if err := l.catalog.Remove(ctx, storage.SessionID(id)); err != nil {

@@ -240,7 +240,7 @@ func (l *lifecycle) unpublishedCandidate(dir, id string, cause error) (labelledS
 	if reserved && knownOtherBoot(ref.BootID) {
 		return labelledSession{}, nil
 	}
-	if !reserved && errors.Is(cause, os.ErrNotExist) && l.abandonedLaunchDir(id) {
+	if errors.Is(cause, os.ErrNotExist) && l.abandonedAllocation(id, ref, reserved) {
 		return labelledSession{}, nil
 	}
 	return labelledSession{}, fmt.Errorf("session %s has unreadable metadata; Mesh cannot rule out a running service: %w", id, cause)
@@ -250,10 +250,20 @@ func knownOtherBoot(boot string) bool {
 	return boot != "" && worker.BootID() != "" && boot != worker.BootID()
 }
 
+// abandonedAllocation reports a directory no worker was started for and none
+// will be. A keyed job's reservation is its receipt and is never abandoned.
+func (l *lifecycle) abandonedAllocation(id string, ref session.Reservation, reserved bool) bool {
+	if !reserved {
+		return l.abandonedLaunchDir(id, isLaunchRemnant)
+	}
+	return ref.Purpose == session.Managed && l.abandonedLaunchDir(id, func(fs.DirEntry) bool { return true }) &&
+		worker.NeverLaunched(l.sessionsDir, ref)
+}
+
 // Reserve can leave a barrier and staged files before publishing the
 // reservation that every worker needs to start. Allow the full launch
 // window even for an empty directory. Any other evidence still blocks.
-func (l *lifecycle) abandonedLaunchDir(id string) bool {
+func (l *lifecycle) abandonedLaunchDir(id string, remnant func(fs.DirEntry) bool) bool {
 	root, err := os.OpenRoot(l.sessionsDir)
 	if err != nil {
 		return false
@@ -269,7 +279,7 @@ func (l *lifecycle) abandonedLaunchDir(id string) bool {
 		return false
 	}
 	for _, entry := range entries {
-		if !isLaunchRemnant(entry) {
+		if !remnant(entry) {
 			return false
 		}
 	}
@@ -317,6 +327,25 @@ func (l *lifecycle) reserveLabelled(ctx context.Context) (session.Reservation, e
 		return ref, fmt.Errorf("daemon: reserve managed worker: %w", err)
 	}
 	return ref, nil
+}
+
+// neverLaunched reports an attempt that is over because it never began. Only
+// adoption may ask: a start still under way in this daemon looks the same
+// until it creates the worker's log.
+func (l *lifecycle) neverLaunched(attempt *storage.ServiceAttempt) bool {
+	ref := attempt.Reference
+	if ref.Validate() != nil || ref.Purpose != session.Managed || attempt.Process != (session.CommandProcess{}) {
+		return false
+	}
+	if !worker.NeverLaunched(l.sessionsDir, ref) {
+		return false
+	}
+	life, _ := worker.ObserveWorkers().Session(filepath.Join(l.sessionsDir, ref.ID), attempt.Process)
+	return life == worker.LifeGone
+}
+
+func (l *lifecycle) releaseReserved(ref session.Reservation) error {
+	return worker.ReleaseReservation(l.sessionsDir, ref) //nolint:wrapcheck // worker names the reservation
 }
 
 func (l *lifecycle) startReserved(ctx context.Context, ref session.Reservation, service meshserve.Service) (session.CommandProcess, error) {
@@ -371,8 +400,11 @@ func (l *lifecycle) ownedFate(ctx context.Context, attempt *storage.ServiceAttem
 		return observation
 	}
 	// The worker may still be draining output and publishing a normal exit.
-	// As in catalog discovery, reread after a definitive socket failure.
-	if !workerDefinitelyUnavailable(newUnixWorkerProbe().Probe(ctx, paths.Socket(dir))) {
+	// As in the catalog's scan, reread once it is known to be gone.
+	if newUnixWorkerProbe().Probe(ctx, paths.Socket(dir)) == nil {
+		return observation
+	}
+	if life, _ := worker.ObserveWorkers().Session(dir, observation.process); life != worker.LifeGone {
 		return observation
 	}
 	meta, err = worker.ReadMeta(dir)

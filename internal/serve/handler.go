@@ -323,10 +323,9 @@ func (p *attributedTransportPool) forListener(listener sockdiag.AttributedListen
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp", pinnedAddr)
 		},
-		MaxIdleConns:          16,
-		MaxIdleConnsPerHost:   16,
-		IdleConnTimeout:       60 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     60 * time.Second,
 	}
 	p.items[key] = tr
 	return tr

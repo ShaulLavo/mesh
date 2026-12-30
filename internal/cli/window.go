@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -366,7 +367,7 @@ func (a *application) localPickerSessionAction(ctx context.Context, request Pick
 }
 
 func forgetLocalSession(parent context.Context, current Session) error {
-	if probeLiveness(current.Dir, &current.Meta) == LivenessAlive {
+	if liveness, _ := probeLiveness(current.Dir, &current.Meta, worker.ObserveWorkers); liveness == LivenessAlive {
 		return fmt.Errorf("session %s is still running; kill it before removing it", current.ID)
 	}
 	stateDir, err := paths.StateDir()
@@ -394,11 +395,12 @@ func forgetLocalSession(parent context.Context, current Session) error {
 	if execution.ProtectedSession(filepath.Dir(current.Dir), current.ID) {
 		return fmt.Errorf("session %s requires its online daemon to preserve its execution receipt", current.ID)
 	}
-	switch probeLiveness(current.Dir, &current.Meta) {
+	liveness, reason := probeLiveness(current.Dir, &current.Meta, worker.ObserveWorkers)
+	switch liveness {
 	case LivenessAlive:
 		return fmt.Errorf("session %s is still running; kill it before removing it", current.ID)
 	case LivenessUnknown:
-		return fmt.Errorf("session %s liveness is unknown; refusing to remove it", current.ID)
+		return fmt.Errorf("session %s is kept because it may still run: %s", current.ID, cmp.Or(reason, "its worker does not answer. Run mesh kill "+current.ID+" first"))
 	case LivenessGone:
 	}
 	// The daemon may have a durable row from before it stopped. Keep a marker

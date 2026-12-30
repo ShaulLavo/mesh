@@ -3071,16 +3071,6 @@
       "function": "Catalog.Reconcile"
     },
     {
-      "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"gocognit\",\"func `(*Catalog).scan`\",\"Catalog.scan\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",
-      "gate": "golangci",
-      "file": "internal/daemon/catalog.go",
-      "rule": "gocognit",
-      "text": "func `(*Catalog).scan`",
-      "function": "Catalog.scan"
-    },
-    {
       "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"gocognit\",\"func `sessionFromMeta`\",\"sessionFromMeta\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",
@@ -3089,26 +3079,6 @@
       "rule": "gocognit",
       "text": "func `sessionFromMeta`",
       "function": "sessionFromMeta"
-    },
-    {
-      "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"nestif\",\"`if err != nil` has complex nested blocks (complexity: <score>)\",\"Catalog.scan\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave nested conditional. Phase 4 must flatten the control flow without changing cleanup and failure paths.",
-      "gate": "golangci",
-      "file": "internal/daemon/catalog.go",
-      "rule": "nestif",
-      "text": "`if err != nil` has complex nested blocks (complexity: <score>)",
-      "function": "Catalog.scan"
-    },
-    {
-      "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"nestif\",\"`if probe` has complex nested blocks (complexity: <score>)\",\"Catalog.scan\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave nested conditional. Phase 4 must flatten the control flow without changing cleanup and failure paths.",
-      "gate": "golangci",
-      "file": "internal/daemon/catalog.go",
-      "rule": "nestif",
-      "text": "`if probe` has complex nested blocks (complexity: <score>)",
-      "function": "Catalog.scan"
     },
     {
       "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"wrapcheck\",\"error returned from interface method should be wrapped: sig: func (context.Context).Err() error\",\"validContext\",\"\"]",
@@ -4881,16 +4851,6 @@
       "function": ""
     },
     {
-      "key": "[\"golangci\",\"internal/tui/inspector.go\",\"goconst\",\"string `unknown`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/tui/inspector.go",
-      "rule": "goconst",
-      "text": "string `unknown`",
-      "function": ""
-    },
-    {
       "key": "[\"golangci\",\"internal/tui/inspector.go\",\"gocritic\",\"ifElseChain: rewrite if-else to switch statement\",\"model.detailsFor\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave suspicious or redundant construct. Phase 4 must audit the named diagnostic before simplifying.",
@@ -6379,39 +6339,6 @@
       "text": "Module level import not at top of file",
       "function": "",
       "source": "from terminal_window import run_outside_containing_session, Fixture, Terminal, PROMPT, eventually, require"
-    },
-    {
-      "key": "[\"ruff\",\"integration/helpers/recovery_transactions.py\",\"E402\",\"Module level import not at top of file\",\"\",\"from mesh_control import round_trip\"]",
-      "allowance": 1,
-      "reason": "Pre-wave fixture initialization precedes imports. Phase 4 must preserve helper import paths when moving setup.",
-      "gate": "ruff",
-      "file": "integration/helpers/recovery_transactions.py",
-      "rule": "E402",
-      "text": "Module level import not at top of file",
-      "function": "",
-      "source": "from mesh_control import round_trip"
-    },
-    {
-      "key": "[\"ruff\",\"integration/helpers/recovery_transactions.py\",\"E402\",\"Module level import not at top of file\",\"\",\"from ssh_sessions import SSHFixture\"]",
-      "allowance": 1,
-      "reason": "Pre-wave fixture initialization precedes imports. Phase 4 must preserve helper import paths when moving setup.",
-      "gate": "ruff",
-      "file": "integration/helpers/recovery_transactions.py",
-      "rule": "E402",
-      "text": "Module level import not at top of file",
-      "function": "",
-      "source": "from ssh_sessions import SSHFixture"
-    },
-    {
-      "key": "[\"ruff\",\"integration/helpers/recovery_transactions.py\",\"E402\",\"Module level import not at top of file\",\"\",\"from terminal_window import Fixture, Terminal, PROMPT, eventually, require, run_outside_containing_session\"]",
-      "allowance": 1,
-      "reason": "Pre-wave fixture initialization precedes imports. Phase 4 must preserve helper import paths when moving setup.",
-      "gate": "ruff",
-      "file": "integration/helpers/recovery_transactions.py",
-      "rule": "E402",
-      "text": "Module level import not at top of file",
-      "function": "",
-      "source": "from terminal_window import Fixture, Terminal, PROMPT, eventually, require, run_outside_containing_session"
     },
     {
       "key": "[\"ruff\",\"integration/helpers/shell_recovery.py\",\"E402\",\"Module level import not at top of file\",\"\",\"from terminal_window import run_outside_containing_session, Fixture, Terminal, eventually, require\"]",

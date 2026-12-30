@@ -136,6 +136,7 @@ func hostCatalog(input cli.PickerInput) []host {
 				replacementID: current.ReplacementID, recoveredFrom: current.RecoveredFrom,
 				recoveryDetailsOmitted: current.RecoveryDetailsOmitted,
 				recoveryPending:        current.RecoveryPending,
+				uncertain:              current.UnknownReason != "",
 			}
 			if marker := cli.Hibernation(current); marker != nil {
 				copied := *marker

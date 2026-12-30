@@ -14,7 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"syscall"
+	"sync"
 	"time"
 	"unicode"
 
@@ -473,7 +473,7 @@ func inspectAgentLocalSession(ctx context.Context, host HostRecord, id string, c
 	if _, err := os.Lstat(dir); err != nil {
 		return SessionInspection{}, fmt.Errorf("read session directory: %w", err)
 	}
-	current, ok, err := readAgentLocalSession(ctx, dir)
+	current, ok, err := readAgentLocalSession(ctx, dir, worker.ObserveWorkers)
 	if err != nil {
 		return SessionInspection{}, err
 	}
@@ -534,11 +534,12 @@ func listAgentLocalSessions(ctx context.Context, host HostRecord) ([]protocol.Se
 		return nil, fmt.Errorf("read passive session directory: %w", err)
 	}
 	rows := make([]protocol.SessionInfo, 0, len(entries))
+	workers := sync.OnceValue(worker.ObserveWorkers)
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		current, ok, err := readAgentLocalSession(ctx, filepath.Join(root, entry.Name()))
+		current, ok, err := readAgentLocalSession(ctx, filepath.Join(root, entry.Name()), workers)
 		if err != nil {
 			return nil, err
 		}
@@ -555,13 +556,13 @@ func listAgentLocalSessions(ctx context.Context, host HostRecord) ([]protocol.Se
 }
 
 func agentLocalSessionRow(current Session, hostID string) protocol.SessionInfo {
-	row := protocol.SessionInfo{ID: current.ID, HostID: hostID, Command: current.Command, Cwd: current.Cwd, State: current.State(), CreatedAt: current.CreatedAt, LastAttachedAt: current.LastAttachedAt, DetachedAt: current.DetachedAt, ExitCode: current.ExitCode, Label: current.Label}
+	row := protocol.SessionInfo{ID: current.ID, HostID: hostID, Command: current.Command, Cwd: current.Cwd, State: current.State(), CreatedAt: current.CreatedAt, LastAttachedAt: current.LastAttachedAt, DetachedAt: current.DetachedAt, ExitCode: current.ExitCode, Label: current.Label, UnknownReason: current.UnknownReason}
 	addLocalRecoveryInfo(&row, current, hostID)
 	row.Hibernated = localHibernation(current, row.ReplacementID)
 	return row
 }
 
-func readAgentLocalSession(ctx context.Context, dir string) (Session, bool, error) {
+func readAgentLocalSession(ctx context.Context, dir string, workers func() worker.WorkerTable) (Session, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return Session{}, false, fmt.Errorf("read passive session: %w", err)
 	}
@@ -590,28 +591,19 @@ func readAgentLocalSession(ctx context.Context, dir string) (Session, bool, erro
 	if meta.ID != filepath.Base(dir) {
 		return Session{}, false, errors.New("session metadata belongs to a different directory")
 	}
-	liveness := agentLocalLiveness(ctx, dir, &meta)
-	return Session{Meta: meta, Dir: dir, Liveness: liveness}, true, nil
+	liveness, reason := agentLocalLiveness(ctx, dir, &meta, workers)
+	return Session{Meta: meta, Dir: dir, Liveness: liveness, UnknownReason: reason}, true, nil
 }
 
-func agentLocalLiveness(ctx context.Context, dir string, meta *worker.Meta) Liveness {
-	if boot := worker.BootID(); meta.BootID != "" && boot != "" && meta.BootID != boot {
-		return LivenessGone
-	}
-	conn, err := (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext(ctx, "unix", paths.Socket(dir))
-	if err == nil {
+func agentLocalLiveness(ctx context.Context, dir string, meta *worker.Meta, workers func() worker.WorkerTable) (Liveness, string) {
+	return socketLiveness(dir, meta, workers, func() error {
+		conn, err := (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext(ctx, "unix", paths.Socket(dir))
+		if err != nil {
+			return fmt.Errorf("probe worker socket of %s: %w", meta.ID, err)
+		}
 		_ = conn.Close()
-		return LivenessAlive
-	}
-	if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED) {
-		return LivenessUnknown
-	}
-	refreshed, err := worker.ReadMeta(dir)
-	if err != nil {
-		return LivenessUnknown
-	}
-	*meta = refreshed
-	return LivenessGone
+		return nil
+	})
 }
 
 func validateAgentSessionRows(hostID string, rows []protocol.SessionInfo) error {
