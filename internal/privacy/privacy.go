@@ -35,7 +35,7 @@ const (
 	kindUUID          = "uuid"
 	kindUserHost      = "user-host"
 	uuidPattern       = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
-	ipPattern         = `\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]|[0-9a-f]*:[0-9a-f:.]*(?:%[a-z0-9_.-]+)?|(?:[0-9]{1,3}\.){3}[0-9]{1,3}`
+	bracketPattern    = `\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]`
 	accountPattern    = `[a-z0-9.!#$%&'*+=?^_` + "`" + `{|}~-]+@(?:\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]|[0-9a-f]*:[0-9a-f:.]+(?:%[a-z0-9_.-]+)?|[a-z0-9_][a-z0-9_.-]*)`
 	privateDNSPattern = `[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.mesh\.(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?(?:/[^\s<>"'\x00-\x20]*)?`
 )
@@ -94,13 +94,13 @@ var sensitive = regexp.MustCompile(`(?i)` +
 	`|[a-z][a-z0-9+.-]*://[^\s<>"'\x00-\x20]+` +
 	`|` + privateDNSPattern +
 	`|` + accountPattern +
-	`|(?:~[/\\]|[a-z]:[/\\]|/)[^\s<>"'\x00-\x20]+` +
+	`|(?:~[/\\]|[a-z]:\\|/)[^\s<>"'\x00-\x20]+` +
 	`|(?:[a-z0-9_-]+\.)+(?:ts\.net|tailscale\.net)\.?` +
-	`|` + uuidPattern + `|` + ipPattern)
+	`|` + uuidPattern + `|` + bracketPattern)
 
 var privateDNS = regexp.MustCompile(`(?i)^` + privateDNSPattern + `$`)
-var identifiers = regexp.MustCompile(`(?i)\x1b\[[0-?]*[ -/]*[@-~]|` + accountPattern + `|` + uuidPattern + `|` + ipPattern)
-var literalIdentifiers = regexp.MustCompile(`(?i)\x1b\[[0-?]*[ -/]*[@-~]|` + uuidPattern + `|` + ipPattern)
+var identifiers = regexp.MustCompile(`(?i)\x1b\[[0-?]*[ -/]*[@-~]|` + accountPattern + `|` + uuidPattern + `|` + bracketPattern)
+var literalIdentifiers = regexp.MustCompile(`(?i)\x1b\[[0-?]*[ -/]*[@-~]|` + uuidPattern + `|` + bracketPattern)
 
 // Text aliases email accounts, UUIDs, IP literals, and usernames in user@host
 // forms while retaining ordinary host names. Tailnet names become
@@ -114,7 +114,7 @@ func (m *Mask) Text(text string) string {
 	if m == nil {
 		return text
 	}
-	return sensitive.ReplaceAllStringFunc(text, func(match string) string {
+	return m.replace(sensitive, text, func(match string) string {
 		if strings.HasPrefix(match, "\x1b[") {
 			return match
 		}
@@ -124,7 +124,7 @@ func (m *Mask) Text(text string) string {
 		}
 		kind := sensitiveKind(value)
 		if kind == "" {
-			return match
+			return m.scrubAddresses(match)
 		}
 		return m.maskMatch(kind, value) + match[len(value):]
 	})
@@ -154,7 +154,7 @@ func absoluteOrHomePath(value string) bool {
 	if strings.HasPrefix(value, "/") || strings.HasPrefix(value, "~/") || strings.HasPrefix(value, `~\`) {
 		return true
 	}
-	return len(value) >= 3 && value[1] == ':' && (value[2] == '/' || value[2] == '\\')
+	return len(value) >= 3 && value[1:3] == `:\`
 }
 
 func accountFormKind(value string) string {
@@ -181,17 +181,11 @@ func (m *Mask) maskMatch(kind, value string) string {
 	}
 }
 
+// One token can hold several paths, as in path:/home/alice/src,path:/Users/bob/app.
+var homeOwner = regexp.MustCompile(`(^|[^\w./~-])/(?:home|Users)/[^/:;,]+`)
+
 func readablePath(value string) string {
-	for _, prefix := range []string{"/home/", "/Users/"} {
-		if rest, ok := strings.CutPrefix(value, prefix); ok && rest != "" {
-			_, suffix, found := strings.Cut(rest, "/")
-			if found {
-				return "~/" + suffix
-			}
-			return "~"
-		}
-	}
-	return value
+	return homeOwner.ReplaceAllString(value, "$1~")
 }
 
 func tailnetHost(value string) string {
@@ -207,25 +201,33 @@ func tailnetHost(value string) string {
 // Account host handling uses a still narrower literal matcher, so replacements
 // cannot feed back into the same regex or recursively consume the path.
 func (m *Mask) scrubIdentifiers(value string) string {
-	return identifiers.ReplaceAllStringFunc(value, func(fragment string) string {
+	return m.replace(identifiers, value, func(fragment string) string {
 		kind := sensitiveKind(fragment)
 		switch kind {
 		case kindUUID, "ip", "email", kindUserHost:
 			return m.maskMatch(kind, fragment)
 		default:
-			return fragment
+			return m.scrubFragment(fragment)
 		}
 	})
 }
 
 func (m *Mask) scrubLiterals(value string) string {
-	return literalIdentifiers.ReplaceAllStringFunc(value, func(fragment string) string {
+	return m.replace(literalIdentifiers, value, func(fragment string) string {
 		kind := sensitiveKind(fragment)
 		if kind == kindUUID || kind == "ip" {
 			return m.alias(kind, fragment)
 		}
-		return fragment
+		return m.scrubFragment(fragment)
 	})
+}
+
+// scrubFragment keeps color codes, whose numbers can look like an address.
+func (m *Mask) scrubFragment(fragment string) string {
+	if strings.HasPrefix(fragment, "\x1b[") {
+		return fragment
+	}
+	return m.scrubAddresses(fragment)
 }
 
 func (m *Mask) urlPath(escaped string) string {
