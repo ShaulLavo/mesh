@@ -2802,7 +2802,7 @@
     },
     {
       "key": "[\"golangci\",\"internal/cli/wake_privileged.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func fmt.Fprintf(w io.Writer, format string, a ...any) (n int, err error)\",\"describeWakeState\",\"\"]",
-      "allowance": 2,
+      "allowance": 1,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
       "gate": "golangci",
       "file": "internal/cli/wake_privileged.go",
