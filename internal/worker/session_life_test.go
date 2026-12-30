@@ -17,13 +17,13 @@ import (
 
 // startArguments runs a process with a worker's arguments until the
 // test ends.
-func startArguments(t *testing.T, id, dir, script string) {
+func startArguments(t *testing.T, dir, script string) {
 	t.Helper()
 	scripts := t.TempDir()
 	if err := os.WriteFile(filepath.Join(scripts, "session-worker"), []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	process := &exec.Cmd{Path: "/bin/sh", Dir: scripts, Args: []string{"mesh", "session-worker", "--id", id, "--dir", dir, "--", "sh"},
+	process := &exec.Cmd{Path: "/bin/sh", Dir: scripts, Args: []string{"mesh", "session-worker", "--id", filepath.Base(dir), "--dir", dir, "--", "sh"},
 		SysProcAttr: &syscall.SysProcAttr{Setpgid: true}}
 	// The script reads from this pipe, so it stays open.
 	if _, err := process.StdinPipe(); err != nil {
@@ -52,7 +52,7 @@ func TestObserveWorkersFindsAWorkerByItsArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(root, "7K3D")
-	startArguments(t, "7K3D", dir, "sleep 600 &\necho\nwait\n")
+	startArguments(t, dir, "sleep 600 &\necho\nwait\n")
 	table := ObserveWorkers()
 	for path, want := range map[string]SessionLife{
 		dir:                                LifeRunning,
@@ -68,7 +68,7 @@ func TestObserveWorkersFindsAWorkerByItsArguments(t *testing.T) {
 
 func TestSessionLifeTellsAFinishingWorkerFromARunningOne(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "7K3D")
-	startArguments(t, "7K3D", dir, "echo\nread line\n")
+	startArguments(t, dir, "echo\nread line\n")
 	if life, _ := ObserveWorkers().Session(dir, session.CommandProcess{}); life != LifeFinishing {
 		t.Fatalf("worker without a command = %d, want finishing", life)
 	}
@@ -79,9 +79,9 @@ func TestSessionLifeTellsAFinishingWorkerFromARunningOne(t *testing.T) {
 func TestSessionLifeAsksTheWorkerAndNotItsNewChild(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "7K3D")
 	const childless, busy = "echo\nread line\n", "sleep 600 &\necho\nwait\n"
-	startArguments(t, "7K3D", dir, childless)
-	startArguments(t, "7K3D", dir, busy)
-	startArguments(t, "7K3D", dir, childless)
+	startArguments(t, dir, childless)
+	startArguments(t, dir, busy)
+	startArguments(t, dir, childless)
 	if life, _ := ObserveWorkers().Session(dir, session.CommandProcess{}); life != LifeRunning {
 		t.Fatalf("worker beside childless processes = %d, want running", life)
 	}
