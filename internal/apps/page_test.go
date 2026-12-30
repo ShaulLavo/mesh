@@ -57,7 +57,7 @@ func TestPreparePageGalleryPreservesAssetsAndEscapesNames(t *testing.T) {
 	pageFile(t, site, "image.png", "nested image")
 	directory := preparedPage(t, image, video, page, report, site)
 	content := pageContent(t, directory, "index.html")
-	for _, fragment := range []string{"shot &amp; photo.png", `src="shot%20&amp;%20photo.png"`, `<video src="clip.webm" controls>`, `href="mock.html"`, `href="report.md"`, `href="interactive/index.html"`} {
+	for _, fragment := range []string{"shot &amp; photo.png", `src="./shot%20&amp;%20photo.png"`, `<video src="./clip.webm" controls>`, `href="./mock.html"`, `href="./report.md"`, `href="./interactive/index.html"`} {
 		if !strings.Contains(content, fragment) {
 			t.Fatalf("gallery missing %q: %s", fragment, content)
 		}
@@ -152,7 +152,7 @@ func TestPreparePageGalleryKeepsPagesWorking(t *testing.T) {
 			directory := preparedPage(t, append(slices.Clone(test.pages), style, notes)...)
 			gallery := pageContent(t, directory, "index.html")
 			for _, name := range append(slices.Clone(test.want), "style.css", "notes.txt") {
-				if !strings.Contains(gallery, `href="`+name+`"`) {
+				if !strings.Contains(gallery, `href="./`+name+`"`) {
 					t.Fatalf("gallery does not link %s: %s", name, gallery)
 				}
 			}
@@ -168,6 +168,95 @@ func TestPreparePageGalleryKeepsPagesWorking(t *testing.T) {
 	}
 }
 
+func TestPreparePageNamesDirectoriesByTheirRealName(t *testing.T) {
+	const page = `<p>site</p>`
+	root := t.TempDir()
+	site := filepath.Join(root, "site")
+	pageFile(t, site, "index.html", page)
+	pageFile(t, site, "inner/deep/note.txt", "note")
+	pageFile(t, root, "other/site/index.html", page)
+	pageFile(t, root, "shot.png", "image")
+	pageFile(t, root, "script.html", `<script>show(...items)</script>`)
+	for _, test := range []struct {
+		name    string
+		from    string
+		sources []string
+		want    []string
+	}{
+		{"current directory", "site", []string{".", "../shot.png"}, []string{"site", "shot.png"}},
+		{"parent directory", "site/inner", []string{"..", "../../shot.png"}, []string{"site", "shot.png"}},
+		{"ancestor directory", "site/inner/deep", []string{"../..", "../../../shot.png"}, []string{"site", "shot.png"}},
+		{"trailing slash", "", []string{"site/", "shot.png"}, []string{"site", "shot.png"}},
+		{"equal names", "", []string{"site", "other/site/"}, []string{"0-site", "1-site"}},
+		{"page that contains two dots", "site/inner", []string{"../../script.html", ".."}, []string{"script.html", "site"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			staging := t.TempDir()
+			t.Setenv("TMPDIR", staging)
+			t.Chdir(filepath.Join(root, test.from))
+			directory := preparedPage(t, test.sources...)
+			beside, err := os.ReadDir(staging)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(beside) != 1 || beside[0].Name() != filepath.Base(directory) {
+				t.Fatalf("files left beside the staging directory: %v", beside)
+			}
+			staged, err := os.ReadDir(directory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			names := make([]string, 0, len(staged))
+			for _, entry := range staged {
+				names = append(names, entry.Name())
+			}
+			want := append(slices.Clone(test.want), "index.html")
+			slices.Sort(want)
+			if !slices.Equal(names, want) {
+				t.Fatalf("staged %v, want %v", names, want)
+			}
+			gallery := pageContent(t, directory, "index.html")
+			for _, name := range test.want {
+				if !strings.Contains(gallery, `="./`+name) {
+					t.Fatalf("gallery does not link %s: %s", name, gallery)
+				}
+				if strings.HasSuffix(name, "site") && pageContent(t, directory, name+"/index.html") != page {
+					t.Fatalf("%s lost its page", name)
+				}
+			}
+		})
+	}
+	if _, err := PreparePage(context.Background(), []string{"/", filepath.Join(root, "shot.png")}, 0); err == nil || !strings.Contains(err.Error(), "has no name") {
+		t.Fatalf("root directory: %v", err)
+	}
+}
+
+func TestPreparePageGalleryLinksNamesWithColons(t *testing.T) {
+	root := t.TempDir()
+	image := pageFile(t, root, `shot-14:05 "a&b".png`, "image")
+	page := pageFile(t, root, "note:1.html", "<p>note</p>")
+	directory := preparedPage(t, image, page)
+	gallery := pageContent(t, directory, "index.html")
+	for _, link := range []string{`src="./shot-14:05%20%22a&amp;b%22.png"`, `href="./note:1.html"`} {
+		if !strings.Contains(gallery, link) {
+			t.Fatalf("gallery does not contain %s: %s", link, gallery)
+		}
+	}
+}
+
+func TestPreparePageGalleryDoesNotApplyHeaderRules(t *testing.T) {
+	root := t.TempDir()
+	rules := pageFile(t, root, "_headers", "/*\n  X-Test: yes\n")
+	image := pageFile(t, root, "shot.png", "image")
+	directory := preparedPage(t, rules, image)
+	if _, err := os.Lstat(filepath.Join(directory, headersFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("gallery kept a header rules file: %v", err)
+	}
+	if pageContent(t, directory, "0-_headers") != "/*\n  X-Test: yes\n" || !strings.Contains(pageContent(t, directory, "index.html"), `href="./0-_headers"`) {
+		t.Fatal("selected file is missing from the gallery")
+	}
+}
+
 func TestPreparePageDuplicateNamesRemainSeparate(t *testing.T) {
 	root := t.TempDir()
 	first := pageFile(t, root, "first/image.png", "first")
@@ -180,7 +269,7 @@ func TestPreparePageDuplicateNamesRemainSeparate(t *testing.T) {
 	directory = preparedPage(t, first, second, numbered)
 	gallery := pageContent(t, directory, "index.html")
 	for name, content := range map[string]string{"0-0-image.png": "first", "1-image.png": "second", "0-image.png": "numbered"} {
-		if pageContent(t, directory, name) != content || !strings.Contains(gallery, `src="`+name+`"`) {
+		if pageContent(t, directory, name) != content || !strings.Contains(gallery, `src="./`+name+`"`) {
 			t.Fatalf("%s is missing or holds another file", name)
 		}
 	}
