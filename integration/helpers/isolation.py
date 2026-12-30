@@ -147,6 +147,9 @@ def prepare_isolation(owner):
     # Losing an available bus would turn the scope assertions into a false pass.
     if spec.get("user_bus") and run_setup(owner, ["busctl", "--user", "status"], caller, owner.root / "bus.out"):
         raise setup_failed(f"{owner.name} lost the caller's user bus")
+    # Mesh refuses a config directory that others can write to. Fixtures create
+    # theirs with the default mode, so do not depend on the caller's umask.
+    os.umask(0o022)
     root = owner.root
     home = root / "home"
     tools = root / "bin"
