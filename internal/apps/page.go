@@ -14,6 +14,8 @@ import (
 	"strings"
 )
 
+const indexPage = "index.html"
+
 type showSource struct {
 	path string
 	name string
@@ -76,7 +78,7 @@ func inspectShowSource(file string) (showSource, error) {
 	if !source.dir {
 		return source, nil
 	}
-	index, err := os.Lstat(filepath.Join(source.path, "index.html"))
+	index, err := os.Lstat(filepath.Join(source.path, indexPage))
 	if err != nil || !index.Mode().IsRegular() {
 		return source, fmt.Errorf("app: directory must contain a regular index.html: %s", file)
 	}
@@ -88,7 +90,7 @@ func writeShow(ctx context.Context, directory string, sources []showSource, limi
 	if len(sources) == 1 && (sources[0].dir || showHTML(sources[0].name)) {
 		destination := directory
 		if !sources[0].dir {
-			destination = filepath.Join(directory, "index.html")
+			destination = filepath.Join(directory, indexPage)
 		}
 		return copier.asset(ctx, sources[0], destination)
 	}
@@ -110,7 +112,7 @@ func writeShow(ctx context.Context, directory string, sources []showSource, limi
 	}
 	pageHTML := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>` + html.EscapeString(sources[0].name) + `</title>
 <style>:root{color-scheme:light dark}body{font:16px/1.55 system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem}img,video{max-width:100%}figure{margin:1.5rem 0}figcaption{font-size:.85rem}</style></head><body><main>` + sections.String() + `</main></body></html>`
-	if err := os.WriteFile(filepath.Join(directory, "index.html"), []byte(pageHTML), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, indexPage), []byte(pageHTML), 0600); err != nil {
 		return fmt.Errorf("app: write gallery: %w", err)
 	}
 	return nil
@@ -120,7 +122,7 @@ func writeShow(ctx context.Context, directory string, sources []showSource, limi
 // finds the files it was selected with. The gallery itself is index.html, and a
 // staging directory can ignore case.
 func galleryNames(sources []showSource) []string {
-	uses := map[string]int{"index.html": 1}
+	uses := map[string]int{indexPage: 1}
 	for _, source := range sources {
 		uses[strings.ToLower(source.name)]++
 	}
@@ -248,9 +250,9 @@ func (c *showCopy) site(ctx context.Context, directory string, sources []showSou
 	for i, source := range sources {
 		name := source.name
 		if i == page {
-			name = "index.html"
+			name = indexPage
 		}
-		if i != page && name == "index.html" {
+		if i != page && name == indexPage {
 			return errors.New("app: an asset named index.html conflicts with the selected page")
 		}
 		if err := c.asset(ctx, source, filepath.Join(directory, name)); err != nil {
