@@ -26,7 +26,7 @@ const childExited = 1
 func exitedStatus(pid int) (int, error) {
 	var info childExit
 	for {
-		err := unix.Waitid(unix.P_PID, pid, (*unix.Siginfo)(unsafe.Pointer(&info)), unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil)
+		err := unix.Waitid(unix.P_PID, pid, (*unix.Siginfo)(unsafe.Pointer(&info)), unix.WEXITED|unix.WNOWAIT|unix.WNOHANG, nil) //nolint:gosec // both types have the 128-byte kernel layout
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
