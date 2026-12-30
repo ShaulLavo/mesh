@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -334,6 +335,71 @@ func TestPackReceiveDirectoryPreservesFilesModesAndMerge(t *testing.T) {
 	receivePacked(t, source, destination)
 	if _, err := os.Stat(filepath.Join(target, "keep")); err != nil {
 		t.Fatalf("merge removed existing file: %v", err)
+	}
+}
+
+// A directory merge can stop halfway. Files it already replaced must be usable.
+func TestInterruptedDirectoryMergeKeepsFileModes(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "tree")
+	files := map[string]fs.FileMode{"a-config": 0644, "a-run": 0755, "z-later": 0644}
+	writeModeTree(t, source, "new", files)
+	archive, info := packedFile(t, source)
+	defer func() { _ = archive.Close() }()
+	destination := t.TempDir()
+	target := filepath.Join(destination, "tree")
+	writeModeTree(t, target, "old", files)
+	ctx := &cancelAtFile{Context: context.Background(), path: filepath.Join(target, "a-run"), want: "new"}
+	if err := Receive(ctx, archive, info, destination); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted merge = %v", err)
+	}
+	for name, want := range map[string]string{"a-config": "new", "a-run": "new", "z-later": "old"} {
+		assertFile(t, filepath.Join(target, name), want, files[name])
+	}
+	assertNoTransferTemporaries(t, destination)
+	assertNoTransferTemporaries(t, target)
+}
+
+// cancelAtFile cancels as soon as the file at path has the wanted contents.
+type cancelAtFile struct {
+	context.Context
+	path, want string
+}
+
+func (c *cancelAtFile) Err() error {
+	if data, err := os.ReadFile(c.path); err == nil && string(data) == c.want {
+		return context.Canceled
+	}
+	return nil
+}
+
+func writeModeTree(t *testing.T, directory, contents string, files map[string]fs.FileMode) {
+	t.Helper()
+	if err := os.Mkdir(directory, 0750); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range files {
+		path := filepath.Join(directory, name)
+		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertFile(t *testing.T, path, want string, mode fs.FileMode) {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // fixture path
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != want || info.Mode().Perm() != mode {
+		t.Errorf("%s = %q with mode %v, want %q with mode %v", filepath.Base(path), data, info.Mode().Perm(), want, mode)
 	}
 }
 
