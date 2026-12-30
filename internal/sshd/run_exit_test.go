@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os/exec"
 	"strconv"
 	"strings"
 	"syscall"
@@ -131,4 +132,21 @@ func startBackgroundSleep(t *testing.T, client *gossh.Session, script string) in
 	}
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 	return pid
+}
+
+func TestExitedStatusLeavesTheLeaderUnreaped(t *testing.T) {
+	for script, want := range map[string]int{"exit 0": 0, "exit 7": 7, "exit 255": 255, "kill -TERM $$": 143, "kill -KILL $$": 137} {
+		command := exec.Command("/bin/sh", "-c", script) //nolint:gosec // fixed test scripts
+		if err := command.Start(); err != nil {
+			t.Fatal(err)
+		}
+		process := &directProcess{command: command, exited: make(chan struct{})}
+		process.awaitLeader()
+		if process.status != want || process.exitErr != nil {
+			t.Errorf("%s: status %d, %v, want %d", script, process.status, process.exitErr, want)
+		}
+		if err := command.Wait(); command.ProcessState == nil {
+			t.Errorf("%s: the leader was already reaped: %v", script, err)
+		}
+	}
 }

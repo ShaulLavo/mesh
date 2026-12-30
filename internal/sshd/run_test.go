@@ -32,10 +32,8 @@ func TestDirectTerminalControlsPreservePollability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed := make(chan struct{})
-	go func() { _ = command.Wait(); close(completed) }()
-	t.Cleanup(func() { cleanupTerminalProcess(command, master, completed) })
-	if got := foregroundGroup(command.Process.Pid, master); got != command.Process.Pid {
+	process := ownTerminalProcess(t, command, master)
+	if got := process.foregroundGroup(); got != command.Process.Pid {
 		t.Fatalf("foreground group = %d, want %d", got, command.Process.Pid)
 	}
 	state := &windowState{}
@@ -128,11 +126,10 @@ func awaitDirectBackpressure(t *testing.T) {
 	for time.Now().Before(deadline) {
 		goroutines := strings.Split(string(stack[:runtime.Stack(stack, true)]), "\n\n")
 		input := slices.ContainsFunc(goroutines, func(trace string) bool {
-			return strings.Contains(trace, "sshd.relayProcessInput") && strings.Contains(trace, "internal/poll.(*FD).Write")
+			return strings.Contains(trace, "sshd.(*directProcess).relayInput") && strings.Contains(trace, "internal/poll.(*FD).Write")
 		})
 		output := slices.ContainsFunc(goroutines, func(trace string) bool {
-			server := strings.Contains(trace, "sshd.runProcess.func") || strings.Contains(trace, "os/exec.(*Cmd).writerDescriptor.func")
-			return server && strings.Contains(trace, "golang.org/x/crypto/ssh.(*window).reserve")
+			return strings.Contains(trace, "sshd.(*directProcess).relayOutputs") && strings.Contains(trace, "golang.org/x/crypto/ssh.(*window).reserve")
 		})
 		if input && output {
 			return
@@ -351,19 +348,20 @@ func TestHangupSignalsEachProcessGroupOnce(t *testing.T) {
 func assertHangupSignalsOnce(t *testing.T, args []string, job bool) {
 	t.Helper()
 	sent := recordGroupSignals(t)
-	command, master, completed := startTerminalProcess(t, args)
-	leader := command.Process.Pid
-	foreground := awaitForegroundGroup(t, master, leader, job)
-	hangupProcess(command.Process, master, completed)
-	<-completed
+	process := startTerminalProcess(t, args)
+	leader := process.command.Process.Pid
+	foreground := awaitForegroundGroup(t, process.master, leader, job)
+	process.hangup()
+	<-process.exited
 	want := []groupSignal{{foreground, syscall.SIGHUP}}
 	if foreground != leader {
 		want = append(want, groupSignal{leader, syscall.SIGHUP})
 	}
+	want = append(want, groupSignal{leader, syscall.SIGKILL})
 	if !slices.Equal(*sent, want) {
 		t.Fatalf("hangup sent %v, want %v", *sent, want)
 	}
-	if _, err := master.Stat(); err != nil {
+	if _, err := process.master.Stat(); err != nil {
 		t.Fatalf("hangup closed the caller-owned master: %v", err)
 	}
 }
@@ -380,7 +378,7 @@ func recordGroupSignals(t *testing.T) *[]groupSignal {
 	return &sent
 }
 
-func startTerminalProcess(t *testing.T, args []string) (*exec.Cmd, *os.File, <-chan struct{}) {
+func startTerminalProcess(t *testing.T, args []string) *directProcess {
 	t.Helper()
 	command := exec.Command(args[0], args[1:]...) //nolint:gosec // fixed test programs
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -388,19 +386,20 @@ func startTerminalProcess(t *testing.T, args []string) (*exec.Cmd, *os.File, <-c
 	if err != nil {
 		t.Fatalf("start %v: %v", args, err)
 	}
-	completed := make(chan struct{})
-	go func() { _ = command.Wait(); close(completed) }()
-	t.Cleanup(func() { cleanupTerminalProcess(command, master, completed) })
-	return command, master, completed
+	return ownTerminalProcess(t, command, master)
 }
 
-func cleanupTerminalProcess(command *exec.Cmd, master *os.File, completed <-chan struct{}) {
-	if command.Process.Signal(syscall.Signal(0)) == nil {
+func ownTerminalProcess(t *testing.T, command *exec.Cmd, master *os.File) *directProcess {
+	t.Helper()
+	process := &directProcess{command: command, master: master, exited: make(chan struct{})}
+	go process.awaitLeader()
+	t.Cleanup(func() {
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		_ = command.Process.Kill()
-	}
-	_ = master.Close()
-	<-completed
+		_ = master.Close()
+		<-process.exited
+		_ = command.Wait()
+	})
+	return process
 }
 
 func awaitForegroundGroup(t *testing.T, master *os.File, leader int, job bool) int {
@@ -429,7 +428,7 @@ func TestTerminalFixtureReapsBeforeForegroundSetup(t *testing.T) {
 		}
 	})
 	t.Run("setup stops before foreground lookup", func(t *testing.T) {
-		command, _, _ = startTerminalProcess(t, []string{"sleep", "30"})
+		command = startTerminalProcess(t, []string{"sleep", "30"}).command
 	})
 	if command == nil {
 		t.Fatal("terminal fixture did not start")
