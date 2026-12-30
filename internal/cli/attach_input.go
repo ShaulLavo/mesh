@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sync"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/muesli/cancelreader"
@@ -15,11 +17,21 @@ import (
 
 type attachmentInputRelay struct {
 	terminal AttachTerminal
+	keys     *attachmentKeys
+	session  protocol.SessionID
+	send     func(protocol.Frame) error
 	done     <-chan struct{}
 	// A reset must also discard bytes already read but not yet sent.
 	pipeline  sync.Mutex
 	stateMu   sync.Mutex
 	resetting chan struct{}
+
+	// scanMu keeps input in order between the reader, which holds the pipeline
+	// while it blocks, and the timer that ends the wait for a key sequence.
+	scanMu   sync.Mutex
+	scanner  inputScanner
+	waiting  *time.Timer
+	waitEnds time.Time
 }
 
 func (r *attachmentInputRelay) reset() error {
@@ -33,6 +45,9 @@ func (r *attachmentInputRelay) reset() error {
 	r.terminal.CancelInput()
 	r.pipeline.Lock()
 	defer r.pipeline.Unlock()
+	r.scanMu.Lock()
+	r.scanner = inputScanner{}
+	r.scanMu.Unlock()
 	err := r.terminal.ResetInput()
 	r.stateMu.Lock()
 	r.resetting = nil
@@ -47,10 +62,10 @@ func (r *attachmentInputRelay) pendingReset() <-chan struct{} {
 	return r.resetting
 }
 
-func relayInput(r *attachmentInputRelay, keys *attachmentKeys, sid protocol.SessionID, send func(protocol.Frame) error, detach func()) {
+func relayInput(r *attachmentInputRelay, detach func()) {
 	buf := make([]byte, 4096)
 	for {
-		resetDone, detached, err := r.readAndSend(keys, buf, sid, send)
+		resetDone, detached, err := r.readAndSend(buf)
 		if resetDone != nil {
 			<-resetDone
 			continue
@@ -65,7 +80,7 @@ func relayInput(r *attachmentInputRelay, keys *attachmentKeys, sid protocol.Sess
 	}
 }
 
-func (r *attachmentInputRelay) readAndSend(keys *attachmentKeys, buf []byte, sid protocol.SessionID, send func(protocol.Frame) error) (<-chan struct{}, bool, error) {
+func (r *attachmentInputRelay) readAndSend(buf []byte) (<-chan struct{}, bool, error) {
 	r.pipeline.Lock()
 	defer r.pipeline.Unlock()
 	select {
@@ -80,7 +95,59 @@ func (r *attachmentInputRelay) readAndSend(keys *attachmentKeys, buf []byte, sid
 	if resetDone := r.pendingReset(); resetDone != nil {
 		return resetDone, false, nil
 	}
-	return nil, relayInputBytes(keys, buf[:n], sid, send), err
+	return nil, r.forward(buf[:n], err != nil), err
+}
+
+// forward sends input to the session and reports whether a detach key ended it.
+// The last input has nothing to wait for.
+func (r *attachmentInputRelay) forward(input []byte, last bool) bool {
+	r.scanMu.Lock()
+	defer r.scanMu.Unlock()
+	if r.keys.raw {
+		r.sendInput(slices.Clone(input))
+		return false
+	}
+	payload, detached := r.scanner.scan(r.keys.claimed(), input)
+	r.sendInput(payload)
+	if detached {
+		return true
+	}
+	if last {
+		r.sendInput(r.scanner.release())
+		return false
+	}
+	if r.scanner.holding() {
+		r.startWaiting()
+	}
+	return false
+}
+
+func (r *attachmentInputRelay) startWaiting() {
+	r.waitEnds = time.Now().Add(keySequenceWait)
+	if r.waiting == nil {
+		r.waiting = time.AfterFunc(keySequenceWait, r.endWaiting)
+		return
+	}
+	r.waiting.Reset(keySequenceWait)
+}
+
+func (r *attachmentInputRelay) endWaiting() {
+	r.scanMu.Lock()
+	defer r.scanMu.Unlock()
+	// More input may have arrived first and begun a wait of its own.
+	if time.Now().Before(r.waitEnds) || r.pendingReset() != nil {
+		return
+	}
+	r.sendInput(r.scanner.release())
+}
+
+func (r *attachmentInputRelay) sendInput(payload []byte) {
+	if len(payload) == 0 {
+		return
+	}
+	// Failed writes drop one keystroke batch. Retiring the reader would leave
+	// a reconnecting session painting output with no keyboard or detach key.
+	_ = r.send(protocol.Frame{Kind: protocol.KindInput, Session: r.session, Payload: payload})
 }
 
 type restartableAttachmentInput struct {

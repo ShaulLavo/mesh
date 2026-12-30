@@ -27,7 +27,7 @@ func TestAttachWithTerminalUsesExplicitStreamsAndResizes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload := enterAltScreenSequence + "remote output"
+	payload := "\x1b[?1049h\x1b[?25l\x1b[?1004h\x1b[?2004h\x1b[>7uremote output"
 	if err := client.writer.WriteData(sid, 0, []byte(payload)); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestAttachWithTerminalUsesExplicitStreamsAndResizes(t *testing.T) {
 	if result.err != nil || !result.result.Detached || result.result.LastSeq != uint64(len(payload)) {
 		t.Fatalf("attachment result = %#v, error = %v", result.result, result.err)
 	}
-	want := payload + leaveAltScreenSequence + restoreTerminalState
+	want := payload + "\x1b[<1u\x1b[?1049l\x1b[?25h\x1b[?1004l\x1b[?2004l" + terminal.NewModeTracker().Restore()
 	if got := client.output.String(); got != want {
 		t.Fatalf("terminal output = %q, want %q", got, want)
 	}

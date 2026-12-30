@@ -1,0 +1,163 @@
+package cli
+
+import (
+	"bytes"
+	"slices"
+	"time"
+	"unicode"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+)
+
+const (
+	// keySequenceWait is how long an unfinished key sequence waits for the rest.
+	// A terminal writes a sequence at once, so only an Escape or alt+[ pressed by
+	// hand takes this long, and nobody notices it.
+	keySequenceWait = 10 * time.Millisecond
+	// maxKeySequence is longer than any key sequence a terminal sends.
+	maxKeySequence = 64
+)
+
+// inputScanner finds the keys that belong to this client in terminal input. A
+// program can change how the terminal sends them: ctrl+] is one byte, or
+// ESC[93;5u in the kitty keyboard mode, or ESC[27;5;93~ with modifyOtherKeys.
+// It never changes the input, it only decides where to cut it.
+type inputScanner struct {
+	decoder uv.EventDecoder
+	pasting bool
+	// tail is the end of the last input when a sequence may continue in the next.
+	// During a paste it was already forwarded; otherwise it is held back.
+	tail []byte
+}
+
+// scan returns the bytes for the session and whether a claimed key follows them.
+func (s *inputScanner) scan(claimed, input []byte) ([]byte, bool) {
+	buf := slices.Concat(s.tail, input)
+	forwarded := 0
+	if s.pasting {
+		forwarded = len(s.tail)
+	}
+	s.tail = nil
+	for at := 0; at < len(buf); {
+		if s.pasting {
+			at = s.skipPaste(buf, at)
+			continue
+		}
+		if unfinishedKey(buf[at:]) && !claimsEscape(claimed, buf[at:]) {
+			s.tail = buf[at:]
+			return buf[forwarded:at], false
+		}
+		length, taken := s.next(claimed, buf[at:])
+		if taken {
+			return buf[forwarded:at], true
+		}
+		at += length
+	}
+	return buf[forwarded:], false
+}
+
+// next measures the key or byte at the start of buf and reports whether it is claimed.
+func (s *inputScanner) next(claimed, buf []byte) (int, bool) {
+	if !bytes.HasPrefix(buf, []byte("\x1b[")) {
+		return 1, slices.Contains(claimed, buf[0])
+	}
+	length, event := s.decoder.Decode(buf)
+	switch event := event.(type) {
+	case uv.PasteStartEvent:
+		s.pasting = true
+	case uv.KeyPressEvent:
+		key, ok := controlByte(uv.Key(event))
+		return length, ok && slices.Contains(claimed, key)
+	}
+	return length, false
+}
+
+func (s *inputScanner) skipPaste(buf []byte, at int) int {
+	if end := bytes.Index(buf[at:], []byte(ansi.BracketedPasteEnd)); end >= 0 {
+		s.pasting = false
+		return at + end + len(ansi.BracketedPasteEnd)
+	}
+	s.tail = buf[max(at, len(buf)-len(ansi.BracketedPasteEnd)+1):]
+	return len(buf)
+}
+
+// holding reports whether input waits for the rest of a key sequence.
+func (s *inputScanner) holding() bool { return !s.pasting && len(s.tail) > 0 }
+
+// release gives up waiting and returns the input held back.
+func (s *inputScanner) release() []byte {
+	if !s.holding() {
+		return nil
+	}
+	held := s.tail
+	s.tail = nil
+	return held
+}
+
+// unfinishedKey reports whether more input could still complete the sequence.
+func unfinishedKey(buf []byte) bool {
+	if buf[0] != ansi.ESC || len(buf) >= maxKeySequence {
+		return false
+	}
+	if len(buf) == 1 {
+		return true
+	}
+	return buf[1] == '[' && !slices.ContainsFunc(buf[2:], func(b byte) bool { return b < ' ' || b > '?' })
+}
+
+// claimsEscape keeps --detach-key ctrl+[ immediate: Escape is the whole key.
+func claimsEscape(claimed, buf []byte) bool {
+	return len(buf) == 1 && slices.Contains(claimed, ansi.ESC)
+}
+
+// controlByte is the byte a terminal sends for the key while no program has
+// changed its keyboard mode, following the table in the kitty keyboard protocol.
+// Keys are configured and compared as that byte, so the same keys work in every mode.
+func controlByte(key uv.Key) (byte, bool) {
+	mod := key.Mod &^ (uv.ModCapsLock | uv.ModNumLock | uv.ModScrollLock)
+	code := key.Code
+	if code > unicode.MaxASCII && key.BaseCode != 0 {
+		code = key.BaseCode // the same key on a layout with another alphabet
+	}
+	switch mod {
+	case uv.ModCtrl:
+		return plainControlByte(unicode.ToLower(code))
+	case uv.ModCtrl | uv.ModShift:
+		// The decoder overwrites ShiftedCode when it also gets a BaseCode.
+		if key.ShiftedCode != 0 && key.BaseCode == 0 {
+			code = key.ShiftedCode
+		}
+		return shiftedControlByte(code)
+	}
+	return 0, false
+}
+
+func plainControlByte(code rune) (byte, bool) {
+	if code >= 'a' && code <= 'z' || code >= '[' && code <= '_' {
+		return byte(code) & 0x1f, true
+	}
+	switch code {
+	case '3', '4', '5', '6', '7':
+		return byte(code) - '3' + ansi.ESC, true
+	case '/':
+		return ansi.US, true
+	case '8', '?':
+		return ansi.DEL, true
+	}
+	return 0, false
+}
+
+// shiftedControlByte leaves out letters: ctrl+shift+a is a key of its own. A
+// terminal may report only the unshifted key; those are read as on a US keyboard.
+func shiftedControlByte(code rune) (byte, bool) {
+	switch code {
+	case '6', '^':
+		return ansi.RS, true
+	case '-', '_':
+		return ansi.US, true
+	case '/', '?':
+		return ansi.DEL, true
+	}
+	return 0, false
+}
