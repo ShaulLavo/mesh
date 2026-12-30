@@ -394,7 +394,7 @@ func TestNameTakenByThisMachineDuringTheWakeIsRefused(t *testing.T) {
 			dependencies, wakes := sleepingHost(host, "pc")
 			send, owner := dependencies.Wake, ""
 			dependencies.Wake = func(ctx context.Context, target HostRecord) error {
-				owner = storeLocalName(t, "pc")
+				owner = storeLocalName(t, "pc") //nolint:contextcheck // the fixture lives as long as the test
 				return send(ctx, target)
 			}
 			_, _, err := executeCommand(t, dependencies, args...)
@@ -411,7 +411,7 @@ func TestUnreadableLocalNameStopsNamesButNotExactIDs(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			host := setupCommandTestHost(t)
 			storeLocalName(t, "study")
-			if err := os.WriteFile(filepath.Join(os.Getenv("MESH_STATE_DIR"), "machine-name.json"), []byte("{"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(os.Getenv("MESH_STATE_DIR"), "machine-name.json"), []byte("{"), 0o600); err != nil { //nolint:gosec // the fixture's own state directory
 				t.Fatal(err)
 			}
 			dependencies, wakes := sleepingHost(host, "pc")

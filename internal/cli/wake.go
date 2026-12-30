@@ -65,18 +65,8 @@ func wakeTarget(host HostRecord) wakeclient.Target {
 func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, wakeConnectTimeout)
 	defer cancel()
-	if host.targetName != "" {
-		stateDir, err := paths.StateDir()
-		if err != nil {
-			return fmt.Errorf("locate own naming state: %w", err)
-		}
-		owner, err := localNameRecord(ctx, stateDir)
-		if err != nil {
-			return err
-		}
-		if err := confirmTargetName(host, owner); err != nil {
-			return err
-		}
+	if err := confirmSleepingTarget(ctx, host); err != nil {
+		return err
 	}
 	if a.dependencies.Wake != nil {
 		return a.dependencies.Wake(ctx, host)
@@ -89,13 +79,8 @@ func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.W
 	if err != nil {
 		return fmt.Errorf("wake host %s: %w", HostLabel(host), err)
 	}
-	if host.targetName != "" {
-		if err := rememberHostName(ctx, host, result.Host); err != nil {
-			return err
-		}
-		if err := verifyNamedTarget(ctx, host, result.Host); err != nil {
-			return err
-		}
+	if err := acceptWokenTarget(ctx, host, result.Host); err != nil {
+		return err
 	}
 	if result.AlreadyOnline {
 		_, err = fmt.Fprintf(output, "%s is already online\n", a.privacy.Value("host", HostLabel(host)))
@@ -103,6 +88,33 @@ func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.W
 	}
 	_, err = fmt.Fprintf(output, "wake packet for %s sent by %s\n", a.privacy.Value("host", HostLabel(host)), a.privacy.Value("host", result.Sender))
 	return err
+}
+
+// confirmSleepingTarget checks a name with what this machine knows by itself.
+func confirmSleepingTarget(ctx context.Context, host HostRecord) error {
+	if host.targetName == "" {
+		return nil
+	}
+	stateDir, err := paths.StateDir()
+	if err != nil {
+		return fmt.Errorf("locate own naming state: %w", err)
+	}
+	owner, err := localNameRecord(ctx, stateDir)
+	if err != nil {
+		return err
+	}
+	return confirmTargetName(host, owner)
+}
+
+// acceptWokenTarget keeps the name from the first answer and checks it.
+func acceptWokenTarget(ctx context.Context, host HostRecord, info protocol.HostInfo) error {
+	if host.targetName == "" {
+		return nil
+	}
+	if err := rememberHostName(ctx, host, info); err != nil {
+		return err
+	}
+	return verifyNamedTarget(ctx, host, info)
 }
 
 func (a *application) intentDialer(output io.Writer) HostDialer {
