@@ -24,6 +24,7 @@ type namedDestinationFixture struct {
 	host          HostRecord
 	names         *machinename.Store
 	reported      atomic.Pointer[protocol.HostInfo]
+	extra         atomic.Pointer[protocol.StateEvent] // sent along with host info
 	operations    atomic.Int32
 	subscriptions chan chan protocol.Control
 	stop          chan struct{}
@@ -77,7 +78,7 @@ func (f *namedDestinationFixture) handle(ctx context.Context, conn transport.Con
 		switch request.Type {
 		case protocol.TypeHostInfo:
 			info := f.info()
-			response.Type, response.Host = protocol.TypeHostInfoResult, &info
+			response.Type, response.Host, response.StateEvent = protocol.TypeHostInfoResult, &info, f.extra.Load()
 		case protocol.TypeHostRename:
 			if request.Rename == nil {
 				return fmt.Errorf("missing rename request")

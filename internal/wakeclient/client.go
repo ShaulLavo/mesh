@@ -32,6 +32,8 @@ type Target struct{ ID, Name, Endpoint string }
 type Result struct {
 	Sender        string
 	AlreadyOnline bool
+	// Reply is the target's whole host-info answer.
+	Reply protocol.Control
 }
 type Observation struct {
 	State  wake.State
@@ -116,27 +118,27 @@ func New(stateDir string, opts Options) (*Client, error) {
 }
 
 // Refresh learns current permission over an identity-pinned connection.
-func (c *Client) Refresh(ctx context.Context, target Target) error {
-	host, _, err := c.exchange(ctx, target.Endpoint, target.ID, protocol.Control{})
+func (c *Client) Refresh(ctx context.Context, target Target) (protocol.Control, error) {
+	host, reply, err := c.exchange(ctx, target.Endpoint, target.ID, protocol.Control{})
 	if err != nil {
-		return err
+		return reply, err
 	}
 	if host.Wake == nil {
-		return nil
+		return reply, nil
 	}
 	if host.Wake.TargetID != target.ID {
-		return fmt.Errorf("%w: wake permission belongs to another host", ErrIdentityChanged)
+		return reply, fmt.Errorf("%w: wake permission belongs to another host", ErrIdentityChanged)
 	}
 	if err := wake.ValidateGrant(*host.Wake, time.Now()); err != nil {
 		if errors.Is(err, wake.ErrExpired) {
-			return nil
+			return reply, nil
 		}
-		return fmt.Errorf("%w: invalid wake permission: %v", ErrIdentityChanged, err)
+		return reply, fmt.Errorf("%w: invalid wake permission: %v", ErrIdentityChanged, err)
 	}
 	cacheCtx, cancel := context.WithTimeout(ctx, c.learnBudget)
 	defer cancel()
 	_ = c.cache.PutContext(cacheCtx, *host.Wake)
-	return nil
+	return reply, nil
 }
 
 // Publish distributes a signed permission change. It never probes the LAN or
@@ -220,9 +222,9 @@ func (c *Client) release(id string, f *flight) {
 }
 
 func (c *Client) wake(ctx context.Context, target Target) (Result, error) {
-	err := c.ready(ctx, target)
+	reply, err := c.ready(ctx, target)
 	if err == nil {
-		return Result{AlreadyOnline: true}, nil
+		return Result{AlreadyOnline: true, Reply: reply}, nil
 	}
 	if errors.Is(err, ErrIdentityChanged) {
 		return Result{}, err
@@ -254,7 +256,7 @@ func (c *Client) wake(ctx context.Context, target Target) (Result, error) {
 			return result, errors.New("wake sender returned an unexpected response")
 		}
 	}
-	if err := c.waitReady(ctx, target); err != nil {
+	if result.Reply, err = c.waitReady(ctx, target); err != nil {
 		return result, fmt.Errorf("wake %s through %s: %w", target.Name, sender.name, err)
 	}
 	return result, nil
@@ -303,26 +305,26 @@ func (c *Client) Recover(ctx context.Context, target Target) error {
 	return err
 }
 
-func (c *Client) ready(ctx context.Context, target Target) error {
-	probe, cancel := context.WithTimeout(ctx, time.Second)
+func (c *Client) ready(ctx context.Context, target Target) (protocol.Control, error) {
+	probe, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	return c.Refresh(probe, target)
 }
 
-func (c *Client) waitReady(ctx context.Context, target Target) error {
+func (c *Client) waitReady(ctx context.Context, target Target) (protocol.Control, error) {
 	for {
-		err := c.ready(ctx, target)
+		reply, err := c.ready(ctx, target)
 		if err == nil {
-			return nil
+			return reply, nil
 		}
 		if errors.Is(err, ErrIdentityChanged) {
-			return err
+			return reply, err
 		}
 		timer := time.NewTimer(time.Second)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return ctx.Err()
+			return reply, ctx.Err()
 		case <-timer.C:
 		}
 	}

@@ -72,10 +72,13 @@ func TestAttachNeverMakesSharedOutputNonblocking(t *testing.T) {
 }
 
 func TestAttachDoesNotMakeConcurrentPipeWriterFailWithEAGAIN(t *testing.T) {
-	exerciseConcurrentPipeWriter(t, nil)
+	exerciseConcurrentPipeWriter(t, func(*os.File) int { return 64 << 10 })
 }
 
-func exerciseConcurrentPipeWriter(t *testing.T, configure func(*os.File)) int64 {
+// exerciseConcurrentPipeWriter fills a pipe, then has a peer write to it while an
+// attachment owns it. peerSize picks how much for that pipe. It returns how much
+// the pipe held before the peer wrote.
+func exerciseConcurrentPipeWriter(t *testing.T, peerSize func(*os.File) int) int64 {
 	t.Helper()
 	input, err := os.CreateTemp(t.TempDir(), "input")
 	if err != nil {
@@ -92,9 +95,7 @@ func exerciseConcurrentPipeWriter(t *testing.T, configure func(*os.File)) int64 
 	}
 	peer := os.NewFile(uintptr(fd), "concurrent-output")
 	t.Cleanup(func() { _ = peer.Close() })
-	if configure != nil {
-		configure(output)
-	}
+	peerBytes := peerSize(output)
 	filled := prefillConcurrentPipe(t, fd)
 	assertOutputBlocking(t, output, "after prefill, before attachment")
 	conn := &flagCheckConn{outputCancelConn: &outputCancelConn{frames: make(chan protocol.Frame, 2), closed: make(chan struct{})}, ready: make(chan struct{})}
@@ -118,7 +119,7 @@ func exerciseConcurrentPipeWriter(t *testing.T, configure func(*os.File)) int64 
 	go func() {
 		close(started)
 		assertOutputBlocking(t, output, "at the peer's write attempt")
-		for range 128 {
+		for range peerBytes / len(payload) {
 			n, err := unix.Write(fd, payload)
 			if err != nil {
 				written <- err
@@ -152,10 +153,10 @@ func exerciseConcurrentPipeWriter(t *testing.T, configure func(*os.File)) int64 
 	_ = peer.Close()
 	_ = output.Close()
 	n := <-drained
-	if want := filled + 64<<10; n != want {
+	if want := filled + int64(peerBytes); n != want {
 		t.Errorf("concurrent output drained %d bytes, want %d", n, want)
 	}
-	return n
+	return filled
 }
 
 func prefillConcurrentPipe(t *testing.T, fd int) int64 {

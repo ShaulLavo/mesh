@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -341,17 +340,13 @@ func isMutatingAppAction(action string) bool {
 	}
 }
 func uploadApp(ctx context.Context, transport appTransport, directory string, request appspkg.Request) (appspkg.Result, error) {
-	root, err := filepath.Abs(directory)
-	if err != nil {
-		return appspkg.Result{}, err
-	}
 	archive, err := os.CreateTemp("", "mesh-app-upload-*.tar.gz")
 	if err != nil {
 		return appspkg.Result{}, fmt.Errorf("app: create transfer archive: %w", err)
 	}
 	defer os.Remove(archive.Name()) //nolint:errcheck // Disposable transfer file.
 	defer archive.Close()           //nolint:errcheck // Read and write errors determine the transfer outcome.
-	digest, err := appspkg.Pack(ctx, root, archive, request.MaxBytes)
+	digest, err := appspkg.Pack(ctx, directory, archive, request.MaxBytes)
 	if err != nil {
 		return appspkg.Result{}, fmt.Errorf("app: pack source: %w", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -38,10 +39,22 @@ func (e *demandEvents) list() []string {
 	return append([]string(nil), e.events...)
 }
 
+// demandHangLimit only ends a test that hangs. A route saves each step to disk,
+// and flushing it can take seconds while other programs write a lot.
+const demandHangLimit = time.Minute
+
+// failHung ends a test that hangs and shows what each goroutine waits for.
+func failHung(t *testing.T, what string) {
+	t.Helper()
+	stacks := make([]byte, 1<<20)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	t.Fatalf("%s did not happen within %s\n%s", what, demandHangLimit, stacks)
+}
+
 // awaitRoute waits until condition holds for the route under its lock.
 func awaitRoute(t *testing.T, route *demandRoute, what string, condition func(*demandRoute) bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for {
 		route.mu.Lock()
 		reached := condition(route)
@@ -50,7 +63,7 @@ func awaitRoute(t *testing.T, route *demandRoute, what string, condition func(*d
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%s did not happen within five seconds", what)
+			failHung(t, what)
 		}
 		time.Sleep(time.Millisecond)
 	}
@@ -80,8 +93,8 @@ func awaitDemandSignal(t *testing.T, signal <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("%s did not happen within five seconds", what)
+	case <-time.After(demandHangLimit):
+		failHung(t, what)
 	}
 }
 

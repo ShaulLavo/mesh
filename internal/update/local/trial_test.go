@@ -19,8 +19,8 @@ func fixtureTrial(t *testing.T, u *Updater, phase string) trialRecord {
 		UpdateStatus: release.UpdateStatus{Phase: phase, Tag: nextTag},
 		From:         image(u.build),
 		To:           trialImage{Tag: nextTag, Digest: "1111111111111111111111111111111111111111111111111111111111111111", StateVersion: u.build.StateVersion},
-		Deadline:     time.Now().Add(time.Minute),
 	}
+	record.allow(time.Minute)
 	if err := writeTrial(u.stateDir, record); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func fixtureTrial(t *testing.T, u *Updater, phase string) trialRecord {
 func TestActiveTrialBlocksAllInstallersEvenIfWatcherLost(t *testing.T) {
 	f := newUpdateFixture(t)
 	fixtureTrial(t, f.u, armed)
-	if err := InstallLocked(f.u.executable, f.u.stateDir, f.u.build.Digest, nil); !errors.Is(err, errUpdateBusy) {
+	if err := InstallLocked(f.u.executable, f.u.stateDir, f.u.build.Digest, nil, nil); !errors.Is(err, errUpdateBusy) {
 		t.Fatalf("skipped-upload installer should refuse the active trial, got %v", err)
 	}
 	if installed, err := f.u.Check(t.Context()); installed || err != nil || len(f.paths()) != 0 {
@@ -49,7 +49,7 @@ func TestInstallerAndUpdaterShareLockThroughDirectorySymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close() //nolint:errcheck // fixture
-	if err := InstallLocked(filepath.Join(link, "mesh"), f.u.stateDir, "", nil); !errors.Is(err, errUpdateBusy) {
+	if err := InstallLocked(filepath.Join(link, "mesh"), f.u.stateDir, "", nil, nil); !errors.Is(err, errUpdateBusy) {
 		t.Fatalf("installer via symlink did not contend on updater lock: %v", err)
 	}
 }
@@ -125,7 +125,7 @@ func TestUnreadyBaselineDoesNotPollOrStage(t *testing.T) {
 func TestExpiredRestorationRecordsFailureWhenOriginalUnixDaemonIsUnready(t *testing.T) {
 	f := newUpdateFixture(t)
 	record := fixtureTrial(t, f.u, rollingBack)
-	record.Deadline = time.Now().Add(-time.Minute)
+	record.allow(-time.Minute)
 	serveFixtureHealth(t, f.u.stateDir, f.u.build, false)
 	if err := restartRestored(f.u.stateDir, record); err != nil {
 		t.Fatal(err)
@@ -183,7 +183,14 @@ func TestRestorationWaitsForOldImageAfterManagerQueuesRestart(t *testing.T) {
 	}
 	f := newUpdateFixture(t)
 	r := fixtureTrial(t, f.u, rollingBack)
-	r.Deadline = time.Now().Add(10 * time.Second)
+	r.allow(10 * time.Second)
+	restoreThroughQueuedRestart(t, f, func() error { return restartRestored(f.u.stateDir, r) })
+}
+
+// restoreThroughQueuedRestart starts the old daemon only after the service
+// manager accepted the restart that restore asked for.
+func restoreThroughQueuedRestart(t *testing.T, f *updateFixture, restore func() error) {
+	t.Helper()
 	manager := t.TempDir()
 	jobs := filepath.Join(manager, "jobs")
 	t.Setenv("PATH", manager)
@@ -199,7 +206,7 @@ esac
 		t.Fatal(err)
 	}
 	result := make(chan error, 1)
-	go func() { result <- restartRestored(f.u.stateDir, r) }()
+	go func() { result <- restore() }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := os.Stat(jobs); err == nil {

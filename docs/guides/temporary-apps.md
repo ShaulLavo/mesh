@@ -22,9 +22,17 @@ mesh app create pc ./backend --setup 'bun install' \
 
 Supply a directory to copy its contents, or select loose files to make a page.
 Images and videos appear in a gallery; other files get download links. A single
-HTML file becomes the app's index page. An HTML page supplied with its assets
-keeps their relative filenames. Use a complete website directory for nested
-assets. Several HTML directories can also appear in a gallery.
+HTML file becomes the app's index page. So does an HTML page supplied with its
+assets: every other file is named in the page or in a stylesheet, script or other
+text asset that the page uses. Any other selection becomes a gallery, which also
+shows files the page doesn't use. Files keep their names, so pages and their
+assets work in a gallery too. Only files that share a name, or that are named
+`index.html` like the gallery itself, get a number in front. So does a loose file
+named `_headers`: a gallery offers it as a download and doesn't apply its rules.
+Use a complete
+website directory for nested assets. Several HTML directories can also appear in
+a gallery. A gallery refuses a link given by its own name; write `link/`, with a
+slash at the end, to select the directory it leads to.
 
 Use `mesh app update HOST ID SOURCE...` for revisions at the same URL. Both
 commands support `--json`. Server recipes with `--run` or `--setup` require a

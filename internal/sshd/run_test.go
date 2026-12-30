@@ -21,6 +21,7 @@ import (
 	"charm.land/wish/v2/testsession"
 	"github.com/creack/pty"
 	"github.com/shaul/mesh/internal/terminal"
+	"github.com/shaul/mesh/internal/worker"
 	"golang.org/x/sys/unix"
 )
 
@@ -31,10 +32,8 @@ func TestDirectTerminalControlsPreservePollability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	completed := make(chan struct{})
-	go func() { _ = command.Wait(); close(completed) }()
-	t.Cleanup(func() { cleanupTerminalProcess(command, master, completed) })
-	if got := foregroundGroup(command.Process.Pid, master); got != command.Process.Pid {
+	process := ownTerminalProcess(t, command, master)
+	if got := process.foregroundGroup(); got != command.Process.Pid {
 		t.Fatalf("foreground group = %d, want %d", got, command.Process.Pid)
 	}
 	state := &windowState{}
@@ -63,10 +62,12 @@ func TestDirectTerminalControlsPreservePollability(t *testing.T) {
 }
 
 func TestDirectDisconnectWithRetainedSlave(t *testing.T) {
-	for _, before := range []bool{false, true} {
-		t.Run(fmt.Sprintf("leader_exits_before_disconnect=%t", before), func(t *testing.T) {
-			assertRetainedSlaveDisconnect(t, before)
-		})
+	for _, pty := range []bool{false, true} {
+		for _, before := range []bool{false, true} {
+			t.Run(fmt.Sprintf("pty=%t/leader_exits_before_disconnect=%t", pty, before), func(t *testing.T) {
+				assertRetainedSlaveDisconnect(t, pty, before)
+			})
+		}
 	}
 }
 
@@ -110,7 +111,8 @@ func assertBlockedDirectRelays(t *testing.T, pty bool) {
 		defer close(inputDone)
 		_, _ = io.CopyN(input, zeroReader{}, 8<<20)
 	}()
-	awaitDirectBackpressure(t)
+	// macOS drops terminal input that nobody reads, so that relay never blocks.
+	awaitDirectBackpressure(t, !pty || runtime.GOOS != "darwin")
 	if err := client.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -118,25 +120,24 @@ func assertBlockedDirectRelays(t *testing.T, pty bool) {
 	waitForSessionEnd(t, inputDone)
 }
 
-func awaitDirectBackpressure(t *testing.T) {
+func awaitDirectBackpressure(t *testing.T, inputBlocks bool) {
 	t.Helper()
 	stack := make([]byte, 1<<20)
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		goroutines := strings.Split(string(stack[:runtime.Stack(stack, true)]), "\n\n")
-		input := slices.ContainsFunc(goroutines, func(trace string) bool {
-			return strings.Contains(trace, "sshd.relayProcessInput") && strings.Contains(trace, "internal/poll.(*FD).Write")
+		input := !inputBlocks || slices.ContainsFunc(goroutines, func(trace string) bool {
+			return strings.Contains(trace, "sshd.(*directProcess).relayInput") && strings.Contains(trace, "internal/poll.(*FD).Write")
 		})
 		output := slices.ContainsFunc(goroutines, func(trace string) bool {
-			server := strings.Contains(trace, "sshd.runProcess.func") || strings.Contains(trace, "os/exec.(*Cmd).writerDescriptor.func")
-			return server && strings.Contains(trace, "golang.org/x/crypto/ssh.(*window).reserve")
+			return strings.Contains(trace, "sshd.(*directProcess).relayOutputs") && strings.Contains(trace, "golang.org/x/crypto/ssh.(*window).reserve")
 		})
 		if input && output {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatal("direct SSH fixture did not block both input and output relays")
+	t.Fatal("direct SSH fixture did not block its relays")
 }
 
 type zeroReader struct{}
@@ -146,8 +147,9 @@ func (zeroReader) Read(data []byte) (int, error) {
 	return len(data), nil
 }
 
-func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
+func assertRetainedSlaveDisconnect(t *testing.T, pty, before bool) {
 	t.Helper()
+	requireFencedGroupSignals(t)
 	directory := t.TempDir()
 	root, err := os.OpenRoot(directory)
 	if err != nil {
@@ -162,8 +164,10 @@ func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
 	// Teardown owns the descendant even if the SSH handler never returns.
 	t.Cleanup(func() { killRetainedSlave(t, root) })
 	keepInputOpen(t, client)
-	if err := client.RequestPty("xterm", 24, 80, nil); err != nil {
-		t.Fatal(err)
+	if pty {
+		if err := client.RequestPty("xterm", 24, 80, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	request, err := json.Marshal(RunRequest{Args: []string{os.Args[0], "-test.run=^TestRetainedSlaveHelper$", "--", directory, "leader"}})
 	if err != nil {
@@ -172,9 +176,14 @@ func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
 	if err := client.Start("run " + string(request)); err != nil {
 		t.Fatal(err)
 	}
-	awaitRetainedMarker(t, root, "holder")
-	if err := client.WindowChange(37, 101); err != nil {
+	holder, err := strconv.Atoi(string(awaitRetainedMarker(t, root, "holder")))
+	if err != nil {
 		t.Fatal(err)
+	}
+	if pty {
+		if err := client.WindowChange(37, 101); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := client.Signal("USR1"); err != nil {
 		t.Fatal(err)
@@ -188,15 +197,37 @@ func assertRetainedSlaveDisconnect(t *testing.T, before bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitRetainedExit(t, leader)
+		// An error means the leader was already reaped, which is an exit too.
+		_ = worker.ObserveChildExit(leader)
 	}
-	if err := client.Close(); err != nil {
+	// macOS takes the terminal from every process when its session leader exits.
+	// That ends the output, so the command completes and keeps its background
+	// processes, as any completed command does.
+	completes := pty && before && runtime.GOOS == "darwin"
+	if err := client.Close(); err != nil && !completes {
 		t.Fatal(err)
 	}
 	select {
 	case <-finished:
 	case <-time.After(2 * time.Second):
-		t.Fatal("direct SSH handler retained its PTY relay after disconnect")
+		t.Fatal("direct SSH handler retained its output relay after disconnect")
+	}
+	if completes {
+		return
+	}
+	awaitRetainedExit(t, holder)
+}
+
+// Only an unreaped leader keeps its group ID from being reused.
+func requireFencedGroupSignals(t *testing.T) {
+	t.Helper()
+	original := signalGroup
+	t.Cleanup(func() { signalGroup = original })
+	signalGroup = func(group int, signal syscall.Signal) {
+		if err := syscall.Kill(group, 0); err != nil {
+			t.Errorf("signal %v went to group %d without its leader: %v", signal, group, err)
+		}
+		original(group, signal)
 	}
 }
 
@@ -325,19 +356,20 @@ func TestHangupSignalsEachProcessGroupOnce(t *testing.T) {
 func assertHangupSignalsOnce(t *testing.T, args []string, job bool) {
 	t.Helper()
 	sent := recordGroupSignals(t)
-	command, master, completed := startTerminalProcess(t, args)
-	leader := command.Process.Pid
-	foreground := awaitForegroundGroup(t, master, leader, job)
-	hangupProcess(command.Process, master, completed)
-	<-completed
+	process := startTerminalProcess(t, args)
+	leader := process.command.Process.Pid
+	foreground := awaitForegroundGroup(t, process.master, leader, job)
+	process.hangup()
+	<-process.exited
 	want := []groupSignal{{foreground, syscall.SIGHUP}}
 	if foreground != leader {
 		want = append(want, groupSignal{leader, syscall.SIGHUP})
 	}
+	want = append(want, groupSignal{leader, syscall.SIGKILL})
 	if !slices.Equal(*sent, want) {
 		t.Fatalf("hangup sent %v, want %v", *sent, want)
 	}
-	if _, err := master.Stat(); err != nil {
+	if _, err := process.master.Stat(); err != nil {
 		t.Fatalf("hangup closed the caller-owned master: %v", err)
 	}
 }
@@ -354,7 +386,7 @@ func recordGroupSignals(t *testing.T) *[]groupSignal {
 	return &sent
 }
 
-func startTerminalProcess(t *testing.T, args []string) (*exec.Cmd, *os.File, <-chan struct{}) {
+func startTerminalProcess(t *testing.T, args []string) *directProcess {
 	t.Helper()
 	command := exec.Command(args[0], args[1:]...) //nolint:gosec // fixed test programs
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -362,19 +394,20 @@ func startTerminalProcess(t *testing.T, args []string) (*exec.Cmd, *os.File, <-c
 	if err != nil {
 		t.Fatalf("start %v: %v", args, err)
 	}
-	completed := make(chan struct{})
-	go func() { _ = command.Wait(); close(completed) }()
-	t.Cleanup(func() { cleanupTerminalProcess(command, master, completed) })
-	return command, master, completed
+	return ownTerminalProcess(t, command, master)
 }
 
-func cleanupTerminalProcess(command *exec.Cmd, master *os.File, completed <-chan struct{}) {
-	if command.Process.Signal(syscall.Signal(0)) == nil {
+func ownTerminalProcess(t *testing.T, command *exec.Cmd, master *os.File) *directProcess {
+	t.Helper()
+	process := &directProcess{command: command, master: master, exited: make(chan struct{})}
+	go process.awaitLeader()
+	t.Cleanup(func() {
 		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL)
-		_ = command.Process.Kill()
-	}
-	_ = master.Close()
-	<-completed
+		_ = master.Close()
+		<-process.exited
+		_ = command.Wait()
+	})
+	return process
 }
 
 func awaitForegroundGroup(t *testing.T, master *os.File, leader int, job bool) int {
@@ -403,7 +436,7 @@ func TestTerminalFixtureReapsBeforeForegroundSetup(t *testing.T) {
 		}
 	})
 	t.Run("setup stops before foreground lookup", func(t *testing.T) {
-		command, _, _ = startTerminalProcess(t, []string{"sleep", "30"})
+		command = startTerminalProcess(t, []string{"sleep", "30"}).command
 	})
 	if command == nil {
 		t.Fatal("terminal fixture did not start")

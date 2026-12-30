@@ -65,7 +65,7 @@ func resumeLocked(state, executable string, lock *os.File, manual bool) error {
 		return err
 	}
 	if manual && record.Phase == rollingBack {
-		record.Deadline = time.Now().Add(updateTiming().restore)
+		record.allow(updateTiming().restore)
 		if err := writeTrial(state, record); err != nil {
 			return err
 		}
@@ -179,6 +179,7 @@ func watchTrial(state, executable string, parent *os.File) error {
 		}
 	}
 	r.WatcherPID = os.Getpid()
+	r.allowAfterReboot(updateTiming())
 	return settleTrial(state, executable, r)
 }
 
@@ -236,7 +237,7 @@ func assessTrial(state, executable string, r trialRecord) error {
 		return finishTrial(state, r, failed, "after_migration")
 	}
 	r.Phase, r.Reason = rollingBack, reason
-	r.Deadline = time.Now().Add(updateTiming().restore)
+	r.allow(updateTiming().restore)
 	if err := writeTrial(state, r); err != nil {
 		return err
 	}
@@ -288,18 +289,18 @@ func restartRestored(state string, r trialRecord) error {
 	if readyPID(state, r.From.Digest) != 0 {
 		return finishTrial(state, r, rolledBack, r.Reason)
 	}
-	if !time.Now().Before(r.Deadline) {
+	if r.expired() {
 		return finishTrial(state, r, failed, "restored_not_ready")
 	}
-	if err := restartService(r.Deadline); err != nil {
+	if err := restartService(r.remaining()); err != nil {
 		reason := "restore_restart_failed"
-		if !time.Now().Before(r.Deadline) {
+		if r.expired() {
 			reason = "restored_not_ready"
 		}
 		return errors.Join(err, finishTrial(state, r, failed, reason))
 	}
 	timing := updateTiming()
-	for time.Now().Before(r.Deadline) {
+	for !r.expired() {
 		if readyPID(state, r.From.Digest) != 0 {
 			return finishTrial(state, r, rolledBack, r.Reason)
 		}
@@ -308,11 +309,11 @@ func restartRestored(state string, r trialRecord) error {
 	return finishTrial(state, r, failed, "restored_not_ready")
 }
 
-func restartService(deadline time.Time) error {
+func restartService(budget time.Duration) error {
 	unit := installscript.SystemdUnit
 	target := installscript.LaunchdLabel
 	configureFixtureService(&unit, &target)
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	if runtime.GOOS == linuxPlatform {
 		if err := managerCommand(ctx, "systemctl", "--user", "reset-failed", unit); err != nil {

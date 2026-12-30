@@ -455,7 +455,7 @@ func publishDirectory(ctx context.Context, stage, target string, destinationExis
 	if err := validateMerge(ctx, root, stage, "."); err != nil {
 		return err
 	}
-	if err := mergeTree(ctx, root, stage, "."); err != nil {
+	if err := mergeTree(ctx, root, stage, ".", modes); err != nil {
 		return err
 	}
 	return finalizeDirectoryModes(root, modes)
@@ -579,7 +579,7 @@ func validateMergeEntry(ctx context.Context, root *os.Root, stage, relative stri
 	return nil
 }
 
-func mergeTree(ctx context.Context, root *os.Root, stage, relative string) error {
+func mergeTree(ctx context.Context, root *os.Root, stage, relative string, modes map[string]fs.FileMode) error {
 	if err := checkContext(ctx); err != nil {
 		return err
 	}
@@ -589,37 +589,41 @@ func mergeTree(ctx context.Context, root *os.Root, stage, relative string) error
 	}
 	for _, entry := range entries {
 		rel := path.Join(relative, entry.Name())
-		if err := mergeEntry(ctx, root, stage, rel, entry); err != nil {
+		if err := mergeEntry(ctx, root, stage, rel, entry, modes); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func mergeEntry(ctx context.Context, root *os.Root, stage, relative string, entry fs.DirEntry) error {
+func mergeEntry(ctx context.Context, root *os.Root, stage, relative string, entry fs.DirEntry, modes map[string]fs.FileMode) error {
 	if !entry.IsDir() {
-		return mergeFile(ctx, root, stage, relative, entry)
+		mode, listed := modes[relative]
+		if !listed {
+			// The filesystem lists the name in another form than the archive.
+			mode = 0600
+		}
+		return mergeFile(ctx, root, stage, relative, mode)
 	}
 	if err := root.Mkdir(relative, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("transfer create merge directory %s: %w", relative, err)
 	}
-	return mergeTree(ctx, root, stage, relative)
+	return mergeTree(ctx, root, stage, relative, modes)
 }
 
-func mergeFile(ctx context.Context, root *os.Root, stage, relative string, entry os.DirEntry) error {
-	entryInfo, err := entry.Info()
-	if err != nil {
-		return fmt.Errorf("transfer stat staged merge file %s: %w", relative, err)
-	}
+// mergeFile sets the final mode before the rename, since an interrupted merge
+// leaves the files it already replaced. The temporary file has that mode for a
+// moment, so it stays in the target's directory, behind the same permissions.
+func mergeFile(ctx context.Context, root *os.Root, stage, relative string, mode fs.FileMode) error {
 	source, err := os.Open(filepath.Join(stage, relative)) //nolint:gosec // stage is receiver-owned and relative names came from the validated archive tree.
 	if err != nil {
 		return fmt.Errorf("transfer open staged merge file %s: %w", relative, err)
 	}
 	defer func() { _ = source.Close() }()
-	tempName := ".mesh-copy-file-"
+	tempName := path.Join(path.Dir(relative), ".mesh-copy-file-")
 	for index := 0; ; index++ {
 		candidate := fmt.Sprintf("%s%d", tempName, index)
-		file, createErr := root.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, safeMode(entryInfo.Mode()))
+		file, createErr := root.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if errors.Is(createErr, fs.ErrExist) {
 			continue
 		}
@@ -632,7 +636,7 @@ func mergeFile(ctx context.Context, root *os.Root, stage, relative string, entry
 			_ = root.Remove(candidate)
 			return fmt.Errorf("transfer write merge file %s: %w", relative, err)
 		}
-		if err := root.Chmod(candidate, safeMode(entryInfo.Mode())); err != nil {
+		if err := root.Chmod(candidate, mode); err != nil {
 			_ = root.Remove(candidate)
 			return fmt.Errorf("transfer set merge file mode %s: %w", relative, err)
 		}
@@ -668,10 +672,6 @@ func validDigest(digest string) bool {
 
 func isRegularHeader(header *tar.Header) bool {
 	return header.Typeflag == tar.TypeReg || header.Typeflag == byte(0)
-}
-
-func safeMode(mode fs.FileMode) fs.FileMode {
-	return fs.FileMode(mode) & 0777
 }
 
 func fileSize(file *os.File) int64 {

@@ -84,6 +84,13 @@ A `--listen` port that something else already holds is refused, and the error
 names the process holding it. So is one another route already listens on. Mesh
 never picks another port.
 
+On macOS, Mesh can't read which ports the programs of other users hold. While
+none of your own programs listens on an upstream port, Mesh tries it on
+`127.0.0.1` and `::1`. This opens a connection to a service of another user that
+listens there, which can wake that service or take its only place. If such a
+service holds one of the two addresses and your command is about to listen on
+the other, the start can fail because Mesh looked first.
+
 Running `mesh serve` again with a new command, directory or environment stops
 the running session; the next connection starts the new recipe. A new lifetime
 or ready timeout alone leaves it running with the same session.

@@ -3,6 +3,11 @@
 The managed Mesh daemon checks GitHub for the latest stable release at startup
 and once an hour. Run `mesh update` on the machine you want to check now.
 
+The check reads the newest tag from the redirect of
+<https://github.com/ShaulLavo/mesh/releases/latest>. It needs no GitHub login.
+If GitHub is unavailable, limits requests, or has no complete release yet, the
+daemon log gives the reason and the next check tries again.
+
 The daemon uses its embedded Ed25519 public key to verify the release manifest.
 It checks the downloaded executable against the manifest and confirms the
 candidate can use the existing worker protocol and state schema. The current
@@ -10,7 +15,8 @@ daemon must report ready before Mesh starts a trial.
 
 During the trial, systemd or launchd restarts the daemon. Detached workers
 keep running and clients can reconnect to the same sessions. The update
-commits after the same daemon answers for one minute. The Unix control socket
+commits after the same daemon answers for one minute. It has four minutes to
+begin that minute. Time the machine spends asleep does not count. The Unix control socket
 must answer, configured Tailnet control and SSH listeners must reply, and
 private HTTPS must answer a bounded local request and pass the Tailscale
 forwarding and certificate checks. On macOS, readiness verifies that Tailscale

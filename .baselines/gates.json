@@ -491,26 +491,6 @@
       "function": "unpack"
     },
     {
-      "key": "[\"golangci\",\"internal/apps/archive.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func path/filepath.Abs(path string) (string, error)\",\"Pack\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/apps/archive.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func path/filepath.Abs(path string) (string, error)",
-      "function": "Pack"
-    },
-    {
-      "key": "[\"golangci\",\"internal/apps/archive.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func path/filepath.EvalSymlinks(path string) (string, error)\",\"Pack\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/apps/archive.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func path/filepath.EvalSymlinks(path string) (string, error)",
-      "function": "Pack"
-    },
-    {
       "key": "[\"golangci\",\"internal/apps/archive.go\",\"wrapcheck\",\"error returned from interface method should be wrapped: sig: func (context.Context).Err() error\",\"Pack\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
@@ -1311,16 +1291,6 @@
       "function": "writeAppResult"
     },
     {
-      "key": "[\"golangci\",\"internal/cli/app.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func path/filepath.Abs(path string) (string, error)\",\"uploadApp\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/app.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func path/filepath.Abs(path string) (string, error)",
-      "function": "uploadApp"
-    },
-    {
       "key": "[\"golangci\",\"internal/cli/app_transport.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func (*bytes.Buffer).Write(p []byte) (n int, err error)\",\"appLimitedBuffer.Write\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
@@ -1419,26 +1389,6 @@
       "rule": "wrapcheck",
       "text": "error returned from interface method should be wrapped: sig: func (context.Context).Err() error",
       "function": "attachmentOutput.readError"
-    },
-    {
-      "key": "[\"golangci\",\"internal/cli/attach.go\",\"wrapcheck\",\"error returned from interface method should be wrapped: sig: func (io.Writer).Write(p []byte) (n int, err error)\",\"attachmentOutput.data\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/attach.go",
-      "rule": "wrapcheck",
-      "text": "error returned from interface method should be wrapped: sig: func (io.Writer).Write(p []byte) (n int, err error)",
-      "function": "attachmentOutput.data"
-    },
-    {
-      "key": "[\"golangci\",\"internal/cli/attach.go\",\"wrapcheck\",\"error returned from interface method should be wrapped: sig: func (io.Writer).Write(p []byte) (n int, err error)\",\"attachmentOutput.snapshot\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/attach.go",
-      "rule": "wrapcheck",
-      "text": "error returned from interface method should be wrapped: sig: func (io.Writer).Write(p []byte) (n int, err error)",
-      "function": "attachmentOutput.snapshot"
     },
     {
       "key": "[\"golangci\",\"internal/cli/attach_input.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/charmbracelet/ultraviolet.NewCancelReader(r io.Reader) (github.com/muesli/cancelreader.CancelReader, error)\",\"restartableAttachmentInput.reset\",\"\"]",
@@ -5749,16 +5699,6 @@
       "rule": "wrapcheck",
       "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/protocol.DecodeControl(payload []byte) (github.com/shaul/mesh/internal/protocol.Control, error)",
       "function": "roundTrip"
-    },
-    {
-      "key": "[\"golangci\",\"internal/wakeclient/exchange.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/transport.DialOnce(ctx context.Context, url string, opts github.com/shaul/mesh/internal/transport.DialOptions) (github.com/shaul/mesh/internal/transport.Conn, error)\",\"exchange\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/wakeclient/exchange.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/transport.DialOnce(ctx context.Context, url string, opts github.com/shaul/mesh/internal/transport.DialOptions) (github.com/shaul/mesh/internal/transport.Conn, error)",
-      "function": "exchange"
     },
     {
       "key": "[\"golangci\",\"internal/wakeclient/exchange.go\",\"wrapcheck\",\"error returned from interface method should be wrapped: sig: func (github.com/shaul/mesh/internal/transport.Conn).ReadFrame() (github.com/shaul/mesh/internal/protocol.Frame, error)\",\"roundTrip\",\"\"]",

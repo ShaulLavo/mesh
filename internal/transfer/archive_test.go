@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -258,14 +259,14 @@ func rawArchive(t *testing.T, entries []archiveTestEntry) (*os.File, Info) {
 
 func assertNoTransferTemporaries(t *testing.T, directory string) {
 	t.Helper()
-	entries, err := os.ReadDir(directory)
+	err := filepath.WalkDir(directory, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(filepath.Base(path), ".mesh-copy-") {
+			t.Errorf("transfer temporary remains: %s", path)
+		}
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".mesh-copy-") {
-			t.Fatalf("transfer temporary remains: %s", entry.Name())
-		}
 	}
 }
 
@@ -334,6 +335,153 @@ func TestPackReceiveDirectoryPreservesFilesModesAndMerge(t *testing.T) {
 	receivePacked(t, source, destination)
 	if _, err := os.Stat(filepath.Join(target, "keep")); err != nil {
 		t.Fatalf("merge removed existing file: %v", err)
+	}
+}
+
+// A directory merge can stop halfway. Files it already replaced must be usable.
+func TestInterruptedDirectoryMergeKeepsFileModes(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "tree")
+	files := map[string]fs.FileMode{"a-config": 0644, "a-run": 0755, "z-later": 0644}
+	writeModeTree(t, source, "new", files)
+	archive, info := packedFile(t, source)
+	defer func() { _ = archive.Close() }()
+	destination := t.TempDir()
+	target := filepath.Join(destination, "tree")
+	writeModeTree(t, target, "old", files)
+	ctx := &cancelAtFile{Context: context.Background(), path: filepath.Join(target, "a-run"), want: "new"}
+	if err := Receive(ctx, archive, info, destination); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted merge = %v", err)
+	}
+	for name, want := range map[string]string{"a-config": "new", "a-run": "new", "z-later": "old"} {
+		assertFile(t, filepath.Join(target, name), want, files[name])
+	}
+	assertNoTransferTemporaries(t, destination)
+}
+
+// Some filesystems list a name in another form than the archive had it, so the
+// merge can meet a file without a listed mode.
+func TestMergeKeepsFileWithoutListedModeUsable(t *testing.T) {
+	stage, destination := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(stage, "file"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := mergeTree(context.Background(), root, stage, ".", nil); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(destination, "file"), "new", 0600)
+}
+
+// A temporary file has its final mode before the rename. In a private
+// directory it must not appear where others can open it.
+func TestMergeKeepsTemporaryFileInTargetDirectory(t *testing.T) {
+	destination, watch, err := mergePrivateFile(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(watch.seen) != 1 || !watch.seen["private"] {
+		t.Fatalf("temporary files appeared in %v, want only private", watch.seen)
+	}
+	assertNoTransferTemporaries(t, destination)
+}
+
+func TestInterruptedMergeRemovesTemporaryFileInSubdirectory(t *testing.T) {
+	destination, watch, err := mergePrivateFile(t, context.Canceled)
+	if !errors.Is(err, context.Canceled) || !watch.seen["private"] {
+		t.Fatalf("merge = %v with temporary files in %v, want a cancel with one in private", err, watch.seen)
+	}
+	assertNoTransferTemporaries(t, destination)
+}
+
+// mergePrivateFile merges a tree with the file private/file into an existing
+// one. The merge gets interrupt as its context error once a temporary file exists.
+func mergePrivateFile(t *testing.T, interrupt error) (string, *temporaryWatch, error) {
+	t.Helper()
+	source := filepath.Join(t.TempDir(), "tree")
+	if err := os.MkdirAll(filepath.Join(source, "private"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "private", "file"), []byte("new"), 0644); err != nil { //nolint:gosec // the directory protects this file
+		t.Fatal(err)
+	}
+	archive, info := packedFile(t, source)
+	defer func() { _ = archive.Close() }()
+	destination := t.TempDir()
+	target := filepath.Join(destination, "tree")
+	if err := os.Mkdir(target, 0755); err != nil { //nolint:gosec // the public parent is the point of these tests
+		t.Fatal(err)
+	}
+	watch := &temporaryWatch{Context: context.Background(), target: target, seen: make(map[string]bool), interrupt: interrupt}
+	return destination, watch, Receive(watch, archive, info, destination)
+}
+
+// temporaryWatch records the directories that hold a temporary file while the
+// merge copies.
+type temporaryWatch struct {
+	context.Context
+	target    string
+	seen      map[string]bool
+	interrupt error
+}
+
+func (c *temporaryWatch) Err() error {
+	for _, directory := range []string{".", "private"} {
+		found, _ := filepath.Glob(filepath.Join(c.target, directory, ".mesh-copy-file-*"))
+		if len(found) > 0 {
+			c.seen[directory] = true
+		}
+	}
+	if len(c.seen) > 0 {
+		return c.interrupt
+	}
+	return nil
+}
+
+// cancelAtFile cancels as soon as the file at path has the wanted contents.
+type cancelAtFile struct {
+	context.Context
+	path, want string
+}
+
+func (c *cancelAtFile) Err() error {
+	if data, err := os.ReadFile(c.path); err == nil && string(data) == c.want {
+		return context.Canceled
+	}
+	return nil
+}
+
+func writeModeTree(t *testing.T, directory, contents string, files map[string]fs.FileMode) {
+	t.Helper()
+	if err := os.Mkdir(directory, 0750); err != nil {
+		t.Fatal(err)
+	}
+	for name, mode := range files {
+		path := filepath.Join(directory, name)
+		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func assertFile(t *testing.T, path, want string, mode fs.FileMode) {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // fixture path
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != want || info.Mode().Perm() != mode {
+		t.Errorf("%s = %q with mode %v, want %q with mode %v", filepath.Base(path), data, info.Mode().Perm(), want, mode)
 	}
 }
 

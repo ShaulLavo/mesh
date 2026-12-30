@@ -81,9 +81,6 @@ var Legacy = []string{"mesh version --json", "mesh app --json", "mesh device ide
 // Classify recognizes implemented entry points before Cobra and deployment initialization.
 func Classify(args []string) string {
 	words := invocationWords(args)
-	if len(words) >= 2 && words[0] == "serve" && words[1] == "list" {
-		words[1] = "ls"
-	}
 	for _, operation := range Operations {
 		if operation.MCPOnly || !operation.Implemented {
 			continue
@@ -121,7 +118,8 @@ func matchesPath(words, path []string) bool {
 		return false
 	}
 	for i, word := range path {
-		if words[i] != word {
+		// Every command spelled ls accepts list as well.
+		if words[i] != word && (word != "ls" || words[i] != "list") {
 			return false
 		}
 	}

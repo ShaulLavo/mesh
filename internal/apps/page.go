@@ -10,8 +10,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
+
+const indexPage = "index.html"
 
 type showSource struct {
 	path string
@@ -19,10 +22,13 @@ type showSource struct {
 	dir  bool
 }
 
+// showCopy writes through a root on the staging directory, so no selected name
+// can place a file outside it.
 type showCopy struct {
-	limit SizeLimit
-	bytes int64
-	files int
+	staging *os.Root
+	limit   SizeLimit
+	bytes   int64
+	files   int
 }
 
 // PreparePage stages selected files as a gallery or an HTML site for the normal app upload.
@@ -60,7 +66,9 @@ func showSources(files []string) ([]showSource, error) {
 }
 
 func inspectShowSource(file string) (showSource, error) {
-	source := showSource{path: filepath.Clean(file), name: filepath.Base(filepath.Clean(file))}
+	// The path stays as it was given: Clean, Join and Dir shorten link/.. as text,
+	// which names another file than the one the shell reads.
+	source := showSource{path: file}
 	info, err := os.Lstat(source.path)
 	if err != nil {
 		return source, fmt.Errorf("app: read selected file: %w", err)
@@ -69,13 +77,21 @@ func inspectShowSource(file string) (showSource, error) {
 	if !source.dir && !info.Mode().IsRegular() {
 		return source, fmt.Errorf("app: select a regular file or HTML directory: %s", file)
 	}
+	named, err := realPath(source.path)
+	if err != nil {
+		return source, fmt.Errorf("app: name selected file: %w", err)
+	}
+	source.name = filepath.Base(named)
+	if !filepath.IsLocal(source.name) {
+		return source, fmt.Errorf("app: selected directory has no name: %s", file)
+	}
 	if excluded(source.name) || secretName(source.name) {
 		return source, fmt.Errorf("app: environment, credential or generated source is excluded: %s", file)
 	}
 	if !source.dir {
 		return source, nil
 	}
-	index, err := os.Lstat(filepath.Join(source.path, "index.html"))
+	index, err := os.Lstat(source.path + string(filepath.Separator) + indexPage)
 	if err != nil || !index.Mode().IsRegular() {
 		return source, fmt.Errorf("app: directory must contain a regular index.html: %s", file)
 	}
@@ -83,11 +99,16 @@ func inspectShowSource(file string) (showSource, error) {
 }
 
 func writeShow(ctx context.Context, directory string, sources []showSource, limit SizeLimit) error {
-	copier := &showCopy{limit: limit}
+	staging, err := os.OpenRoot(directory)
+	if err != nil {
+		return fmt.Errorf("app: open staging directory: %w", err)
+	}
+	defer func() { _ = staging.Close() }()
+	copier := &showCopy{staging: staging, limit: limit}
 	if len(sources) == 1 && (sources[0].dir || showHTML(sources[0].name)) {
-		destination := directory
+		destination := "."
 		if !sources[0].dir {
-			destination = filepath.Join(directory, "index.html")
+			destination = indexPage
 		}
 		return copier.asset(ctx, sources[0], destination)
 	}
@@ -96,22 +117,54 @@ func writeShow(ctx context.Context, directory string, sources []showSource, limi
 		return err
 	}
 	if page >= 0 {
-		return copier.site(ctx, directory, sources, page)
+		return copier.site(ctx, sources, page)
 	}
 	var sections strings.Builder
+	names := galleryNames(sources)
 	for i, source := range sources {
-		asset := fmt.Sprintf("%d-%s", i, source.name)
-		if err := copier.asset(ctx, source, filepath.Join(directory, asset)); err != nil {
+		asset := names[i]
+		if err := copier.asset(ctx, source, asset); err != nil {
 			return err
 		}
 		sections.WriteString(showSection(source, asset))
 	}
 	pageHTML := `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>` + html.EscapeString(sources[0].name) + `</title>
 <style>:root{color-scheme:light dark}body{font:16px/1.55 system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem}img,video{max-width:100%}figure{margin:1.5rem 0}figcaption{font-size:.85rem}</style></head><body><main>` + sections.String() + `</main></body></html>`
-	if err := os.WriteFile(filepath.Join(directory, "index.html"), []byte(pageHTML), 0600); err != nil {
+	if err := staging.WriteFile(indexPage, []byte(pageHTML), 0600); err != nil {
 		return fmt.Errorf("app: write gallery: %w", err)
 	}
 	return nil
+}
+
+// galleryNames keeps every name that is unique, so a page in the gallery still
+// finds the files it was selected with. The gallery itself is index.html, a
+// loose _headers must not set the app's header rules, and a staging directory can
+// ignore case.
+func galleryNames(sources []showSource) []string {
+	uses := map[string]int{indexPage: 1, headersFile: 1}
+	for _, source := range sources {
+		uses[strings.ToLower(source.name)]++
+	}
+	names := make([]string, len(sources))
+	for i, source := range sources {
+		name := source.name
+		if uses[strings.ToLower(name)] > 1 {
+			name = numberedName(i, name, uses)
+		}
+		names[i] = name
+	}
+	return names
+}
+
+func numberedName(number int, name string, uses map[string]int) string {
+	for {
+		name = fmt.Sprintf("%d-%s", number, name)
+		key := strings.ToLower(name)
+		if uses[key] == 0 {
+			uses[key] = 1
+			return name
+		}
+	}
 }
 
 func showHTML(name string) bool {
@@ -138,44 +191,90 @@ func showPageWithAssets(sources []showSource, limit SizeLimit) (int, error) {
 	if page < 0 {
 		return -1, nil
 	}
-	content, err := readShowPage(sources[page].path, limit)
-	if err != nil {
+	complete, err := pageUsesAll(sources, page, limit)
+	if err != nil || !complete {
 		return -1, err
-	}
-	for i, source := range sources {
-		if i != page && !strings.Contains(string(content), source.name) {
-			return -1, nil
-		}
 	}
 	return page, nil
 }
 
-func readShowPage(file string, limit SizeLimit) ([]byte, error) {
-	f, err := os.Open(file) //nolint:gosec // Read the explicitly selected HTML file; size is bounded before staging.
+// pageUsesAll follows names from the page through the text assets it uses, such
+// as a font named only by a stylesheet.
+func pageUsesAll(sources []showSource, page int, limit SizeLimit) (bool, error) {
+	used := map[int]bool{page: true}
+	for pending := []int{page}; len(pending) > 0; pending = pending[1:] {
+		content, err := readShowText(sources[pending[0]].path, limit)
+		if err != nil {
+			return false, err
+		}
+		for i, source := range sources {
+			if used[i] || !content.mentions(source.name) {
+				continue
+			}
+			used[i] = true
+			if !source.dir && showText(source.name) {
+				pending = append(pending, i)
+			}
+		}
+	}
+	return len(used) == len(sources), nil
+}
+
+func showText(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".css", ".js", ".mjs", ".json", ".webmanifest", ".svg":
+		return true
+	default:
+		return false
+	}
+}
+
+// assetText is a text file as written and with its HTML and URL escapes decoded.
+type assetText struct{ raw, decoded string }
+
+var urlEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+func newAssetText(content []byte) assetText {
+	decoded := urlEscape.ReplaceAllStringFunc(html.UnescapeString(string(content)), func(escape string) string {
+		value, err := url.PathUnescape(escape)
+		if err != nil {
+			return escape
+		}
+		return value
+	})
+	return assetText{raw: string(content), decoded: decoded}
+}
+
+func (t assetText) mentions(name string) bool {
+	return strings.Contains(t.raw, name) || strings.Contains(t.decoded, name)
+}
+
+func readShowText(file string, limit SizeLimit) (assetText, error) {
+	f, err := os.Open(file) //nolint:gosec // Read the explicitly selected text file; size is bounded before staging.
 	if err != nil {
-		return nil, fmt.Errorf("app: open HTML page: %w", err)
+		return assetText{}, fmt.Errorf("app: open selected text file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(limit.Reader(f))
 	if err != nil {
-		return nil, fmt.Errorf("app: read HTML page: %w", err)
+		return assetText{}, fmt.Errorf("app: read selected text file: %w", err)
 	}
 	if limit.Exceeded(int64(len(data))) {
-		return nil, errSourceTooLarge
+		return assetText{}, errSourceTooLarge
 	}
-	return data, nil
+	return newAssetText(data), nil
 }
 
-func (c *showCopy) site(ctx context.Context, directory string, sources []showSource, page int) error {
+func (c *showCopy) site(ctx context.Context, sources []showSource, page int) error {
 	for i, source := range sources {
 		name := source.name
 		if i == page {
-			name = "index.html"
+			name = indexPage
 		}
-		if i != page && name == "index.html" {
+		if i != page && name == indexPage {
 			return errors.New("app: an asset named index.html conflicts with the selected page")
 		}
-		if err := c.asset(ctx, source, filepath.Join(directory, name)); err != nil {
+		if err := c.asset(ctx, source, name); err != nil {
 			return err
 		}
 	}
@@ -183,7 +282,8 @@ func (c *showCopy) site(ctx context.Context, directory string, sources []showSou
 }
 
 func showSection(source showSource, asset string) string {
-	href := url.PathEscape(asset)
+	// Without ./ a name with a colon reads as a URL with a scheme.
+	href := "./" + url.PathEscape(asset)
 	if source.dir {
 		href += "/index.html"
 	}
@@ -202,9 +302,12 @@ func showSection(source showSource, asset string) string {
 }
 
 func (c *showCopy) asset(ctx context.Context, source showSource, destination string) error {
-	rootPath, name := filepath.Dir(source.path), source.name
-	if source.dir {
-		rootPath, name = source.path, "."
+	rootPath, name := source.path, "."
+	if !source.dir {
+		rootPath, name = filepath.Split(source.path)
+	}
+	if rootPath == "" {
+		rootPath = "."
 	}
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
@@ -260,10 +363,10 @@ func (c *showCopy) file(ctx context.Context, root *os.Root, name, destination st
 	if c.limit.Exceeded(c.bytes) || c.files > maxSourceFiles {
 		return errSourceTooLarge
 	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+	if err := c.staging.MkdirAll(filepath.Dir(destination), 0700); err != nil {
 		return fmt.Errorf("app: create asset directory: %w", err)
 	}
-	out, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600) //nolint:gosec // Destination is inside a fresh staging directory with generated asset names.
+	out, err := c.staging.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("app: create asset: %w", err)
 	}
