@@ -113,13 +113,55 @@ func testARefusedAllowChangesNothing(t *testing.T, active string, modes uint32) 
 
 // A restart wouldn't change this file, so refusing it would never end.
 func TestAllowKeepsTheNameWhenWakingWasTurnedOffByHand(t *testing.T) {
+	for name, match := range map[string]string{
+		"as Mesh writes it": "MACAddress=" + cardMAC,
+		"as typed by hand":  " macaddress = " + strings.ToUpper(cardMAC) + " ",
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t)
+			write(t, m.linkFile, "[Match]\n"+match+"\n\n[Link]\n"+namePolicy+"WakeOnLan=off\n", 0o600)
+			udevNames(t, m.linkFile)
+			if err := m.arm(t); err != nil {
+				t.Fatal(err)
+			}
+			m.requireStored(t)
+		})
+	}
+}
+
+// The card is on by then, and stays on.
+func TestAllowSaysWhatHoldsWhenTheFileCannotBeWritten(t *testing.T) {
 	m := newMachine(t)
-	write(t, m.linkFile, "[Match]\nMACAddress="+cardMAC+"\n\n[Link]\n"+namePolicy+"WakeOnLan=off\n", 0o600)
-	udevNames(t, m.linkFile)
-	if err := m.arm(t); err != nil {
+	// A link to nothing can be neither read nor created as a directory, not
+	// even by root.
+	dir := filepath.Join(t.TempDir(), "network")
+	if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), dir); err != nil {
 		t.Fatal(err)
 	}
-	m.requireStored(t)
+	m.linkFile = wake.UseLinkDir(t, dir)
+	m.requirePartial(t, "waking is on for mesh-test0 until the next restart, but "+m.linkFile+" was not written")
+	if got := read(t, m.linkFile); got != "" {
+		t.Errorf("file = %q, want none", got)
+	}
+}
+
+func TestAllowSaysWhatHoldsWhenUdevDoesNotReload(t *testing.T) {
+	m := newMachine(t)
+	udevRuns(t, "test \"$1\" != control\n")
+	m.requirePartial(t, "waking is on for mesh-test0 and "+m.linkFile+" is written, but was not reloaded")
+	if got := read(t, m.linkFile); !strings.HasSuffix(got, "WakeOnLan=magic\n") {
+		t.Errorf("file = %q, want waking on", got)
+	}
+}
+
+func (m *machine) requirePartial(t *testing.T, want string) {
+	t.Helper()
+	if err := m.arm(t); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %v, want %q", err, want)
+	}
+	if m.card.Modes != wake.WakeOnMagic {
+		t.Errorf("card modes = %#x, want magic packets", m.card.Modes)
+	}
 }
 
 func TestADriverThatRefusesLeavesNoFile(t *testing.T) {
@@ -145,15 +187,20 @@ func TestAllowWorksWithoutAnActiveLinkFile(t *testing.T) {
 	}
 }
 
-// udevNames puts a stand-in for udevadm first on PATH.
 func udevNames(t *testing.T, linkFile string) {
 	t.Helper()
-	dir := t.TempDir()
 	answer := ""
 	if linkFile != "" {
 		answer = "echo 'ID_NET_LINK_FILE=" + linkFile + "'\n"
 	}
-	write(t, filepath.Join(dir, "udevadm"), "#!/bin/sh\n"+answer, 0o700)
+	udevRuns(t, answer)
+}
+
+// udevRuns puts a stand-in for udevadm first on PATH.
+func udevRuns(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "udevadm"), "#!/bin/sh\n"+script, 0o700)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

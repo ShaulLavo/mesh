@@ -120,7 +120,7 @@ func Arm(ctx context.Context, mac string) (ArmState, error) {
 	if err := setWOL(state.Device, unix.WAKE_MAGIC); err != nil {
 		return state, err
 	}
-	if err := storeLinkFile(ctx, contents); err != nil {
+	if err := storeLinkFile(ctx, state.Device, contents); err != nil {
 		return state, err
 	}
 	// Re-read rather than trusting the write: a driver may accept ETHTOOL_SWOL
@@ -240,11 +240,21 @@ func nextLinkFile(ctx context.Context, mac, device string) ([]byte, error) {
 	return renderLinkFile(mac, inherited), nil
 }
 
-// storeLinkFile leaves the file alone when there is nothing to write.
-func storeLinkFile(ctx context.Context, contents []byte) error {
-	if contents == nil {
-		return reloadUdevRules(ctx)
+// storeLinkFile leaves the file alone when there is nothing to write. The card
+// is already on when it runs, so its errors say what holds from here.
+func storeLinkFile(ctx context.Context, device string, contents []byte) error {
+	if contents != nil {
+		if err := writeLinkFile(contents); err != nil {
+			return fmt.Errorf("waking is on for %s until the next restart, but %s was not written: %w", device, linkFilePath(), err)
+		}
 	}
+	if err := reloadUdevRules(ctx); err != nil {
+		return fmt.Errorf("waking is on for %s and %s is written, but was not reloaded: %w", device, linkFilePath(), err)
+	}
+	return nil
+}
+
+func writeLinkFile(contents []byte) error {
 	// 0755 root:root is what every distribution ships for this directory, and
 	// it normally already exists; tightening it here would be a surprise.
 	if err := os.MkdirAll(linkDir, 0o755); err != nil { //nolint:gosec // G301: standard permissions for /etc/systemd/network
@@ -252,10 +262,7 @@ func storeLinkFile(ctx context.Context, contents []byte) error {
 	}
 	// Root-owned and world-readable: systemd-udevd reads this at boot, and it
 	// must never be writable by the user who ran "mesh wake allow".
-	if err := writeRootFile(linkFilePath(), contents); err != nil {
-		return err
-	}
-	return reloadUdevRules(ctx)
+	return writeRootFile(linkFilePath(), contents)
 }
 
 func removeLinkFile() error {
@@ -290,7 +297,7 @@ func inheritedLinkSettings(ctx context.Context, mac, device string) ([]string, e
 		return nil, err
 	}
 	contents, err := os.ReadFile(path) //nolint:gosec // path comes from udevadm's ID_NET_LINK_FILE for a validated device
-	otherCard := err == nil && path == linkFilePath() && !bytes.Contains(contents, []byte("MACAddress="+mac))
+	otherCard := err == nil && path == linkFilePath() && !matchesMAC(contents, mac)
 	if otherCard || errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("the settings that name %s are no longer in %s: restart this machine first, then run mesh wake allow again", device, path)
 	}
@@ -298,6 +305,23 @@ func inheritedLinkSettings(ctx context.Context, mac, device string) ([]string, e
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return parseLinkSettings(contents), nil
+}
+
+// matchesMAC reports whether a .link file is for the card with this address.
+func matchesMAC(contents []byte, mac string) bool {
+	var inMatch bool
+	for line := range strings.Lines(string(contents)) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			inMatch = strings.EqualFold(line, "[Match]")
+			continue
+		}
+		key, value, _ := strings.Cut(line, "=")
+		if inMatch && strings.EqualFold(strings.TrimSpace(key), "MACAddress") && strings.EqualFold(strings.TrimSpace(value), mac) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseLinkSettings(contents []byte) []string {
