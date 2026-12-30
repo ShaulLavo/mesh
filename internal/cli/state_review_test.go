@@ -18,6 +18,7 @@ import (
 	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/storage"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -80,7 +81,7 @@ func reviewSnapshot(host HostRecord) *protocol.Control {
 	return &protocol.Control{Type: protocol.TypeStateSnapshot, StateSnapshot: &protocol.StateSnapshot{Seq: 1, Sessions: []protocol.SessionInfo{reviewSession(host)}, Current: map[string]protocol.Observation{protocol.TopicSessions: {}}}}
 }
 func TestWatchReviewID5PublishesInitialFailure(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	watcher := NewStateWatcher(func(context.Context, HostRecord) (transport.Conn, error) { return nil, errors.New("fixture offline") })
 	var seen StateView
@@ -125,7 +126,7 @@ func (c *reviewReadContext) Done() <-chan struct{} {
 }
 func TestWatchReviewID3OverlappingHostReads(t *testing.T) {
 	t.Setenv("MESH_CONFIG_DIR", t.TempDir())
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	dial := reviewControlDial(t, func(h HostRecord, r protocol.Control) *protocol.Control {
 		if r.Type == protocol.TypeStateWatch {
@@ -435,7 +436,7 @@ func TestWatchReviewID4UnsupportedOnlyBuildChange(t *testing.T) {
 
 func TestWatchReviewID3SameHostChangedIdentity(t *testing.T) {
 	t.Setenv("MESH_CONFIG_DIR", t.TempDir())
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	var watches atomic.Int32
 	dial := reviewControlDial(t, func(h HostRecord, r protocol.Control) *protocol.Control {

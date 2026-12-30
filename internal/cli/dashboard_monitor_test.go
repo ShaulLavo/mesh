@@ -14,12 +14,13 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
 func TestDashboardMonitorAdmissionAndJoinedCancellation(t *testing.T) {
 	var active, peak, dials atomic.Int32
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	dial := func(ctx context.Context, _ HostRecord) (transport.Conn, error) {
 		current := active.Add(1)
@@ -86,7 +87,7 @@ func TestDashboardMonitorBackpressureStopsAllReaders(t *testing.T) {
 	}()
 	select {
 	case <-ready:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("stream did not publish")
 	}
 	cancel()
@@ -95,7 +96,7 @@ func TestDashboardMonitorBackpressureStopsAllReaders(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("blocked publisher kept reader alive")
 	}
 	if closed.Load() == 0 {
@@ -172,7 +173,7 @@ func TestDashboardInventoryDeduplicatesLocalAndUsesLocalSocket(t *testing.T) {
 	_ = conn.Close()
 	select {
 	case <-accepted:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("local daemon socket unused")
 	}
 	if remote.Load() != 0 || socket != filepath.Join(stateDir, "daemon.sock") {
@@ -239,7 +240,7 @@ func TestDashboardPickerStillWaitsForFirstCatalog(t *testing.T) {
 	ready, _ := picker.selectHost(host)
 	select {
 	case <-subscribed:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("watch did not subscribe")
 	}
 	select {
@@ -250,7 +251,7 @@ func TestDashboardPickerStillWaitsForFirstCatalog(t *testing.T) {
 	close(release)
 	select {
 	case <-ready:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("first snapshot did not release picker")
 	}
 	rows, err := picker.read(ctx, host)

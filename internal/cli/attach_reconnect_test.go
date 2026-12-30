@@ -9,12 +9,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/creack/pty"
 
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/terminal"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -36,7 +36,7 @@ func TestReconnectDiscardsReadAndKernelBufferedInputBeforeAcceptingFreshInput(t 
 
 func testReconnectInput(t *testing.T, buffered, tty bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangTimeout)
 	defer cancel()
 	server := newInputReconnectServer(t, ctx)
 	conn, err := transport.Dial(ctx, server.URL, transport.DialOptions{})

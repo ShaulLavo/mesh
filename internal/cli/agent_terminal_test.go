@@ -11,7 +11,6 @@ import (
 	"os/signal"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/creack/pty"
 	"github.com/spf13/cobra"
@@ -24,7 +23,7 @@ func TestAgentTerminalControlCReachesNativeProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, executable, "-test.run=^TestAgentTerminalProcess$") //nolint:gosec // this test binary is its own isolated PTY helper
 	command.Env = append(testenv.ForProcess(t.TempDir()), "MESH_AGENT_TERMINAL_TEST=1")

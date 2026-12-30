@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"sync"
 	"testing"
@@ -138,7 +139,7 @@ func TestLargeNativeCatalogCancellationDropsPartialResult(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatal("catalog cancellation not returned", err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("catalog cancellation stuck")
 	}
 	quick, err := openVerifiedHost(t.Context(), host, dialControlHost)

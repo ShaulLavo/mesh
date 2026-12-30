@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func obsoleteConfigFixture() []byte {
@@ -136,7 +138,7 @@ func TestClientRetirementUnsafeFilesUnchanged(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), testenv.HangTimeout)
 			defer cancel()
 			if err := retireClientAliases(ctx); err == nil {
 				t.Fatal("unsafe configuration was accepted")

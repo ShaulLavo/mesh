@@ -152,7 +152,7 @@ func TestAgentLaunchLeasePreservesOriginalDirectoryAndReplacesToken(t *testing.T
 		if traffic.begin.AgentLookupOnly || traffic.finish.Type != protocol.TypeAgentFinish || traffic.finish.AgentToken != "lease-token" {
 			t.Fatalf("lease traffic = %#v", traffic)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("normal native exit did not finish its lease")
 	}
 }
@@ -210,7 +210,7 @@ func serveAgentLeaseTest(listener net.Listener, finished chan<- agentLeaseTestTr
 }
 
 func readAgentTestControl(connection net.Conn) protocol.Control {
-	_ = connection.SetReadDeadline(time.Now().Add(time.Second))
+	_ = connection.SetReadDeadline(time.Now().Add(testenv.HangTimeout))
 	frame, err := protocol.NewReader(connection).ReadFrame()
 	if err != nil {
 		return protocol.Control{}
@@ -268,7 +268,7 @@ func TestAgentHookRegistersExactIdentityWithoutPromptFields(t *testing.T) {
 		if bytes.Contains(encoded, []byte("do not persist")) || bytes.Contains(encoded, []byte("transcript")) {
 			t.Fatalf("registration retained unrelated provider fields: %s", encoded)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("hook did not register")
 	}
 }

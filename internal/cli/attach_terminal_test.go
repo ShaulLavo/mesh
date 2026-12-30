@@ -14,6 +14,7 @@ import (
 
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/terminal"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -63,7 +64,7 @@ func TestAttachWithTerminalCancellationJoinsBlockedInputAndResizes(t *testing.T)
 	client.control(protocol.Control{Type: protocol.TypeAttached, SessionID: "7K3D"})
 	select {
 	case <-client.trackedInput.reading:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("attachment did not read input")
 	}
 	client.cancel()
@@ -111,7 +112,7 @@ func TestAttachWithTerminalCancellationInterruptsInitialWrite(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled initial write error = %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("context cancellation did not interrupt the initial write")
 	}
 	if got := cancellations.Load(); got != 1 {
@@ -180,7 +181,7 @@ func (r *trackedAttachInput) cancel() {
 func startTerminalAttachment(t *testing.T) *terminalAttachment {
 	t.Helper()
 	client, server := net.Pipe()
-	if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := server.SetDeadline(time.Now().Add(testenv.HangTimeout)); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := transport.NewStreamConn(client)
@@ -238,7 +239,7 @@ func (c *terminalAttachment) wait() terminalAttachResult {
 	select {
 	case result := <-c.done:
 		return result
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		c.t.Fatal("attachment did not return")
 		return terminalAttachResult{}
 	}

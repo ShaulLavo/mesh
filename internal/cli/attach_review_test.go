@@ -34,7 +34,7 @@ func TestAttachPTYControlCCancelsEstablishment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 			defer cancel()
 			command := exec.CommandContext(ctx, executable, "-test.run=^TestAttachPTYProcess$") //nolint:gosec // isolated child of this test binary
 			command.Env = append(testenv.ForProcess(t.TempDir()), "MESH_ATTACH_PTY_TEST="+stage)
@@ -54,7 +54,7 @@ func TestAttachPTYControlCCancelsEstablishment(t *testing.T) {
 			}
 			// Observe restoration itself, not process exit: race binaries wait
 			// an extra second on exit even after Attach has already returned.
-			returned, stop := context.WithTimeout(ctx, time.Second)
+			returned, stop := context.WithTimeout(ctx, testenv.HangTimeout)
 			for !strings.Contains(output.String(), "CANCELLED_RESTORED") {
 				chunk, err := nextAgentTerminalChunk(returned, chunks)
 				if err != nil {

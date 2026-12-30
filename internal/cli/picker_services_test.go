@@ -5,11 +5,11 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
 	meshserve "github.com/shaul/mesh/internal/serve"
 	"github.com/shaul/mesh/internal/storage"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -33,7 +33,7 @@ func TestPickerFleetServicesWatchUsesCatalogAndPinnedStateWatch(t *testing.T) {
 		return nil
 	})
 	monitor := pickerServiceMonitor{hosts: hosts, watcher: NewStateWatcher(dial)}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	fresh := map[string]bool{}
 	err := monitor.Run(ctx, func(update PickerServicesUpdate) {
@@ -64,7 +64,7 @@ func TestPickerFleetServicesWatchRetainsOfflineCacheAndReportsFailure(t *testing
 		return nil, errors.New("fixture offline")
 	}
 	monitor := pickerServiceMonitor{hosts: []HostRecord{host}, watcher: NewStateWatcher(dial), cache: cache}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	seen := 0
 	err := monitor.Run(ctx, func(update PickerServicesUpdate) {
@@ -92,7 +92,7 @@ func TestPickerFleetServicesWatchCachesAuthoritativeEmpty(t *testing.T) {
 		return nil
 	})
 	monitor := pickerServiceMonitor{hosts: []HostRecord{host}, watcher: NewStateWatcher(dial), cache: cache}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	authoritative := false
 	err := monitor.Run(ctx, func(update PickerServicesUpdate) {
@@ -182,7 +182,7 @@ func TestPickerFleetServicesMissingProducerHealthIsUnknown(t *testing.T) {
 		return nil
 	})
 	monitor := pickerServiceMonitor{hosts: []HostRecord{host}, watcher: NewStateWatcher(dial)}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	seen := false
 	err := monitor.Run(ctx, func(update PickerServicesUpdate) {

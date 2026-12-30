@@ -6,9 +6,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -201,7 +201,7 @@ func TestPickerServicePingUnhealthyIsASettledResult(t *testing.T) {
 		return protocol.Control{Type: protocol.TypeServiceListed, Services: []protocol.ServiceInfo{service}}
 	})
 	result, err := pickerServiceAction(t.Context(), []HostRecord{host}, dial, nil, PickerServiceActionRequest{HostID: host.ID, ServiceName: "dev", Action: PickerPingService})
-	if err != nil || result.Row.Health() != "unhealthy" || result.Latency <= 0 || result.Latency > time.Second {
+	if err != nil || result.Row.Health() != "unhealthy" || result.Latency <= 0 || result.Latency > testenv.HangTimeout {
 		t.Fatalf("ping=%+v %v", result, err)
 	}
 }

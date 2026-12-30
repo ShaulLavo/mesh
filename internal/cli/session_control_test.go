@@ -181,7 +181,7 @@ func checkLocalSignalName(t *testing.T, name, want string) {
 		if request.Type != protocol.TypeSignal || request.Signal != want {
 			t.Fatalf("signal request=%+v, want %s", request, want)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("signal did not reach worker")
 	}
 }

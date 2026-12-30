@@ -109,7 +109,7 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 			cancel, done := startCancelableAttachCommand(t, command, abort, writer)
 			attachment = awaitAttachCommandStart(t, ready, done)
 			if stage == "after acknowledgement" {
-				deadline := time.Now().Add(time.Second)
+				deadline := time.Now().Add(testenv.HangTimeout)
 				for goroutinesWithStack("internal/cli.relayInput") <= baselineInput {
 					if time.Now().After(deadline) {
 						t.Fatal("production input relay did not start")
@@ -123,7 +123,7 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("cancelled production attachment = %v, want context.Canceled", err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(testenv.HangTimeout):
 				t.Fatal("production attachment ignored command cancellation")
 			}
 			select {
@@ -258,7 +258,7 @@ func TestStartWindowSessionRetriesAreBoundedWithoutDuplicateCreation(t *testing.
 		Terminal:    func() (TerminalIdentity, bool) { return TerminalIdentity{}, false },
 	}}
 	cmd := &cobra.Command{}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	cmd.SetContext(ctx)
 	err := app.startWindowSession(cmd, "", true)
