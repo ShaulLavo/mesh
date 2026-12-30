@@ -101,7 +101,7 @@ func (f installerDefaultsFixture) output(run *exec.Cmd) (string, error) {
 	group := filepath.Join(filepath.Dir(f.home), "installer-group")
 	run.Env = append(run.Env, "INSTALLER_GROUP="+group)
 	if err := run.Start(); err != nil {
-		return "", err
+		return "", fmt.Errorf("start installer: %w", err)
 	}
 	writeErr := os.WriteFile(group, []byte(strconv.Itoa(run.Process.Pid)), 0600)
 	err := run.Wait()
