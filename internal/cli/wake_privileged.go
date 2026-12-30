@@ -76,10 +76,14 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 // hidden because operators run the visible commands; this is what those re-run
 // under sudo.
 func armWakeCommand(arm bool) *cobra.Command {
-	verb, short := "arm", "Enable wake on magic packet for this host's wired NIC"
+	verb, short, configure := "arm", "Enable wake on magic packet for this host's wired NIC", wake.Arm
 	if !arm {
-		verb, short = "disarm", "Disable wake on magic packet for this host's wired NIC"
+		verb, short, configure = "disarm", "Disable wake on magic packet for this host's wired NIC", wake.Disarm
 	}
+	return privilegedWakeCommand(verb, short, configure)
+}
+
+func privilegedWakeCommand(verb, short string, configure func(context.Context, string) (wake.ArmState, error)) *cobra.Command {
 	var mac string
 	var emitJSON bool
 	command := &cobra.Command{
@@ -90,23 +94,31 @@ func armWakeCommand(arm bool) *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), wakeArmTimeout)
 			defer cancel()
-			state, err := wake.Disarm(ctx, mac)
-			if arm {
-				state, err = wake.Arm(ctx, mac)
-			}
+			state, err := configure(ctx, mac)
 			if err != nil {
 				return err
 			}
 			if emitJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t persisted=%t\n", state.Device, state.Armed, state.Persisted)
-			return err
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t persisted=%t\n", state.Device, state.Armed, state.Persisted); err != nil {
+				return fmt.Errorf("print wake state: %w", err)
+			}
+			return printWakeNotes(cmd.ErrOrStderr(), state)
 		},
 	}
 	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure")
 	command.Flags().BoolVar(&emitJSON, "json", false, "Print the resulting NIC state as JSON")
 	return command
+}
+
+func printWakeNotes(output io.Writer, state wake.ArmState) error {
+	for _, note := range state.Notes {
+		if _, err := fmt.Fprintf(output, "Note: %s\n", note); err != nil {
+			return fmt.Errorf("print wake state: %w", err)
+		}
+	}
+	return nil
 }
 
 // describeWakeState reports anything left between an armed NIC and a machine
@@ -122,5 +134,5 @@ func describeWakeState(output io.Writer, state wake.ArmState) error {
 			return err
 		}
 	}
-	return nil
+	return printWakeNotes(output, state)
 }

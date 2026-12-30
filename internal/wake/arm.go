@@ -29,6 +29,9 @@ type ArmState struct {
 	// it. A disabled source means the board ignores the packet once it sleeps,
 	// however well the driver is armed.
 	Firmware string `json:"firmware,omitempty"`
+	// Notes are complete sentences for the user about what lasts across
+	// restarts and what Mesh left alone.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Ready reports whether a wake grant issued now would be honoured.

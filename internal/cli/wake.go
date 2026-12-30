@@ -187,8 +187,12 @@ func (a *application) configureWake(cmd *cobra.Command, allowed bool) error {
 	if !allowed {
 		// Permission is already revoked; leaving the NIC armed is untidy but
 		// never unsafe, so a failure here must not fail the command.
-		if _, _, disarmErr := a.dependencies.ArmWake(cmd.Context(), cmd.ErrOrStderr(), false); disarmErr != nil {
+		disarmed, _, disarmErr := a.dependencies.ArmWake(cmd.Context(), cmd.ErrOrStderr(), false)
+		if disarmErr != nil {
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Warning: wake permission is revoked, but the NIC stayed armed: %v\n", disarmErr)
+		}
+		if err := printWakeNotes(cmd.ErrOrStderr(), disarmed); err != nil {
+			return err
 		}
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), "Wake permission disabled on this host")
 		return err

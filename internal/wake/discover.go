@@ -75,6 +75,10 @@ func interfaceAddress(iface *net.Interface, gateway netip.Addr) (netip.Addr, net
 }
 
 func runCommand(ctx context.Context, command string, args ...string) ([]byte, error) {
+	return runConfiguredCommand(ctx, func(*exec.Cmd) {}, command, args...)
+}
+
+func runConfiguredCommand(ctx context.Context, configure func(*exec.Cmd), command string, args ...string) ([]byte, error) {
 	commandCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(commandCtx, command, args...) //nolint:gosec // platform callers select fixed network utilities; network values remain separate arguments
@@ -82,6 +86,7 @@ func runCommand(ctx context.Context, command string, args ...string) ([]byte, er
 	cmd.Stdout = output
 	cmd.Stderr = output
 	cmd.WaitDelay = 100 * time.Millisecond
+	configure(cmd)
 	err := cmd.Run()
 	if commandCtx.Err() != nil {
 		return nil, commandCtx.Err()
