@@ -142,23 +142,31 @@ class Replies:
                 value = self.take(expected)
                 if value is not None:
                     return value
-                if not selector.select(max(0, deadline - time.monotonic())):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
                     raise ValueError("native app-server request timed out")
                 self.read()
 
     def take(self, expected):
         while b"\n" in self.pending:
             line, self.pending = self.pending.split(b"\n", 1)
+            check_size(line)
             value = json.loads(line)
             if value.get("id") == expected:
                 return value
+        check_size(self.pending)
         return None
 
     def read(self):
         chunk = os.read(self.descriptor, 64 * 1024)
+        if not chunk:
+            raise ValueError("native app-server closed")
         self.pending += chunk
-        if not chunk or len(self.pending) >= MAX_REPLY_BYTES:
-            raise ValueError("native app-server closed or response exceeded limit")
+
+
+def check_size(line):
+    if len(line) >= MAX_REPLY_BYTES:
+        raise ValueError("native app-server response exceeded limit")
 
 
 def request(process, message):

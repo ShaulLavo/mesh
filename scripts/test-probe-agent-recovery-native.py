@@ -5,6 +5,7 @@ from pathlib import Path
 import runpy
 import threading
 import unittest
+from unittest.mock import patch
 
 PROBE = runpy.run_path(str(Path(__file__).resolve().parent / "probe-agent-recovery-native.py"))
 
@@ -36,6 +37,35 @@ class RepliesTests(unittest.TestCase):
         os.close(self.writer)
         with self.assertRaisesRegex(ValueError, "closed"):
             self.replies.wait_for(1, seconds=5)
+
+    def test_stops_at_the_deadline_while_other_lines_arrive(self):
+        stopped = threading.Event()
+
+        def notify():
+            while not stopped.wait(0.001):
+                os.write(self.writer, b'{"method":"notice"}\n')
+
+        notices = threading.Thread(target=notify)
+        end = threading.Timer(10, stopped.set)
+        self.addCleanup(os.close, self.writer)
+        self.addCleanup(notices.join)
+        self.addCleanup(stopped.set)
+        self.addCleanup(end.cancel)
+        notices.start()
+        end.start()
+        with self.assertRaisesRegex(ValueError, "timed out"):
+            self.replies.wait_for(1, seconds=0.2)
+        self.assertFalse(stopped.is_set(), "waited until the notices ended")
+
+    def test_limits_each_line(self):
+        self.addCleanup(os.close, self.writer)
+        limits = PROBE["Replies"].read.__globals__
+        with patch.dict(limits, {"MAX_REPLY_BYTES": 32}):
+            os.write(self.writer, b'{"id":1,"result":"123456"}\n{"method":"notice"}\n')
+            self.assertEqual(self.replies.wait_for(1, seconds=5)["result"], "123456")
+            os.write(self.writer, b'{"id":2,"result":"' + b"x" * 32)
+            with self.assertRaisesRegex(ValueError, "exceeded limit"):
+                self.replies.wait_for(2, seconds=5)
 
 
 if __name__ == "__main__":
