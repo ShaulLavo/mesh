@@ -135,11 +135,7 @@ func beginAdoptionCall(t *testing.T, call func(context.Context) error) *adoption
 
 func awaitAdoptionSignal(t *testing.T, signal <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-signal:
-	case <-time.After(5 * time.Second):
-		t.Fatal("adoption operation did not finish within five seconds")
-	}
+	awaitDemandSignal(t, signal, "the end of the adoption operation")
 }
 
 func (c *adoptionCall) wait(t *testing.T) error {
