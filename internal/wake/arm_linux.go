@@ -107,13 +107,14 @@ func Arm(ctx context.Context, mac string) (ArmState, error) {
 	if !state.Supported {
 		return state, fmt.Errorf("%w: %s reports no magic packet support", ErrArmUnsupported, state.Device)
 	}
+	// The file comes first: when it is refused, the card stays as it was.
+	if err := writeLinkFile(ctx, mac, state.Device); err != nil {
+		return state, err
+	}
 	if !state.Armed {
 		if err := setWOL(state.Device, unix.WAKE_MAGIC); err != nil {
 			return state, err
 		}
-	}
-	if err := writeLinkFile(ctx, mac, state.Device); err != nil {
-		return state, err
 	}
 	// Re-read rather than trusting the write: a driver may accept ETHTOOL_SWOL
 	// and silently keep wake off, and a grant must not outrun the hardware.
@@ -229,7 +230,7 @@ func writeLinkFile(ctx context.Context, mac, device string) error {
 	if KeepsLinkFile(mac) {
 		return reloadUdevRules(ctx)
 	}
-	inherited, err := inheritedLinkSettings(ctx, device)
+	inherited, err := inheritedLinkSettings(ctx, mac, device)
 	if err != nil {
 		return err
 	}
@@ -271,14 +272,15 @@ func renderLinkFile(mac string, inherited []string) []byte {
 // inheritedLinkSettings copies the [Link] settings of whichever file governs
 // the device today. Without this, taking over with a narrower match would drop
 // the distribution's NamePolicy and rename the interface on the next boot.
-func inheritedLinkSettings(ctx context.Context, device string) ([]string, error) {
+func inheritedLinkSettings(ctx context.Context, mac, device string) ([]string, error) {
 	path, err := currentLinkFile(ctx, device)
-	if err != nil || path == "" || path == linkFilePath() {
+	if err != nil || path == "" {
 		return nil, err
 	}
 	contents, err := os.ReadFile(path) //nolint:gosec // path comes from udevadm's ID_NET_LINK_FILE for a validated device
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	otherCard := err == nil && path == linkFilePath() && !bytes.Contains(contents, []byte("MACAddress="+mac))
+	if otherCard || errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("the settings that name %s are no longer in %s: restart this machine first, then run mesh wake allow again", device, path)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)

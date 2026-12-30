@@ -56,6 +56,43 @@ func TestASecondAllowKeepsMeshsLinkFile(t *testing.T) {
 	})
 }
 
+// Without the settings of the active file, Mesh's file would have no NamePolicy.
+func TestAllowNeverStoresAFileWithoutTheActiveSettings(t *testing.T) {
+	const mac = "02:00:5e:10:00:01"
+	const settings = "\n[Link]\nNamePolicy=keep kernel\n"
+	for _, test := range []struct {
+		name, active string
+		refused      bool
+	}{
+		{"gone after deny", "", true},
+		{"for another card", "[Match]\nMACAddress=02:00:5e:10:00:02\n" + settings + "WakeOnLan=magic\n", true},
+		// A restart wouldn't change this one, so refusing it would never end.
+		{"waking turned off by hand", "[Match]\nMACAddress=" + mac + "\n" + settings + "WakeOnLan=off\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			linkFile := wake.UseLinkDir(t, t.TempDir())
+			if test.active != "" {
+				write(t, linkFile, test.active, 0o600)
+			}
+			udevNames(t, linkFile)
+			err := wake.WriteLinkFile(t.Context(), mac, "lan0")
+			got := read(t, linkFile)
+			if !test.refused {
+				if err != nil || !strings.Contains(got, "\nNamePolicy=keep kernel\nWakeOnLan=magic\n") {
+					t.Fatalf("file = %q, %v; want the settings and waking on", got, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "restart this machine first, then run mesh wake allow again") {
+				t.Errorf("error = %v, want the advice to restart", err)
+			}
+			if got != test.active {
+				t.Errorf("file = %q, want it unchanged: %q", got, test.active)
+			}
+		})
+	}
+}
+
 // udevNames puts a stand-in for udevadm first on PATH.
 func udevNames(t *testing.T, linkFile string) {
 	t.Helper()

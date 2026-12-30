@@ -50,8 +50,8 @@ the file has neither a `NamePolicy=` nor a `Name=` line:
 3. Run `mesh wake allow`.
 
 If you edit the `.link` file that Mesh copied from, the same three steps take over the
-new settings. Don't leave out the restart: without it, the copy can lose the
-`NamePolicy=` line.
+new settings. Mesh can refuse the third step until the machine has restarted, because
+the settings that name the card can't be found before that.
 
 The daemon prevents idle sleep while sessions are running, including detached
 sessions. [Hibernated](hibernation.md) agent sessions have ended, so they no
