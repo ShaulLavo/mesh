@@ -6,10 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"github.com/shaul/mesh/internal/sockdiag"
+)
+
+// A process that is still between two programs after these reads leaves the
+// answer open.
+const (
+	argumentReads     = 100
+	argumentReadPause = 2 * time.Millisecond
 )
 
 func hostProcesses() ([]int, error) {
@@ -25,7 +33,7 @@ func hostProcesses() ([]int, error) {
 // exact vector from the kernel: ps separates arguments with spaces, which a
 // directory name may contain.
 func processArguments(pid int) ([]string, error) {
-	raw, readErr := unix.SysctlRaw("kern.procargs2", pid)
+	raw, readErr := readSettledArguments(pid)
 	if readErr == nil {
 		return parseProcessArguments(raw)
 	}
@@ -37,6 +45,21 @@ func processArguments(pid int) ([]string, error) {
 		return nil, nil
 	}
 	return nil, readErr
+}
+
+// readSettledArguments reads one argument vector. The kernel answers EIO while
+// a process ends or replaces its program, because its memory is then neither
+// the old nor the new one. That is over within a moment, and until then
+// nobody can say whether the process is a worker.
+func readSettledArguments(pid int) ([]byte, error) {
+	for range argumentReads - 1 {
+		raw, err := unix.SysctlRaw("kern.procargs2", pid)
+		if !errors.Is(err, unix.EIO) {
+			return raw, err //nolint:wrapcheck // ObserveWorkers names the process
+		}
+		time.Sleep(argumentReadPause)
+	}
+	return unix.SysctlRaw("kern.procargs2", pid) //nolint:wrapcheck // ObserveWorkers names the process
 }
 
 // parseProcessArguments reads the argument count, the executable's path and
