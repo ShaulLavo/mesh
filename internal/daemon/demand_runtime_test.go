@@ -365,6 +365,106 @@ func TestRuntimeWriteFailureStartsNoProcess(t *testing.T) {
 	}
 }
 
+func (s *runtimeFaultStore) heal() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failWrite, s.failRead, s.committedError = false, false, false
+}
+
+// A start whose record could not be saved launched nothing, so nothing may
+// keep the route from starting once the record can be saved again.
+func TestRuntimeStartsAgainAfterItsStartCouldNotBeSaved(t *testing.T) {
+	for name, fault := range map[string]*runtimeFaultStore{
+		"not saved":               {failWrite: true, failRead: true},
+		"saved without an answer": {committedError: true, failRead: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRuntimeFixture(t)
+			fault.serviceRuntimeStore = f.store
+			f.manager.persistence.store = fault
+			f.sync(t)
+			if starts, _ := f.sessions.counts(); starts != 0 {
+				t.Fatalf("started %d before the record was saved", starts)
+			}
+			fault.heal()
+			f.manager.supervise()
+			settleDemand(t, f.manager)
+			f.clock.advance(keptRestartDelay(1))
+			f.manager.supervise()
+			settleDemand(t, f.manager)
+			if starts, _ := f.sessions.counts(); starts != 1 || f.manager.Status("dev").State != protocol.DemandRunning {
+				t.Fatalf("starts %d status %+v, want one running session", starts, f.manager.Status("dev"))
+			}
+			if record := f.record(t); record.Phase != storage.ServiceReady || record.Attempt.Reference.ID != "S001" {
+				t.Fatalf("saved runtime = %+v", record)
+			}
+		})
+	}
+}
+
+func TestRuntimeRemovedAfterItsStartCouldNotBeSaved(t *testing.T) {
+	f := newRuntimeFixture(t)
+	fault := &runtimeFaultStore{serviceRuntimeStore: f.store, failWrite: true, failRead: true}
+	f.manager.persistence.store = fault
+	f.sync(t)
+	fault.heal()
+	f.manager.reconcileRuntime()
+	f.manager.Sync(nil)
+	settleDemand(t, f.manager)
+	for range 3 {
+		f.manager.supervise()
+		settleDemand(t, f.manager)
+	}
+	if rows, err := f.store.ListServiceRuntime(t.Context()); err != nil || len(rows) != 0 {
+		t.Fatalf("removed runtime = %+v %v", rows, err)
+	}
+	if retiring := f.manager.Retiring(); len(retiring) != 0 {
+		t.Fatalf("removed route still owns %+v", retiring)
+	}
+}
+
+// One route's unsaved record refuses every other route's changes. A launch
+// that made no process meanwhile must still give its attempt back later.
+func TestRuntimeFailedLaunchSettlesAfterAnotherRoutesUnsavedRecord(t *testing.T) {
+	f := newRuntimeFixture(t)
+	other := demandService(time.Minute)
+	other.Name, other.Target, other.Listens = "other", "5174", []meshserve.Listen{{Public: 5174, Upstream: 15174}}
+	other, err := meshserve.Normalize(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fault := &runtimeFaultStore{serviceRuntimeStore: f.store}
+	f.manager.persistence.store = fault
+	f.sessions.beforeStart = func(_ session.Reservation, service meshserve.Service) {
+		if service.Name != "dev" {
+			t.Errorf("unexpected launch of %s", service.Name)
+			return
+		}
+		fault.mu.Lock()
+		fault.failWrite, fault.failRead = true, true
+		fault.mu.Unlock()
+		if err := f.manager.route("other").ready(t.Context(), causeTailnetRequest); err == nil {
+			t.Error("unsaved start of the other route succeeded")
+		}
+	}
+	f.sessions.noWorkerErr = errors.New("fixture launch failure")
+	f.manager.Sync([]meshserve.Service{other, f.service})
+	settleDemand(t, f.manager)
+	f.sessions.beforeStart, f.sessions.noWorkerErr = nil, nil
+	fault.heal()
+	f.manager.supervise()
+	settleDemand(t, f.manager)
+	f.clock.advance(keptRestartDelay(1))
+	f.manager.supervise()
+	settleDemand(t, f.manager)
+	if status := f.manager.Status("dev"); status.State != protocol.DemandRunning {
+		t.Fatalf("route after a failed launch = %+v, want running", status)
+	}
+	if err := f.manager.route("other").ready(t.Context(), causeTailnetRequest); err != nil {
+		t.Fatalf("other route after its unsaved start: %v", err)
+	}
+}
+
 func TestRuntimeReservationFailureStartsNoProcess(t *testing.T) {
 	f := newRuntimeFixture(t)
 	f.sessions.reserveErr = errRuntimeWrite

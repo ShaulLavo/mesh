@@ -441,14 +441,11 @@ func TestCatalogReconcileConvergesInSQLite(t *testing.T) {
 
 // A scan the daemon cannot trust must leave SQLite exactly as it found it,
 // rather than committing a partial view that would mark live sessions dead.
-// The trigger here is a record that decodes but contradicts itself: unlike a
-// torn write, which is quarantined, that means something wrote a session
-// directory Mesh does not understand, and guessing is not safe.
+// The trigger here is a sessions directory that cannot be read at all: without
+// it the scan knows nothing about any session.
 func TestCatalogBrokenScanPreservesSQLiteState(t *testing.T) {
 	ctx := context.Background()
-	sessionsDir := t.TempDir()
-	contradictory := catalogTestMeta("BR0K", worker.StateExited, "boot-a")
-	writeCatalogMeta(t, sessionsDir, contradictory.ID, contradictory)
+	sessionsDir := filepath.Join(t.TempDir(), "missing")
 	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "mesh.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -504,6 +501,112 @@ func TestCatalogBrokenScanPreservesSQLiteState(t *testing.T) {
 	}
 	if gotSession.State != storage.StateRunning {
 		t.Fatalf("known session state = %q, want %q", gotSession.State, storage.StateRunning)
+	}
+}
+
+// Mesh stamps creation and exit with the wall clock, which a time correction
+// can move back in between. Such a record is one Mesh wrote itself, so it is
+// an ordinary finished session.
+func TestCatalogAcceptsAnExitBeforeItsCreation(t *testing.T) {
+	sessionsDir := t.TempDir()
+	writeCatalogMeta(t, sessionsDir, "H3TY", catalogTestMeta("H3TY", worker.StateRunning, "boot-a"))
+	corrected := catalogTestMeta("7K3D", worker.StateExited, "boot-a")
+	exitedAt, code := corrected.CreatedAt.Add(-time.Second), 3
+	corrected.ExitedAt, corrected.ExitCode = &exitedAt, &code
+	writeCatalogMeta(t, sessionsDir, corrected.ID, corrected)
+
+	store := &catalogStoreStub{}
+	catalog := newCatalogForTest(t, sessionsDir, store, probeFunc(func(context.Context, string) error { return nil }), func() string { return "boot-a" })
+	if err := catalog.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile() error = %v; a clock correction must not stop the daemon", err)
+	}
+	if len(store.observed) != 2 {
+		t.Fatalf("observed sessions = %+v, want both", store.observed)
+	}
+	finished, healthy := store.observed[0], store.observed[1]
+	if finished.ID != "7K3D" || finished.State != storage.StateExited || !equalInt(finished.ExitCode, &code) {
+		t.Fatalf("corrected session = %+v, want exited with code %d", finished, code)
+	}
+	if healthy.ID != "H3TY" || healthy.State != storage.StateRunning {
+		t.Fatalf("healthy session = %+v, want running", healthy)
+	}
+}
+
+// A record that contradicts itself says nothing about the sessions next to it.
+// It is quarantined like a torn one, stays the same from scan to scan, and can
+// be removed.
+func TestCatalogQuarantinesContradictoryMetadata(t *testing.T) {
+	code := 0
+	for name, contradict := range map[string]func(*worker.Meta){
+		"exited without exit fields":   func(m *worker.Meta) { m.State = worker.StateExited },
+		"live with an exit code":       func(m *worker.Meta) { m.ExitCode = &code },
+		"unknown state":                func(m *worker.Meta) { m.State = "paused" },
+		"another session's ID":         func(m *worker.Meta) { m.ID = "0THR" },
+		"no command":                   func(m *worker.Meta) { m.Command = nil },
+		"no PID":                       func(m *worker.Meta) { m.PID = 0 },
+		"no creation time":             func(m *worker.Meta) { m.CreatedAt = time.Time{} },
+		"attachment without a time":    func(m *worker.Meta) { m.LastAttachedAt = &time.Time{} },
+		"exit time before any session": func(m *worker.Meta) { m.State, m.ExitCode, m.ExitedAt = worker.StateExited, &code, &time.Time{} },
+	} {
+		t.Run(name, func(t *testing.T) { testCatalogQuarantinesContradiction(t, contradict) })
+	}
+}
+
+func testCatalogQuarantinesContradiction(t *testing.T, contradict func(*worker.Meta)) {
+	ctx := context.Background()
+	sessionsDir := t.TempDir()
+	writeCatalogMeta(t, sessionsDir, "H3TY", catalogTestMeta("H3TY", worker.StateRunning, "boot-a"))
+	broken := catalogTestMeta("BR0K", worker.StateRunning, "boot-a")
+	contradict(&broken)
+	writeCatalogMeta(t, sessionsDir, "BR0K", broken)
+	store, err := storage.Open(ctx, filepath.Join(t.TempDir(), "mesh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := catalogTestTime
+	var changed int
+	catalog, err := NewCatalog(CatalogConfig{
+		SessionsDir: sessionsDir,
+		Host:        catalogTestHost(catalogTestTime),
+		Store:       store,
+		Probe:       probeFunc(func(context.Context, string) error { return nil }),
+		BootID:      func() string { return "boot-a" },
+		Now:         func() time.Time { return now },
+		OnChange:    func(diff SessionDiff) { changed += len(diff.Added) + len(diff.Changed) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := catalog.Reconcile(ctx); err != nil {
+			t.Fatalf("Reconcile() error = %v; one contradictory record must not stop the daemon", err)
+		}
+		now = now.Add(time.Second)
+	}
+	if changed != 2 {
+		t.Fatalf("two scans published %d changes, want each session once", changed)
+	}
+	sessions, err := catalog.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := make(map[storage.SessionID]storage.SessionState, len(sessions))
+	for _, current := range sessions {
+		states[current.ID] = current.State
+	}
+	want := map[storage.SessionID]storage.SessionState{"BR0K": storage.StateInterrupted, "H3TY": storage.StateRunning}
+	if !reflect.DeepEqual(states, want) {
+		t.Fatalf("session states = %v, want %v", states, want)
+	}
+	if err := catalog.Remove(ctx, "BR0K"); err != nil {
+		t.Fatalf("remove the quarantined session: %v", err)
+	}
+	if err := catalog.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(sessionsDir, "BR0K")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("removed session directory remains: %v", err)
 	}
 }
 
@@ -756,21 +859,27 @@ func TestCatalogRereadsExitedMetadataAfterWorkerBecomesUnavailable(t *testing.T)
 	}
 }
 
-func TestCatalogRejectsInconclusiveProbeBeforeMutation(t *testing.T) {
+// A worker that neither answers nor refuses, such as a stopped one whose
+// connection queue is full, has not been seen to end. It keeps its recorded
+// state, and the sessions next to it are still coordinated.
+func TestCatalogKeepsASessionWhoseProbeIsInconclusive(t *testing.T) {
 	root := t.TempDir()
-	meta := catalogTestMeta("9M2Q", worker.StateRunning, "boot-a")
-	writeCatalogMeta(t, root, meta.ID, meta)
+	for id, state := range map[string]string{"9M2Q": worker.StateDetached, "H3TY": worker.StateRunning} {
+		writeCatalogMeta(t, root, id, catalogTestMeta(id, state, "boot-a"))
+	}
 	store := &catalogStoreStub{}
-	catalog := newCatalogForTest(t, root, store, probeFunc(func(context.Context, string) error {
-		return syscall.EACCES
+	catalog := newCatalogForTest(t, root, store, probeFunc(func(_ context.Context, socket string) error {
+		if filepath.Base(filepath.Dir(socket)) == "9M2Q" {
+			return syscall.EAGAIN
+		}
+		return nil
 	}), func() string { return "boot-a" })
 
-	err := catalog.Reconcile(context.Background())
-	if !errors.Is(err, syscall.EACCES) {
-		t.Fatalf("Reconcile error = %v, want EACCES", err)
+	if err := catalog.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile() error = %v; one silent worker must not stop the daemon", err)
 	}
-	if store.upsertCalls != 0 || store.reconcileCalls != 0 {
-		t.Fatalf("inconclusive probe mutated store: upsert %d reconcile %d", store.upsertCalls, store.reconcileCalls)
+	if len(store.observed) != 2 || store.observed[0].State != storage.StateDetached || store.observed[1].State != storage.StateRunning {
+		t.Fatalf("observed sessions = %+v, want both as recorded", store.observed)
 	}
 }
 

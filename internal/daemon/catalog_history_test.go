@@ -392,15 +392,6 @@ func TestCatalogAgesFinishedSessionsByExitTime(t *testing.T) {
 	}
 }
 
-func TestCatalogRejectsAnExitBeforeItsCreation(t *testing.T) {
-	meta := catalogTestMeta("7K3D", worker.StateExited, "boot-a")
-	exitedAt, code := meta.CreatedAt.Add(-time.Second), 0
-	meta.ExitedAt, meta.ExitCode = &exitedAt, &code
-	if _, _, err := sessionFromMeta("host-id", "7K3D", meta); err == nil {
-		t.Fatal("an exit before its creation was accepted")
-	}
-}
-
 // The count cap retires the sessions that ended longest ago, whatever their
 // creation order, and falls back to creation for one with no exit time.
 func TestCatalogCountCapRanksByExitTime(t *testing.T) {
