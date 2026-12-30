@@ -217,7 +217,18 @@ func linkFileArms(mac string) (bool, error) {
 	return matchesMAC && wakesOnMagic, nil
 }
 
+// KeepsLinkFile reports whether Mesh's file already wakes this card after a
+// restart. It then stays as it is: once it is the active file, nothing else has
+// the card's NamePolicy, and without that the card gets another name.
+func KeepsLinkFile(mac string) bool {
+	arms, err := linkFileArms(mac)
+	return err == nil && arms
+}
+
 func writeLinkFile(ctx context.Context, mac, device string) error {
+	if KeepsLinkFile(mac) {
+		return reloadUdevRules(ctx)
+	}
 	inherited, err := inheritedLinkSettings(ctx, device)
 	if err != nil {
 		return err

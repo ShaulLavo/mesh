@@ -90,7 +90,11 @@ func armWakeCommand(arm bool) *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), wakeArmTimeout)
 			defer cancel()
-			state, err := wake.Disarm(ctx, mac)
+			var state wake.ArmState
+			var err error
+			if !arm || !wake.KeepsLinkFile(mac) {
+				state, err = wake.Disarm(ctx, mac)
+			}
 			if arm {
 				state, err = wake.Arm(ctx, mac)
 			}

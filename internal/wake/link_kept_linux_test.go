@@ -34,6 +34,7 @@ func TestASecondAllowKeepsMeshsLinkFile(t *testing.T) {
 	t.Run("command that runs under sudo", func(t *testing.T) {
 		linkFile, contents := allowed(t)
 		t.Setenv("HOME", t.TempDir())
+		t.Setenv("MESH_CONFIG_DIR", t.TempDir())
 		t.Setenv("MESH_STATE_DIR", t.TempDir())
 		command := cli.NewCommand(cli.Dependencies{})
 		command.SetArgs([]string{"wake", "arm", "--mac", mac, "--json"})

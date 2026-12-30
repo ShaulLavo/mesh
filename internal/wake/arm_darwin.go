@@ -64,6 +64,9 @@ func Disarm(ctx context.Context, mac string) (ArmState, error) {
 	return Inspect(ctx, mac)
 }
 
+// KeepsLinkFile is always false: macOS has no such file.
+func KeepsLinkFile(string) bool { return false }
+
 func pmsetValue(contents []byte, key string) (string, bool) {
 	scanner := bufio.NewScanner(bytes.NewReader(contents))
 	for scanner.Scan() {
