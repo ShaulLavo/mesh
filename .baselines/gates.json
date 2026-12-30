@@ -2851,16 +2851,6 @@
       "function": "armNIC"
     },
     {
-      "key": "[\"golangci\",\"internal/cli/wake_privileged.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func fmt.Fprintf(w io.Writer, format string, a ...any) (n int, err error)\",\"armWakeCommand\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/wake_privileged.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func fmt.Fprintf(w io.Writer, format string, a ...any) (n int, err error)",
-      "function": "armWakeCommand"
-    },
-    {
       "key": "[\"golangci\",\"internal/cli/wake_privileged.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func fmt.Fprintf(w io.Writer, format string, a ...any) (n int, err error)\",\"describeWakeState\",\"\"]",
       "allowance": 2,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
@@ -2879,16 +2869,6 @@
       "rule": "wrapcheck",
       "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/wake.Arm(ctx context.Context, mac string) (github.com/shaul/mesh/internal/wake.ArmState, error)",
       "function": "armNIC"
-    },
-    {
-      "key": "[\"golangci\",\"internal/cli/wake_privileged.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/wake.Arm(ctx context.Context, mac string) (github.com/shaul/mesh/internal/wake.ArmState, error)\",\"armWakeCommand\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/wake_privileged.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/wake.Arm(ctx context.Context, mac string) (github.com/shaul/mesh/internal/wake.ArmState, error)",
-      "function": "armWakeCommand"
     },
     {
       "key": "[\"golangci\",\"internal/cli/wake_privileged.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/wake.Disarm(ctx context.Context, mac string) (github.com/shaul/mesh/internal/wake.ArmState, error)\",\"armNIC\",\"\"]",

@@ -4,12 +4,13 @@ Use an awake machine on the PC's local network to wake its wired NIC. A Pi can
 fill that role. A Mac at home can also send the packet; away from home it asks
 an awake Mesh peer on the PC's LAN.
 
-1. Enable Wake-on-LAN in the PC's firmware and operating system. Keep the NIC
-   powered during sleep. Disable firmware ErP if it removes NIC standby power.
-   Mesh does not change firmware or NIC settings.
+1. Enable Wake-on-LAN in the PC's firmware. Keep the NIC powered during sleep.
+   Disable firmware ErP if it removes NIC standby power. Mesh does not change
+   firmware settings.
 2. Start the current Mesh daemon on the PC and at least one machine that stays
    awake on its LAN. Update the clients and senders too.
-3. On the PC, run `mesh wake allow`. If Mesh reports no wired network, check its
+3. On the PC, run `mesh wake allow`. It also turns on waking in the network card,
+   which needs root, so it may ask for your `sudo` password. If Mesh reports no wired network, check its
    default-route interface and gateway neighbor information. Linux needs `ip`;
    macOS uses `route`, `arp`, and `networksetup`.
 4. While the PC is online, run `mesh add shaul@pc` from the Mac. If already
@@ -32,10 +33,44 @@ After a gateway change, bring the PC online so Mesh can discover its new LAN.
 After more than 30 days offline, bring it online to renew expired permission.
 Do not delete the wake policy files to reset permissions.
 
-On Linux, persist the NIC wake setting through your network manager or a systemd
-`.link` file with `WakeOnLan=magic`. A machine without mains or standby power
+A machine without mains or standby power
 cannot receive a wake packet. Configure the firmware's AC power restoration
 behavior separately if it should start after an outage.
+
+## What Mesh changes on Linux
+
+A network card forgets its wake setting at a restart. `mesh wake allow` keeps it
+on through systemd. It finds the `.link` file that applies to the card and adds
+one setting next to it, for example in
+`/etc/systemd/network/99-default.link.d/90-mesh-wake.conf`:
+
+```ini
+[Link]
+WakeOnLan=magic
+```
+
+All other settings stay in their own files, including those that name the card.
+`mesh wake deny` removes this file again.
+
+- This needs systemd 248 or newer. On an older one, or when no `.link` file
+  applies to the card, Mesh writes nothing. Waking then lasts until the next
+  restart, and the command says so.
+- A `.link` file can apply to several cards. The setting then turns on waking for
+  all of them from the next restart, and Mesh names the others. `mesh wake deny`
+  turns it off for all of them.
+- For interfaces that cannot wake a machine, such as bridges and tunnels, systemd
+  logs `Could not set WakeOnLan to magic, ignoring`. This is harmless.
+
+Earlier versions wrote a file of their own,
+`/etc/systemd/network/90-mesh-wake.link`. It replaced the file that applied to the
+card, so the card could lose its usual name. Mesh removes it only when systemd 256
+or newer confirms that the card keeps the name it has now, and only when the file
+holds nothing that you added. Otherwise Mesh leaves it, says why and tells you what
+to do. If a machine runs as `eth0` because of that file, for example, deleting it
+gives the card its usual name back at the next restart. Do that while you can also
+reach the machine another way, because network settings for `eth0` stop applying.
+
+## Sleep and sessions
 
 The daemon prevents idle sleep while sessions are running, including detached
 sessions. [Hibernated](hibernation.md) agent sessions have ended, so they no

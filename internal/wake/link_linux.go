@@ -222,17 +222,23 @@ func (l *linkFiles) forget(ctx context.Context, device string) (others, notes []
 		}
 		others = append(others, reached...)
 	}
-	if err := removeFiles(dropIns); err != nil {
+	old, err := l.judgeOldFile(ctx, version)
+	if err != nil {
 		return nil, nil, err
 	}
-	old, err := l.judgeOldFile(ctx, version)
-	if err != nil || !old.exists {
-		return others, nil, err
+	written := dropIns
+	if old.exists && old.kept == "" {
+		written = append(written, l.oldPath())
 	}
-	if old.kept == "" {
-		return others, nil, removeFiles([]string{l.oldPath()})
+	if len(written) != 0 {
+		if err := removeFiles(written); err != nil {
+			return nil, nil, err
+		}
+		if err := l.reload(ctx); err != nil {
+			return nil, nil, err
+		}
 	}
-	if old.arms {
+	if old.kept != "" && old.arms {
 		notes = append(notes, fmt.Sprintf("Mesh left %s in place, because %s. It turns waking on again at every restart. To stop that, delete only the line %s from it.", l.oldPath(), old.kept, wakeSetting))
 	}
 	return others, notes, nil
