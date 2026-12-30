@@ -1092,6 +1092,9 @@ func (a *application) wakeCommand() *cobra.Command {
 			if err := a.wakeHost(cmd.Context(), host, cmd.ErrOrStderr()); err != nil {
 				return err
 			}
+			if err := verifyNamedHost(cmd.Context(), host, a.dependencies.DialControl); err != nil {
+				return err
+			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "woke %s\n", a.privacy.Value("host", HostLabel(host)))
 			return err
 		},

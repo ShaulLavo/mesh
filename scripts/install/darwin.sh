@@ -110,79 +110,15 @@ else
 	rm -f "$plist_tmp"
 fi
 
-gui_domain=gui/$remote_uid
-user_domain=user/$remote_uid
-gui_service=$gui_domain/dev.shaulavo.mesh
-user_service=$user_domain/dev.shaulavo.mesh
-if launchctl print "$gui_service" >/dev/null 2>&1; then
-	gui_loaded=1
-else
-	gui_loaded=0
-fi
-if launchctl print "$user_service" >/dev/null 2>&1; then
-	user_loaded=1
-else
-	user_loaded=0
-fi
-if launchctl print "$gui_domain" >/dev/null 2>&1; then
-	domain=$gui_domain
-	service=$gui_service
-	loaded=$gui_loaded
-	other_service=$user_service
-	other_loaded=$user_loaded
-elif launchctl print "$user_domain" >/dev/null 2>&1; then
-	domain=$user_domain
-	service=$user_service
-	loaded=$user_loaded
-	other_service=$gui_service
-	other_loaded=$gui_loaded
-else
-	fail service_install "launchd has no user domain for UID $remote_uid"
-fi
-
-# Teardown visibility and transient bootstrap errors share a five-second backoff budget.
-activation_attempts=20
-retry_activation() {
-	activation_attempts=$((activation_attempts - 1))
-	[ "$activation_attempts" -gt 0 ] || fail service_install "$1"
-	sleep 0.25
+# install.go puts assets/launchd.sh, which has the activation, in front of this script.
+activation_failed() {
+	fail service_install "$1"
 }
-bootout_service() {
-	if bootout_error=$(launchctl bootout "$1" 2>&1); then
-		:
-	else
-		fail service_install "launchctl bootout failed for $1: $bootout_error"
-	fi
-	while launchctl print "$1" >/dev/null 2>&1; do
-		retry_activation "launchctl bootout timed out for $1"
-	done
-}
-if [ "$other_loaded" -eq 1 ]; then
-	mark_activation_pending
-	bootout_service "$other_service"
+activate_launchd_service "$remote_uid" "$plist_path" "$reload_required"
+# shellcheck disable=SC2154 # launchd.sh sets activation_changed
+if [ "$activation_changed" -eq 1 ]; then
 	changed=1
 fi
-if [ "$loaded" -eq 0 ]; then
-	changed=1
-fi
-# Binary and key changes use kickstart to preserve the registered job and KeepAlive.
-if [ "$reload_required" -eq 1 ] && [ "$loaded" -eq 1 ]; then
-	bootout_service "$service"
-	loaded=0
-fi
-if [ "$loaded" -eq 0 ]; then
-	while ! bootstrap_error=$(launchctl bootstrap "$domain" "$plist_path" 2>&1); do
-		retry_activation "launchctl bootstrap failed for $plist_path: $bootstrap_error"
-	done
-fi
-if [ "$activation_required" -eq 1 ]; then
-	if kickstart_error=$(launchctl kickstart -k "$service" 2>&1); then
-		:
-	else
-		fail service_install "launchctl kickstart failed for $service: $kickstart_error"
-	fi
-fi
-launchctl print "$service" >/dev/null 2>&1 || fail service_install "$service is not loaded"
 rm -f "$activation_pending" || fail service_install "cannot clear the service activation marker"
 
 if [ "$changed" -eq 1 ]; then

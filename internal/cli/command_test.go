@@ -134,7 +134,7 @@ func (c *commandTestConn) WriteFrame(frame protocol.Frame) error {
 		response.Type = protocol.TypeHostInfoResult
 		response.Host = &protocol.HostInfo{
 			ServiceHealthSupported: true, ID: c.host.host.ID, MeshIdentity: c.host.host.MeshIdentity, TailscaleName: c.host.host.TailscaleName,
-			MachineName: c.host.host.MachineName, NameRevision: 1, PrivateName: "pc.mesh.mesh.test", RecoverySupported: c.host.recoverTo != "",
+			MachineName: c.host.host.MachineName, NameRevision: max(1, c.host.host.NameRevision), PrivateName: "pc.mesh.mesh.test", RecoverySupported: c.host.recoverTo != "",
 		}
 	case protocol.TypeStateWatch:
 		response.Type = protocol.TypeError

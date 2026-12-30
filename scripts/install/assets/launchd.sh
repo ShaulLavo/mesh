@@ -1,0 +1,91 @@
+# Loads the Mesh launchd job for scripts/install.sh and scripts/install/darwin.sh.
+# The caller defines activation_failed MESSAGE, which must exit, and
+# mark_activation_pending, which sets activation_required to 1.
+#
+# shellcheck shell=sh
+# shellcheck disable=SC2034,SC2154 # activation_required and activation_changed are shared with the caller
+
+# Teardown visibility and transient bootstrap errors share a five-second backoff budget.
+activation_attempts=20
+retry_activation() {
+	activation_attempts=$((activation_attempts - 1))
+	[ "$activation_attempts" -gt 0 ] || activation_failed "$1"
+	sleep 0.25
+}
+
+bootout_service() {
+	if bootout_error=$(launchctl bootout "$1" 2>&1); then
+		:
+	else
+		activation_failed "launchctl bootout failed for $1: $bootout_error"
+	fi
+	while launchctl print "$1" >/dev/null 2>&1; do
+		retry_activation "launchctl bootout timed out for $1"
+	done
+}
+
+# activate_launchd_service UID PLIST RELOAD loads PLIST and restarts the daemon
+# if activation_required is 1. RELOAD is 1 when launchd may hold an older plist.
+# It sets activation_changed to 1 when the job was not loaded where it belongs.
+activate_launchd_service() {
+	launchd_uid=$1
+	launchd_plist=$2
+	launchd_reload=$3
+	activation_changed=0
+	gui_domain=gui/$launchd_uid
+	user_domain=user/$launchd_uid
+	gui_service=$gui_domain/dev.shaulavo.mesh
+	user_service=$user_domain/dev.shaulavo.mesh
+	if launchctl print "$gui_service" >/dev/null 2>&1; then
+		gui_loaded=1
+	else
+		gui_loaded=0
+	fi
+	if launchctl print "$user_service" >/dev/null 2>&1; then
+		user_loaded=1
+	else
+		user_loaded=0
+	fi
+	if launchctl print "$gui_domain" >/dev/null 2>&1; then
+		domain=$gui_domain
+		service=$gui_service
+		loaded=$gui_loaded
+		other_service=$user_service
+		other_loaded=$user_loaded
+	elif launchctl print "$user_domain" >/dev/null 2>&1; then
+		domain=$user_domain
+		service=$user_service
+		loaded=$user_loaded
+		other_service=$gui_service
+		other_loaded=$gui_loaded
+	else
+		activation_failed "launchd has no user domain for UID $launchd_uid"
+	fi
+
+	if [ "$other_loaded" -eq 1 ]; then
+		mark_activation_pending
+		bootout_service "$other_service"
+		activation_changed=1
+	fi
+	if [ "$loaded" -eq 0 ]; then
+		activation_changed=1
+	fi
+	# Binary and key changes use kickstart to preserve the registered job and KeepAlive.
+	if [ "$launchd_reload" -eq 1 ] && [ "$loaded" -eq 1 ]; then
+		bootout_service "$service"
+		loaded=0
+	fi
+	if [ "$loaded" -eq 0 ]; then
+		while ! bootstrap_error=$(launchctl bootstrap "$domain" "$launchd_plist" 2>&1); do
+			retry_activation "launchctl bootstrap failed for $launchd_plist: $bootstrap_error"
+		done
+	fi
+	if [ "$activation_required" -eq 1 ]; then
+		if kickstart_error=$(launchctl kickstart -k "$service" 2>&1); then
+			:
+		else
+			activation_failed "launchctl kickstart failed for $service: $kickstart_error"
+		fi
+	fi
+	launchctl print "$service" >/dev/null 2>&1 || activation_failed "$service is not loaded"
+}

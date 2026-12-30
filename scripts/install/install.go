@@ -18,6 +18,8 @@ var (
 	linux string
 	//go:embed darwin.sh
 	darwin string
+	//go:embed assets/launchd.sh
+	launchdActivation string
 	//go:embed assets/mesh.service
 	systemdService string
 	//go:embed assets/dev.shaulavo.mesh.plist
@@ -37,7 +39,7 @@ func Script(goos string) (string, bool) {
 	case "linux":
 		return linux, true
 	case "darwin":
-		return darwin, true
+		return launchdActivation + darwin, true
 	default:
 		return "", false
 	}

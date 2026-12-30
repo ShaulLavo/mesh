@@ -359,6 +359,68 @@ func TestInterruptedDirectoryMergeKeepsFileModes(t *testing.T) {
 	assertNoTransferTemporaries(t, target)
 }
 
+// Some filesystems list a name in another form than the archive had it, so the
+// merge can meet a file without a listed mode.
+func TestMergeKeepsFileWithoutListedModeUsable(t *testing.T) {
+	stage, destination := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(stage, "file"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := mergeTree(context.Background(), root, stage, ".", nil); err != nil {
+		t.Fatal(err)
+	}
+	assertFile(t, filepath.Join(destination, "file"), "new", 0600)
+}
+
+// A temporary file has its final mode before the rename. In a private
+// directory it must not appear where others can open it.
+func TestMergeKeepsTemporaryFileInTargetDirectory(t *testing.T) {
+	source := filepath.Join(t.TempDir(), "tree")
+	if err := os.MkdirAll(filepath.Join(source, "private"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "private", "file"), []byte("new"), 0644); err != nil { //nolint:gosec // the directory protects this file
+		t.Fatal(err)
+	}
+	archive, info := packedFile(t, source)
+	defer func() { _ = archive.Close() }()
+	destination := t.TempDir()
+	target := filepath.Join(destination, "tree")
+	if err := os.Mkdir(target, 0755); err != nil { //nolint:gosec // the public parent is the point of this test
+		t.Fatal(err)
+	}
+	ctx := &temporaryWatch{Context: context.Background(), target: target, seen: make(map[string]bool)}
+	if err := Receive(ctx, archive, info, destination); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctx.seen) != 1 || !ctx.seen["private"] {
+		t.Fatalf("temporary files appeared in %v, want only private", ctx.seen)
+	}
+}
+
+// temporaryWatch records the directories that hold a temporary file while the
+// merge copies.
+type temporaryWatch struct {
+	context.Context
+	target string
+	seen   map[string]bool
+}
+
+func (c *temporaryWatch) Err() error {
+	for _, directory := range []string{".", "private"} {
+		found, _ := filepath.Glob(filepath.Join(c.target, directory, ".mesh-copy-file-*"))
+		if len(found) > 0 {
+			c.seen[directory] = true
+		}
+	}
+	return nil
+}
+
 // cancelAtFile cancels as soon as the file at path has the wanted contents.
 type cancelAtFile struct {
 	context.Context

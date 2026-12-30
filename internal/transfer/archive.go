@@ -598,7 +598,12 @@ func mergeTree(ctx context.Context, root *os.Root, stage, relative string, modes
 
 func mergeEntry(ctx context.Context, root *os.Root, stage, relative string, entry fs.DirEntry, modes map[string]fs.FileMode) error {
 	if !entry.IsDir() {
-		return mergeFile(ctx, root, stage, relative, modes[relative])
+		mode, listed := modes[relative]
+		if !listed {
+			// The filesystem lists the name in another form than the archive.
+			mode = 0600
+		}
+		return mergeFile(ctx, root, stage, relative, mode)
 	}
 	if err := root.Mkdir(relative, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("transfer create merge directory %s: %w", relative, err)
@@ -607,14 +612,15 @@ func mergeEntry(ctx context.Context, root *os.Root, stage, relative string, entr
 }
 
 // mergeFile sets the final mode before the rename, since an interrupted merge
-// leaves the files it already replaced.
+// leaves the files it already replaced. The temporary file has that mode for a
+// moment, so it stays in the target's directory, behind the same permissions.
 func mergeFile(ctx context.Context, root *os.Root, stage, relative string, mode fs.FileMode) error {
 	source, err := os.Open(filepath.Join(stage, relative)) //nolint:gosec // stage is receiver-owned and relative names came from the validated archive tree.
 	if err != nil {
 		return fmt.Errorf("transfer open staged merge file %s: %w", relative, err)
 	}
 	defer func() { _ = source.Close() }()
-	tempName := ".mesh-copy-file-"
+	tempName := path.Join(path.Dir(relative), ".mesh-copy-file-")
 	for index := 0; ; index++ {
 		candidate := fmt.Sprintf("%s%d", tempName, index)
 		file, createErr := root.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)

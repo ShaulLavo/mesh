@@ -123,6 +123,31 @@ func TestPackLeavesSourcePristineAndDropsGeneratedOrSecretInputs(t *testing.T) {
 	}
 }
 
+func TestPackFromLinkedDirectory(t *testing.T) {
+	for source, want := range map[string]string{".": "site", "..": "real", "../other": "real", "../site/..": "real", "../../links/current/..": "real"} {
+		t.Run(source, func(t *testing.T) {
+			linkedDirectory(t)
+			var archive bytes.Buffer
+			digest, err := Pack(context.Background(), source, &archive, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			root := t.TempDir()
+			upload := pageFile(t, root, "upload.tar.gz", archive.String())
+			packed := filepath.Join(root, "packed")
+			if err := os.Mkdir(packed, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := unpack(context.Background(), upload, packed, digest, 0); err != nil {
+				t.Fatal(err)
+			}
+			if got := pageContent(t, packed, "index.html"); got != want {
+				t.Fatalf("packed %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestPackRefusesCredentialsAndSymlinks(t *testing.T) {
 	for _, name := range []string{"private.key", "credentials", "id_rsa", "private.pem"} {
 		t.Run(name, func(t *testing.T) {

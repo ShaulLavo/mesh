@@ -32,7 +32,7 @@ func TestRefreshLearnsSignedPermissionFromPinnedTarget(t *testing.T) {
 		return testHostInfo(request, grant.TargetID, "pc", &grant), nil
 	})
 	ctx := testContext(t)
-	if err := client.Refresh(ctx, target); err != nil {
+	if _, err := client.Refresh(ctx, target); err != nil {
 		t.Fatal(err)
 	}
 	learned, err := client.cache.Get(target.ID)
@@ -55,7 +55,7 @@ func TestRefreshRejectsPermissionBelongingToAnotherTarget(t *testing.T) {
 	target.Endpoint = serveTestPeer(t, func(_ context.Context, request protocol.Control) (protocol.Control, error) {
 		return testHostInfo(request, target.ID, "pc", &foreign), nil
 	})
-	err := client.Refresh(testContext(t), target)
+	_, err := client.Refresh(testContext(t), target)
 	if err == nil || !strings.Contains(err.Error(), "another host") {
 		t.Fatalf("Refresh = %v", err)
 	}

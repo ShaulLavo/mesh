@@ -94,6 +94,22 @@ func assertAgentFailure(t *testing.T, stdout, stderr string, err error, code str
 	}
 }
 
+func TestListAliasFailuresNameTheirOperation(t *testing.T) {
+	for operation, args := range map[string][]string{
+		"contexts.list":     {"context", "list", "--json", "--bogus"},
+		"mcp.identity.list": {"mcp", "identity", "list", "--json", "--bogus"},
+	} {
+		stdout, stderr, err := executeCommand(t, Dependencies{}, args...)
+		var result struct{ Operation, Status string }
+		if decodeErr := json.Unmarshal([]byte(stdout), &result); decodeErr != nil {
+			t.Fatalf("%s: expected one envelope, got %q and error %v: %v", operation, stdout, err, decodeErr)
+		}
+		if result.Operation != operation || result.Status != "error" || stderr != "" {
+			t.Fatalf("%s: unexpected envelope %s, stderr %q", operation, stdout, stderr)
+		}
+	}
+}
+
 func TestAgentServicesMissingStateIsNotCreated(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, "absent-state")

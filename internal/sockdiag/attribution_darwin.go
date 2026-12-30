@@ -6,20 +6,22 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
-	"os/exec"
-	"strconv"
-	"strings"
+	"slices"
+	"syscall"
 	"time"
 )
+
+const darwinLoopbackDialTimeout = 250 * time.Millisecond
 
 type darwinObserver struct {
 	euid         func() uint32
 	listPIDs     func() ([]int, error)
 	processBirth func(int) (DarwinProcessInfo, bool, error)
 	processSocks func(int) ([]DarwinSocket, bool, error)
-	systemListen func(context.Context, int) ([]netip.Addr, error)
+	accepts      func(context.Context, netip.AddrPort) (bool, error)
 }
 
 func defaultDarwinObserver() darwinObserver {
@@ -28,7 +30,7 @@ func defaultDarwinObserver() darwinObserver {
 		listPIDs:     DarwinListAllPIDs,
 		processBirth: DarwinProcessBirth,
 		processSocks: DarwinProcessTCPListeners,
-		systemListen: darwinSystemTCPListeners,
+		accepts:      darwinAccepts,
 	}
 }
 
@@ -36,7 +38,69 @@ func attributedListeners(ctx context.Context, port int, processes func() ([]int,
 	return defaultDarwinObserver().attribute(ctx, port, processes)
 }
 
+// attribute reports the listeners held by the app and by this user's other
+// processes. The sockets of another user can't be read, so a port that nobody
+// readable holds is tried with a connection.
+//
+// Beside a listener of the app, another user's listener on the port is harmless:
+// macOS refuses an ordinary user's bind that overlaps another user's address, and
+// a connection goes to the most specific address, which is the app's.
+//
+// netstat can't answer this. Since macOS 27 the kernel gives an empty socket
+// table, without an error, to processes started by an ad-hoc signed program such
+// as the Mesh daemon.
 func (o darwinObserver) attribute(ctx context.Context, port int, processes func() ([]int, error)) ([]AttributedListener, error) {
+	sockets, err := o.readable(ctx, port, processes)
+	if err != nil || holdsPort(sockets, port) {
+		return sockets, err
+	}
+	address, accepted, err := o.acceptingLoopback(ctx, port)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrIncompleteObservation, err)
+	}
+	if !accepted {
+		return sockets, nil
+	}
+	// The app may have begun to listen after the first look.
+	sockets, err = o.readable(ctx, port, processes)
+	if err != nil || holdsPort(sockets, port) {
+		return sockets, err
+	}
+	return append(sockets, AttributedListener{Address: address}), nil
+}
+
+func holdsPort(sockets []AttributedListener, port int) bool {
+	return slices.ContainsFunc(sockets, func(socket AttributedListener) bool {
+		return int(socket.Address.Port()) == port
+	})
+}
+
+func (o darwinObserver) acceptingLoopback(ctx context.Context, port int) (netip.AddrPort, bool, error) {
+	for _, host := range []netip.Addr{netip.AddrFrom4([4]byte{127, 0, 0, 1}), netip.IPv6Loopback()} {
+		address := netip.AddrPortFrom(host, uint16(port)) //nolint:gosec // validated 1..65535
+		accepted, err := o.accepts(ctx, address)
+		if err != nil || accepted {
+			return address, accepted, err
+		}
+	}
+	return netip.AddrPort{}, false, nil
+}
+
+// Only a refusal proves that nobody listens.
+func darwinAccepts(ctx context.Context, address netip.AddrPort) (bool, error) {
+	dialer := net.Dialer{Timeout: darwinLoopbackDialTimeout}
+	connection, err := dialer.DialContext(ctx, "tcp", address.String())
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check for a listener on %s: %w", address, err)
+	}
+	_ = connection.Close()
+	return true, nil
+}
+
+func (o darwinObserver) readable(ctx context.Context, port int, processes func() ([]int, error)) ([]AttributedListener, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("sockdiag: darwin attribution canceled: %w", err)
 	}
@@ -50,7 +114,6 @@ func (o darwinObserver) attribute(ctx context.Context, port int, processes func(
 	uid := o.euid()
 	workerSet := make(map[int]struct{}, len(workerPIDs))
 	ownGen := make(map[uint64]struct{})
-	ownTargetAddrs := make(map[netip.Addr]struct{})
 	var sockets []AttributedListener
 
 	for _, pid := range workerPIDs {
@@ -74,9 +137,6 @@ func (o darwinObserver) attribute(ctx context.Context, port int, processes func(
 		}
 		for _, sock := range held {
 			ownGen[sock.GenCnt] = struct{}{}
-			if int(sock.Address.Port()) == port {
-				ownTargetAddrs[sock.Address.Addr().Unmap()] = struct{}{}
-			}
 			sockets = append(sockets, AttributedListener{
 				Address:  sock.Address,
 				Own:      true,
@@ -113,25 +173,6 @@ func (o darwinObserver) attribute(ctx context.Context, port int, processes func(
 				Address:  sock.Address,
 				Own:      false,
 				Identity: sock.GenCnt,
-			})
-		}
-	}
-
-	// Cross-check system-wide listeners on the target port to catch sockets held by
-	// other UIDs (such as root) whose file descriptors are not readable via libproc.
-	if o.systemListen != nil {
-		addrs, err := o.systemListen(ctx, port)
-		if err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrIncompleteObservation, err)
-		}
-		for _, addr := range addrs {
-			clean := addr.Unmap()
-			if _, owned := ownTargetAddrs[clean]; owned {
-				continue
-			}
-			sockets = append(sockets, AttributedListener{
-				Address: netip.AddrPortFrom(clean, uint16(port)), //nolint:gosec // validated 1..65535
-				Own:     false,
 			})
 		}
 	}
@@ -207,58 +248,4 @@ func bornBefore(info DarwinProcessInfo, sec, usec uint64) bool {
 		return info.StartSec < sec
 	}
 	return info.StartUsec < usec
-}
-
-func darwinSystemTCPListeners(ctx context.Context, port int) ([]netip.Addr, error) {
-	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(bounded, "/usr/sbin/netstat", "-an", "-p", "tcp").Output()
-	if err != nil {
-		return nil, errors.New("cannot inspect system TCP listeners with netstat")
-	}
-	return parseNetstatDarwinListeners(out, port)
-}
-
-func parseNetstatDarwinListeners(data []byte, port int) ([]netip.Addr, error) {
-	var addresses []netip.Addr
-	for _, line := range strings.Split(string(data), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 6 || fields[5] != "LISTEN" || !strings.HasPrefix(fields[0], "tcp") {
-			continue
-		}
-		addr, listenedPort, ok := parseNetstatEndpoint(fields[3], strings.Contains(fields[0], "6"))
-		if !ok {
-			return nil, fmt.Errorf("cannot parse macOS listener %q", fields[3])
-		}
-		if listenedPort == port {
-			addresses = append(addresses, addr)
-		}
-	}
-	return addresses, nil
-}
-
-func parseNetstatEndpoint(endpoint string, ipv6 bool) (netip.Addr, int, bool) {
-	sep := strings.LastIndexByte(endpoint, '.')
-	if sep <= 0 {
-		return netip.Addr{}, 0, false
-	}
-	port, err := strconv.Atoi(endpoint[sep+1:])
-	if err != nil || port < 1 || port > 65535 {
-		return netip.Addr{}, 0, false
-	}
-	host := endpoint[:sep]
-	if host == "*" {
-		if ipv6 {
-			return netip.IPv6Unspecified(), port, true
-		}
-		return netip.AddrFrom4([4]byte{}), port, true
-	}
-	if i := strings.IndexByte(host, '%'); i >= 0 {
-		host = host[:i]
-	}
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return netip.Addr{}, 0, false
-	}
-	return addr.Unmap(), port, true
 }
