@@ -2,14 +2,18 @@ package install
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -85,8 +89,23 @@ func (f installerDefaultsFixture) run(t *testing.T, failActivation bool) (string
 	run := exec.CommandContext(t.Context(), "/bin/sh", "-s", "--", source, "8444", "2223", "/custom", base64.StdEncoding.EncodeToString([]byte("fixture-key")), base64.StdEncoding.EncodeToString([]byte(service))) //nolint:gosec // embedded installer and isolated test arguments
 	run.Stdin = strings.NewReader(script)
 	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)))
-	output, err := run.CombinedOutput()
-	return string(output), err
+	return f.output(run)
+}
+
+// output runs an installer in its own process group, as a mesh ssh command has
+// one, and stores the group's ID where a launchctl stand-in can read it.
+func (f installerDefaultsFixture) output(run *exec.Cmd) (string, error) {
+	var output bytes.Buffer
+	run.Stdout, run.Stderr = &output, &output
+	run.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	group := filepath.Join(filepath.Dir(f.home), "installer-group")
+	run.Env = append(run.Env, "INSTALLER_GROUP="+group)
+	if err := run.Start(); err != nil {
+		return "", err
+	}
+	writeErr := os.WriteFile(group, []byte(strconv.Itoa(run.Process.Pid)), 0600)
+	err := run.Wait()
+	return output.String(), errors.Join(err, writeErr)
 }
 
 func TestInstallersStartDaemonWithoutHelper(t *testing.T) {
@@ -193,8 +212,7 @@ func (f installerDefaultsFixture) runRoot(t *testing.T, failActivation bool, cli
 	}
 	run := exec.CommandContext(t.Context(), "/bin/sh", "../install.sh")
 	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, "MESH_INSTALL_YES=1", "MESH_VERSION=v0.1.400", "MESH_RELEASE_DIR="+release, "MESH_SERVICE_ASSET_DIR="+assets, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)), fmt.Sprintf("MESH_SKIP_SERVICE=%d", boolToInstallInt(clientOnly)))
-	output, err := run.CombinedOutput()
-	return string(output), err
+	return f.output(run)
 }
 
 func boolToInstallInt(value bool) int {

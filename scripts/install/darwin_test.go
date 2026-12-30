@@ -207,6 +207,12 @@ bootout)
         exit 1
     fi
     rm "$loaded_file"
+    if [ "$LAUNCHCTL_MODE" = daemon-ends-installer ]; then
+        until [ -s "$INSTALLER_GROUP" ]; do :; done
+        group=$(cat "$INSTALLER_GROUP")
+        kill -s HUP -- "-$group" || :
+        kill -s KILL -- "-$group" || :
+    fi
     ;;
 bootstrap)
     remaining=$(cat "$LAUNCHCTL_FIXTURE/removal")

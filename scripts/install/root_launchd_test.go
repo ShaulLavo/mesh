@@ -1,10 +1,13 @@
 package install
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -57,6 +60,31 @@ func TestRootDarwinInstallerActivatesLikeTheEmbeddedOne(t *testing.T) {
 			_, markerErr := os.Stat(filepath.Join(f.home, ".local", "state", "mesh", "activation.pending"))
 			if failed := tt.problem != ""; os.IsNotExist(loadedErr) != failed || os.IsNotExist(markerErr) == failed {
 				t.Fatalf("after failure=%t: loaded: %v, retry marker: %v", failed, loadedErr, markerErr)
+			}
+		})
+	}
+}
+
+// The daemon ends its mesh ssh commands before it exits. An installer that is
+// one of them must still load the job it has just removed.
+func TestDarwinInstallersFinishWhenTheDaemonEndsThem(t *testing.T) {
+	for name, install := range map[string]func(installerDefaultsFixture) (string, error){
+		"embedded": func(f installerDefaultsFixture) (string, error) { return f.run(t, false) },
+		"root":     func(f installerDefaultsFixture) (string, error) { return f.runRoot(t, false, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInstallerDefaultsFixture(t, "darwin")
+			launchd := f.loadDarwinJob(t, "daemon-ends-installer", 3, 2)
+			output, err := install(f)
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+				t.Fatalf("installer = %v, want SIGKILL\n%s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(launchd, "loaded")); err != nil {
+				t.Fatalf("the job stayed unloaded: %v\n%s", err, output)
+			}
+			if _, err := os.Stat(filepath.Join(f.home, ".local", "state", "mesh", "activation.pending")); !os.IsNotExist(err) {
+				t.Fatalf("the finished activation kept its retry marker: %v", err)
 			}
 		})
 	}
