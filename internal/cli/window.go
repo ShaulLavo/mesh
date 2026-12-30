@@ -26,9 +26,6 @@ func (a *application) runWindow(cmd *cobra.Command, take bool, detachKey string,
 	if !term.IsTerminal(a.dependencies.Stdin.Fd()) || !term.IsTerminal(a.dependencies.Stdout.Fd()) {
 		return errors.New("--window needs a terminal")
 	}
-	if _, err := a.attachmentOptions(cmd, detachKey, raw); err != nil {
-		return err
-	}
 	if len(a.dependencies.Containment(cmd.Context())) != 0 {
 		if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Already inside a Mesh session; starting a plain shell."); err != nil {
 			return err
@@ -130,9 +127,6 @@ func (a *application) relaunchSession(cmd *cobra.Command, resolved resolvedSessi
 }
 
 func (a *application) legacyRelaunchSession(cmd *cobra.Command, resolved resolvedSession, detachKey string, raw bool) error {
-	if _, err := a.attachmentOptions(cmd, detachKey, raw); err != nil {
-		return err
-	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), remoteCreateTimeout)
 	defer cancel()
 	rows, err := a.queryHost(ctx, resolved.host, HostQueryBudget{Setup: remoteConnectTimeout, Reply: remoteConnectTimeout})
@@ -186,9 +180,6 @@ func windowSessionRows(source []protocol.SessionInfo) []protocol.SessionInfo {
 }
 
 func (a *application) startWindowSession(cmd *cobra.Command, detachKey string, raw bool) error {
-	if _, err := a.attachmentOptions(cmd, detachKey, raw); err != nil {
-		return err
-	}
 	if err := cmd.Context().Err(); err != nil {
 		return fmt.Errorf("start window session: %w", err)
 	}
@@ -235,6 +226,25 @@ func (a *application) attachWindow(cmd *cobra.Command, current Session, socket s
 	opts.SocketPath, opts.LastSeq, opts.IfDetached = socket, lastSeq, ifDetached
 	opts.ContainingSessions = a.dependencies.Containment(cmd.Context())
 	return a.attach(cmd, attachRequest{target: resolvedSession{local: &current}, options: opts, quiet: true})
+}
+
+// checkAttachKeys refuses a wrong key before a command that attaches looks
+// anything up. Every such command has the --detach-key flag.
+func (a *application) checkAttachKeys(cmd *cobra.Command) error {
+	detachKey := cmd.Flags().Lookup("detach-key")
+	if detachKey == nil {
+		return nil
+	}
+	// back --forget drops the binding and returns without attaching.
+	if forget := cmd.Flags().Lookup("forget"); forget != nil && forget.Value.String() == "true" {
+		return nil
+	}
+	raw, err := cmd.Flags().GetBool("raw")
+	if err != nil {
+		return fmt.Errorf("read the raw flag: %w", err)
+	}
+	_, err = a.attachmentOptions(cmd, detachKey.Value.String(), raw)
+	return err
 }
 
 func (a *application) attachmentOptions(cmd *cobra.Command, detachKey string, raw bool) (AttachOptions, error) {

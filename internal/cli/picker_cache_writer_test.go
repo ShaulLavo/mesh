@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func TestPickerCacheWriterCoalescesAndJoins(t *testing.T) {
@@ -35,7 +36,7 @@ func TestPickerCacheWriterCoalescesAndJoins(t *testing.T) {
 	}()
 	select {
 	case <-offered:
-	case <-time.After(2 * time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("live publication waited for cache admission")
 	}
 	close(firstRelease)
@@ -62,7 +63,7 @@ func awaitPickerWrite(t *testing.T, entered <-chan string) string {
 	select {
 	case id := <-entered:
 		return id
-	case <-time.After(2 * time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("owned cache writer did not enter")
 	}
 	return ""

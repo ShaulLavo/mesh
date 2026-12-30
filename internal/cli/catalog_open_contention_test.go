@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/storage"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -144,6 +147,11 @@ func TestConcurrentListCommandsSurviveCatalogOpenContention(t *testing.T) {
 	if _, _, err := identity.LoadOrCreate(os.Getenv("MESH_STATE_DIR")); err != nil {
 		t.Fatal(err)
 	}
+	requireVisibleWriterWait(t)
+	newHostSetupContext = func(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+		return context.WithTimeout(ctx, testenv.HangTimeout)
+	}
+	t.Cleanup(func() { newHostSetupContext = context.WithTimeout })
 	release := holdCatalogWriter(t, os.Getenv("MESH_STATE_DIR"))
 	type commandResult struct {
 		stdout string
@@ -165,17 +173,18 @@ func TestConcurrentListCommandsSurviveCatalogOpenContention(t *testing.T) {
 					return other.dial(ctx, queried)
 				},
 				Now: func() time.Time { return commandTestTime },
-			}, "ls", "--timeout", "40ms")
+			}, "ls", "--timeout", testenv.HangTimeout.String())
 			done <- commandResult{stdout: stdout, stderr: stderr, err: err}
 		}()
 	}
-	// Whole commands also settle configuration and machine-name directories.
-	// Cache-only tests keep the 300 ms bound; this stays below SQLite's 5 s writer wait.
-	timer := time.NewTimer(2 * time.Second)
-	defer timer.Stop()
-	for range 2 {
+	hang := time.NewTimer(testenv.HangTimeout)
+	defer hang.Stop()
+	sample := time.NewTicker(time.Millisecond)
+	defer sample.Stop()
+	for finished := 0; finished < 2; {
 		select {
 		case result := <-done:
+			finished++
 			if result.err != nil || strings.Count(result.stdout, "7K3D") != 2 {
 				t.Fatalf("live list failed during cache contention: %+v", result)
 			}
@@ -185,8 +194,46 @@ func TestConcurrentListCommandsSurviveCatalogOpenContention(t *testing.T) {
 			if !strings.Contains(result.stderr, "SQLITE_BUSY") {
 				t.Fatalf("cache warning = %q, want SQLITE_BUSY", result.stderr)
 			}
-		case <-timer.C:
-			t.Fatal("concurrent list commands waited on the optional cache writer lock")
+		case <-sample.C:
+			if goroutinesWithStack(sqliteWaitFrame)+goroutinesWithStack(migrationRetryFrame) != 0 {
+				t.Fatal("concurrent list commands waited on the optional cache writer lock")
+			}
+		case <-hang.C:
+			t.Fatal("concurrent list commands did not finish")
 		}
+	}
+}
+
+// A command that waits for another writer has one of these on its stack: SQLite
+// sleeps in the first, and Goose tries again once a second below the second.
+const (
+	sqliteWaitFrame     = "_sqliteDefaultBusyCallback"
+	migrationRetryFrame = "tryEnsureVersionTable"
+)
+
+// requireVisibleWriterWait proves that an open that does wait shows both frames,
+// so that a renamed library function cannot silence the check.
+func requireVisibleWriterWait(t *testing.T) {
+	t.Helper()
+	stateDir := compactSocketTempDir(t)
+	release := holdCatalogWriter(t, stateDir)
+	waited := make(chan error, 1)
+	go func() {
+		store, err := storage.Open(context.Background(), filepath.Join(stateDir, catalogDatabaseName))
+		if err == nil {
+			err = store.Close()
+		}
+		waited <- err
+	}()
+	for goroutinesWithStack(sqliteWaitFrame, migrationRetryFrame) == 0 {
+		select {
+		case err := <-waited:
+			t.Fatalf("an open behind another writer never showed its wait: %v", err)
+		case <-time.After(time.Millisecond):
+		}
+	}
+	release()
+	if err := <-waited; err != nil {
+		t.Fatalf("open after the writer was free: %v", err)
 	}
 }

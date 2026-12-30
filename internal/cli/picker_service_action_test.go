@@ -200,9 +200,11 @@ func TestPickerServicePingUnhealthyIsASettledResult(t *testing.T) {
 	dial := serviceRemoteDial(host, func(protocol.Control) protocol.Control {
 		return protocol.Control{Type: protocol.TypeServiceListed, Services: []protocol.ServiceInfo{service}}
 	})
+	started := time.Now()
 	result, err := pickerServiceAction(t.Context(), []HostRecord{host}, dial, nil, PickerServiceActionRequest{HostID: host.ID, ServiceName: "dev", Action: PickerPingService})
-	if err != nil || result.Row.Health() != "unhealthy" || result.Latency <= 0 || result.Latency > time.Second {
-		t.Fatalf("ping=%+v %v", result, err)
+	elapsed := time.Since(started)
+	if err != nil || result.Row.Health() != "unhealthy" || result.Latency <= 0 || result.Latency > elapsed {
+		t.Fatalf("ping=%+v within %v: %v", result, elapsed, err)
 	}
 }
 

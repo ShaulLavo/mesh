@@ -114,19 +114,38 @@ func TestBackExplainsATerminalThatHasOpenedNothing(t *testing.T) {
 // The binding is this terminal's memory; --forget is how a user drops it
 // without needing to know where it is stored.
 func TestBackForgetsThisTerminalsBinding(t *testing.T) {
-	setupCommandTestHost(t)
-	if err := saveTerminalBinding("bound-tab", TerminalBinding{SessionID: "7K3D", BoundAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	stdout, _, err := executeCommand(t, Dependencies{Terminal: fakeTerminal("bound-tab")}, "back", "--forget")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(stdout, "no longer bound") {
-		t.Fatalf("back --forget output = %q", stdout)
-	}
-	if _, found := loadTerminalBinding("bound-tab"); found {
-		t.Fatal("the binding survived --forget")
+	// ctrl+] is the default detach key. Two equal keys only matter to a command that attaches.
+	for name, tt := range map[string]struct {
+		flags   []string
+		refused string
+	}{
+		"forget":             {flags: []string{"--forget"}},
+		"forget, equal keys": {flags: []string{"--forget", "--leave-key", "ctrl+]"}},
+		"attach, equal keys": {flags: []string{"--forget=false", "--leave-key", "ctrl+]"}, refused: "must differ"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupCommandTestHost(t)
+			if err := saveTerminalBinding("bound-tab", TerminalBinding{SessionID: "7K3D", BoundAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			stdout, _, err := executeCommand(t, Dependencies{Terminal: fakeTerminal("bound-tab")}, append([]string{"back"}, tt.flags...)...)
+			_, bound := loadTerminalBinding("bound-tab")
+			if tt.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.refused) || !bound {
+					t.Fatalf("back = %v with the binding kept: %v, want a refusal that keeps it", err, bound)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(stdout, "no longer bound") {
+				t.Fatalf("back --forget output = %q", stdout)
+			}
+			if bound {
+				t.Fatal("the binding survived --forget")
+			}
+		})
 	}
 }
 

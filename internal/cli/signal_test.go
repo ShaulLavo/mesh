@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -70,7 +71,7 @@ func TestKillWaitsForWorkerAcknowledgement(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("Kill did not return after acknowledgement")
 	}
 	if err := <-serverErr; err != nil {

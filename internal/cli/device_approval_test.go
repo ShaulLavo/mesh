@@ -91,7 +91,7 @@ func startApprovalFixture(t *testing.T, state, observed, reported string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = child.Process.Kill(); _ = child.Wait() })
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testenv.HangTimeout)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(filepath.Join(state, "daemon.sock")); err == nil {
 			return

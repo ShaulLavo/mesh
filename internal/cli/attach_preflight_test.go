@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,53 +23,46 @@ import (
 	"github.com/shaul/mesh/internal/worker"
 )
 
-func TestInvalidAttachFlagsDoNotCreateSession(t *testing.T) {
+// No host answers in this test, so a command that looks anything up first
+// reports its time limit instead of the wrong key.
+func TestInvalidAttachFlagsAreReportedBeforeAnyLookup(t *testing.T) {
 	flags := []struct {
-		name string
-		args []string
+		name, want string
+		args       []string
 	}{
-		{name: "detach", args: []string{"--detach-key", "not-a-key"}},
-		{name: "leave", args: []string{"--leave-key", "not-a-key"}},
-		{name: "collision", args: []string{"--detach-key", "ctrl+a", "--leave-key", "ctrl+a"}},
+		{name: "detach", want: `detach key "not-a-key"`, args: []string{"--detach-key", "not-a-key"}},
+		{name: "leave", want: "--leave-key", args: []string{"--leave-key", "not-a-key"}},
+		{name: "collision", want: "must differ", args: []string{"--detach-key", "ctrl+a", "--leave-key", "ctrl+a"}},
 	}
-	for _, entry := range []string{"remote", "local", "recovery", "picker restart"} {
+	for name, entry := range map[string][]string{
+		"host": {"pc"}, "resume": {"pc", "-r"}, "explicit host": {"--host", "pc"}, "session": {"7K3D"}, "window": {"--window"},
+		"local": {"local", "--daemon"}, "attach": {"attach", "7K3D"}, "recover": {"recover", "7K3D"}, "back": {"back"},
+		"picker restart": nil,
+	} {
 		for _, flag := range flags {
-			t.Run(entry+"/"+flag.name, func(t *testing.T) {
-				host := setupCommandTestHost(t)
-				var localCreates atomic.Int32
-				startAttachTestDaemon(t, func(request protocol.Control) protocol.Control {
-					if request.Type == protocol.TypeCreate {
-						localCreates.Add(1)
-					}
-					return protocol.Control{Type: protocol.TypeError, Message: "unexpected lifecycle request"}
+			t.Run(name+"/"+flag.name, func(t *testing.T) {
+				setupCommandTestHost(t)
+				var contacts atomic.Int32
+				startAttachTestDaemon(t, func(protocol.Control) protocol.Control {
+					contacts.Add(1)
+					return protocol.Control{Type: protocol.TypeError, Message: "unexpected request"}
 				})
-				deps := Dependencies{DialHost: host.dial, DialControl: host.dial}
-				args := []string{"pc"}
-				switch entry {
-				case "local":
-					args = []string{"local", "--daemon"}
-				case "recovery":
-					host.sessionState, host.recoverTo = worker.StateInterrupted, "91AZ"
-					args = []string{"recover", "7K3D"}
-				case "picker restart":
-					host.sessionState = worker.StateInterrupted
-					deps.Picker = func(context.Context, PickerInput) (PickerSelection, error) {
+				unanswered := func(ctx context.Context, _ HostRecord) (transport.Conn, error) {
+					contacts.Add(1)
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				_, _, err := executeCommand(t, Dependencies{
+					DialHost: unanswered, DialControl: unanswered,
+					Picker: func(context.Context, PickerInput) (PickerSelection, error) {
 						return PickerSelection{HostID: "khI9qfAZ1eqQXe4C2JhMIfS8lwSL_GC5Aef-MsKEYZE", SessionID: "7K3D", Relaunch: true, RecoveryAction: recovery.ActionCommand}, nil
-					}
-					args = nil
+					},
+				}, slices.Concat(entry, flag.args)...)
+				if err == nil || !strings.Contains(err.Error(), flag.want) {
+					t.Errorf("error = %v, want %q", err, flag.want)
 				}
-				_, _, err := executeCommand(t, deps, append(args, flag.args...)...)
-				if err == nil {
-					t.Fatal("invalid attach flags succeeded")
-				}
-				if got := host.eventCount(protocol.TypeCreate) + int(localCreates.Load()); got != 0 {
-					t.Errorf("invalid attach flags created %d sessions", got)
-				}
-				if got := host.eventCount(protocol.TypeRecover); got != 0 {
-					t.Errorf("invalid attach flags sent %d recovery requests", got)
-				}
-				if !strings.Contains(err.Error(), "key") {
-					t.Errorf("error = %v, want attach key validation", err)
+				if got := contacts.Load(); got != 0 {
+					t.Errorf("the command contacted a host or the daemon %d times before it refused the key", got)
 				}
 			})
 		}
@@ -115,7 +109,7 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 			cancel, done := startCancelableAttachCommand(t, command, abort, writer)
 			attachment = awaitAttachCommandStart(t, ready, done)
 			if stage == "after acknowledgement" {
-				deadline := time.Now().Add(time.Second)
+				deadline := time.Now().Add(testenv.HangTimeout)
 				for goroutinesWithStack("internal/cli.relayInput") <= baselineInput {
 					if time.Now().After(deadline) {
 						t.Fatal("production input relay did not start")
@@ -129,7 +123,7 @@ func TestProductionAttachmentHonorsCommandCancellation(t *testing.T) {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("cancelled production attachment = %v, want context.Canceled", err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(testenv.HangTimeout):
 				t.Fatal("production attachment ignored command cancellation")
 			}
 			select {
@@ -264,7 +258,7 @@ func TestStartWindowSessionRetriesAreBoundedWithoutDuplicateCreation(t *testing.
 		Terminal:    func() (TerminalIdentity, bool) { return TerminalIdentity{}, false },
 	}}
 	cmd := &cobra.Command{}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	cmd.SetContext(ctx)
 	err := app.startWindowSession(cmd, "", true)

@@ -14,6 +14,7 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 )
@@ -233,7 +234,7 @@ func TestNestingRegistrationHoldsConnectionAndRejectsLegacyWorkers(t *testing.T)
 				_, err = reader.ReadFrame()
 				closed <- err
 			}()
-			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), testenv.HangTimeout)
 			registration, err := registerNesting(ctx, location, target)
 			cancel()
 			server := <-accepted
@@ -262,7 +263,7 @@ func TestNestingRegistrationHoldsConnectionAndRejectsLegacyWorkers(t *testing.T)
 				if !errors.Is(err, io.EOF) {
 					t.Fatalf("registration close error = %v", err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(testenv.HangTimeout):
 				t.Fatal("registration connection was left open")
 			}
 		})
@@ -296,7 +297,7 @@ func TestLegacyDetachHintDoesNotContaminateNonTerminalOutput(t *testing.T) {
 	}
 	client, server := net.Pipe()
 	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
-	if err := server.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+	if err := server.SetDeadline(time.Now().Add(testenv.HangTimeout)); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := transport.NewStreamConn(client)
@@ -344,7 +345,7 @@ func TestLegacyDetachHintDoesNotContaminateNonTerminalOutput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("attachment did not finish after session exit")
 	}
 	got, err := os.ReadFile(output.Name())
@@ -380,7 +381,7 @@ func startNestingAttachment(t *testing.T, opts AttachOptions) *nestingAttachment
 	t.Setenv("MESH_DEPTH", "0")
 	client, server := net.Pipe()
 	t.Cleanup(func() { _ = client.Close(); _ = server.Close() })
-	if err := server.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := server.SetDeadline(time.Now().Add(testenv.HangTimeout)); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := transport.NewStreamConn(client)
@@ -395,7 +396,7 @@ func startNestingAttachment(t *testing.T, opts AttachOptions) *nestingAttachment
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := output.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+	if err := output.SetReadDeadline(time.Now().Add(testenv.HangTimeout)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = in.Close(); _ = input.Close(); _ = out.Close(); _ = output.Close() })
@@ -483,7 +484,7 @@ func (client *nestingAttachment) wait() nestingAttachmentResult {
 	select {
 	case result := <-client.done:
 		return result
-	case <-time.After(3 * time.Second):
+	case <-time.After(testenv.HangTimeout):
 		client.t.Fatal("attachment did not return")
 		return nestingAttachmentResult{}
 	}

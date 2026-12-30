@@ -17,6 +17,7 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -166,7 +167,7 @@ func TestDashboardActualCLIControlNeverWakes(t *testing.T) {
 					if !input.Wall {
 						t.Error("wall option lost")
 					}
-					run, cancel := context.WithTimeout(ctx, 3*time.Second)
+					run, cancel := context.WithTimeout(ctx, testenv.HangTimeout)
 					defer cancel()
 					reached := false
 					err := input.Watch(run, func(view DashboardHostView) {

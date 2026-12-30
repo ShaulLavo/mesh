@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 type catalogCacheFuncs struct {
@@ -155,7 +156,7 @@ func TestCatalogParentCancellationJoinsCacheWork(t *testing.T) {
 			}()
 			select {
 			case <-started:
-			case <-time.After(time.Second):
+			case <-time.After(testenv.HangTimeout):
 				t.Fatal("cache operation did not start")
 			}
 			cancel()
