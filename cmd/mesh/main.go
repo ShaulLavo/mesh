@@ -50,8 +50,8 @@ func runInternalUpdate(command string, args []string) bool {
 
 func clientMain(dependencies cli.Dependencies) {
 	root := cli.NewCommand(dependencies)
-	// The daemon prepares its own files when it starts. Its installer may still
-	// refuse this machine, and then it must not have changed anything.
+	// mesh daemon install does this itself, after it has asked whether this
+	// machine can run the daemon at all.
 	if !root.InstallsDaemon(os.Args[1:]) {
 		if err := initializeDeployment(os.Args[1:]); err != nil {
 			exitDeploymentFailure(os.Args[1:], err)

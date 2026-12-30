@@ -56,7 +56,7 @@ func (a *application) installLocalDaemon(cmd *cobra.Command, yes bool, daemonPor
 	if err := checkLogin(cmd.Context(), goos); err != nil {
 		return err
 	}
-	if err := checkDaemonConfig(); err != nil {
+	if err := prepareDaemonFiles(cmd.Context()); err != nil {
 		return err
 	}
 	script, ok := installscript.Script(goos)
@@ -130,27 +130,22 @@ func (c *Command) InstallsDaemon(args []string) bool {
 	return err == nil && installsDaemon(command)
 }
 
-// checkDaemonConfig refuses files with which the daemon would not start. It only
-// reads them.
-func checkDaemonConfig() error {
+// prepareDaemonFiles does what the daemon does when it starts. A daemon that
+// cannot do this exits, so its installer must find out before it replaces one
+// that works.
+func prepareDaemonFiles(ctx context.Context) error {
 	path, err := ConfigPath()
 	if err != nil {
-		return err
+		return fmt.Errorf("deployment configuration: %w", err)
 	}
 	stateDir, err := paths.StateDirPath()
 	if err != nil {
-		return fmt.Errorf("check the deployment policy: %w", err)
+		return fmt.Errorf("deployment state: %w", err)
 	}
-	if err := domainpolicy.InitializeReadOnlyDeployment(filepath.Join(filepath.Dir(path), "domains.json"), stateDir); err != nil {
-		return fmt.Errorf("check the deployment policy: %w", err)
+	if err := domainpolicy.InitializeDaemonDeployment(filepath.Join(filepath.Dir(path), "domains.json"), stateDir, false); err != nil { //nolint:contextcheck // the daemon's startup takes no context
+		return fmt.Errorf("initialize deployment policy: %w", err)
 	}
-	directory, err := openClientConfigDirectory(filepath.Dir(path), false)
-	if err != nil || directory == nil {
-		return err
-	}
-	defer directory.Close() //nolint:errcheck // read-only
-	_, _, err = readClientRetirement(directory, path)
-	return err
+	return retireClientAliases(ctx)
 }
 
 // checkLogin refuses a Mac on which launchd cannot run Mesh for this user.

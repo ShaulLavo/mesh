@@ -14,8 +14,8 @@ import (
 
 const daemonInstallArguments = "MESH_TEST_DAEMON_INSTALL"
 
-// The daemon would infer domains.json from this address book, and every other
-// command would remove the old alias from it.
+// The startup infers domains.json from this address book and removes the old
+// alias from it.
 const savedAddressBook = `{"version":1,"hosts":[{"id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","meshIdentity":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","alias":"old-name","endpoint":"ws://test.invalid:7337/mesh"}]}`
 
 func TestDaemonInstallEntry(t *testing.T) {
@@ -38,7 +38,7 @@ func TestDaemonInstallEntry(t *testing.T) {
 		{name: "no login, flags in between", arguments: "--leave-key none daemon --leave-key none install", launchctl: "112", want: refusal},
 		{name: "no login, broken policy", arguments: "daemon install", launchctl: "112", config: map[string]string{"domains.json": "{"}, want: refusal},
 		{name: "broken policy", arguments: "daemon install", launchctl: "0", config: map[string]string{"domains.json": "{"}, want: "domain policy"},
-		{name: "broken address book", arguments: "daemon install", launchctl: "0", config: map[string]string{"hosts.json": "{"}, want: "hosts.json"},
+		{name: "broken address book", arguments: "daemon install", launchctl: "0", config: map[string]string{"hosts.json": "{"}, want: "hosts.json", changesHome: true},
 		{name: "help", arguments: "daemon install --help", launchctl: "112", want: "Install the service that runs this machine's daemon"},
 		{name: "wrong flag", arguments: "daemon install --wrong", launchctl: "112", want: "--wrong"},
 		// Without --yes and a terminal, these stop before the installer.
@@ -103,4 +103,91 @@ func runDaemonInstallEntry(t *testing.T, home, arguments, launchctl string) stri
 	}
 	// The error box wraps long lines.
 	return strings.Join(strings.Fields(string(output)), " ")
+}
+
+// The new daemon would exit for the same reason, so the installer must leave the
+// one that works alone.
+func TestDaemonInstallKeepsServiceWhenPolicyCannotBeSaved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to a read-only folder")
+	}
+	mesh := buildMeshTestBinary(t)
+	for _, tt := range []struct {
+		name  string
+		block func(config string) error
+		want  string
+	}{
+		{"read-only folder", func(config string) error { return os.Chmod(config, 0o500) }, "permission denied"}, //nolint:gosec // the owner may still search the folder
+		{"shared lock", func(config string) error {
+			return os.WriteFile(filepath.Join(config, ".domains.lock"), nil, 0o644) //nolint:gosec // the policy refuses a lock that others can read
+		}, "private"},
+	} {
+		for _, arguments := range []string{"daemon install", "daemon install --yes"} {
+			t.Run(tt.name+"/"+arguments, func(t *testing.T) {
+				home := addressBookHome(t, nil)
+				config := filepath.Join(home, ".config", "mesh")
+				installed := installedServiceFiles(t, home)
+				if err := tt.block(config); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(config, 0o700) }) //nolint:gosec // private folder, so that the test can remove it
+				output, calls := runDaemonInstall(t, mesh, home, arguments)
+				if !strings.Contains(output, "initialize deployment policy") || !strings.Contains(output, tt.want) {
+					t.Fatalf("output does not give the reason %q:\n%s", tt.want, output)
+				}
+				if calls != "" {
+					t.Fatalf("the refused installation asked the service manager:\n%s", calls)
+				}
+				for path, content := range installed {
+					if after, err := os.ReadFile(path); err != nil || string(after) != content { //nolint:gosec // fixture file beneath t.TempDir
+						t.Fatalf("the refused installation changed %s: %v", path, err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func installedServiceFiles(t *testing.T, home string) map[string]string {
+	t.Helper()
+	files := map[string]string{
+		filepath.Join(home, ".local", "bin", "mesh"):                              "the binary that works",
+		filepath.Join(home, ".config", "systemd", "user", "mesh.service"):         "the service that works",
+		filepath.Join(home, "Library", "LaunchAgents", "dev.shaulavo.mesh.plist"): "the service that works",
+	}
+	for path, content := range files {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o700); err != nil { //nolint:gosec // the fixture stands in for an executable
+			t.Fatal(err)
+		}
+	}
+	return files
+}
+
+// runDaemonInstall runs the built mesh for this system with stand-ins for its
+// service manager. It returns their calls without the login check.
+func runDaemonInstall(t *testing.T, mesh, home, arguments string) (output, calls string) {
+	t.Helper()
+	tools := t.TempDir()
+	log := filepath.Join(tools, "calls")
+	for _, name := range []string{"launchctl", "systemctl", "loginctl"} {
+		body := "#!/bin/sh\ncase \"$*\" in 'print gui/'*/*) ;; 'print gui/'*) exit 0 ;; show-user*) echo Linger=yes ;; esac\necho \"" + name + " $*\" >>'" + log + "'\n"
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(body), 0o700); err != nil { //nolint:gosec // executable fixture in an isolated directory
+			t.Fatal(err)
+		}
+	}
+	run := exec.CommandContext(t.Context(), mesh, strings.Fields(arguments)...) //nolint:gosec // built mesh with fixture arguments
+	run.Env = []string{"HOME=" + home, "PATH=" + tools + ":/usr/bin:/bin"}
+	combined, err := run.CombinedOutput()
+	if err == nil {
+		t.Fatalf("mesh %s succeeded:\n%s", arguments, combined)
+	}
+	recorded, err := os.ReadFile(log) //nolint:gosec // fixture call log beneath t.TempDir
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	// The error box wraps long lines.
+	return strings.Join(strings.Fields(string(combined)), " "), string(recorded)
 }
