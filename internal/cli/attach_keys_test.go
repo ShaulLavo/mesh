@@ -305,6 +305,25 @@ func TestInputRelayKeepsASlowPasteWhole(t *testing.T) {
 	}
 }
 
+// The timer cannot run while a send blocks, so the input read next can arrive
+// before it. An Escape that waited long enough is still a key of its own.
+func TestInputRelayEndsAnOverdueWaitBeforeTheNextInput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		relay, sent := scannerRelay()
+		relay.send = func(frame protocol.Frame) error {
+			if string(frame.Payload) == "x" {
+				time.Sleep(2 * keySequenceWait)
+			}
+			return sent.send(frame)
+		}
+		if relay.forward([]byte("x\x1b"), false) || relay.forward([]byte("[93;5u"), false) {
+			t.Fatal("an Escape and later text detached")
+		}
+		waitForRelease()
+		sent.expect(t, "x\x1b[93;5u")
+	})
+}
+
 func TestInputRelaySendsHeldInputWhenTheInputEnds(t *testing.T) {
 	relay, sent := scannerRelay()
 	relay.forward([]byte("bye\x1b"), true)

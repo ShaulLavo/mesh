@@ -267,7 +267,7 @@ func TestAttachUndoesOnlyTheOutputTheTerminalReceived(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			output := attachmentOutput{modes: terminal.NewModeTracker(), terminal: AttachTerminal{Output: partialWriter(len(received))}}
+			output := attachmentOutput{snapshotSeq: 7, modes: terminal.NewModeTracker(), terminal: AttachTerminal{Output: partialWriter(len(received))}}
 			if err := write(&output); !errors.Is(err, io.ErrClosedPipe) {
 				t.Fatalf("partial write = %v", err)
 			}
