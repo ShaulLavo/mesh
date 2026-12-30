@@ -87,6 +87,8 @@ func TestRecoveryStartsNoCopyBesideAWorkerOfAnotherBoot(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			runtime := recoveryListenerFixture(t, answer)
+			// A replacement would run this, so none can start.
+			runtime.Executable = filepath.Join(t.TempDir(), "no-mesh")
 			dir := filepath.Join(runtime.SessionsDir, "7K3D")
 			nameOtherBoot(t, dir)
 			startArguments(t, dir, "sleep 600 &\necho\nwait\n")
