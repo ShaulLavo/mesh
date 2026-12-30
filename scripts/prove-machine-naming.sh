@@ -13,12 +13,37 @@ fi
 mkdir -p "$1"
 output=$(cd -- "$1" && pwd)
 python3 "$repo_root/integration/helpers/test_machine_naming.py" > "$output/marker-tests.txt" 2>&1
+reader_controls=(
+  TestAuthenticatedOwnerCannotDeclareAnotherCryptographicIdentity
+  TestRemoteRenameRefusesActualOwnNameBeforeRenameEffect
+  TestOwnMachineRenameNeedsNoSelfAdoption
+  TestBareRemoteNameRefusesKnownOwnMachineCollisionBeforeEffects
+  TestDaemonSessionListReadsOwnDeclarationWithoutSelfAdoption
+  TestMixedSessionListKeepsOwnDeclarationProvenance
+  TestOwnerNameStorageRefusesObsoleteViewerLabel
+  TestPrivateNamingFramesMaskUnknownAndConflictingExactIDs
+  TestOwnerNameDashboardCellEvidence
+  TestOwnerRenamePreservesPickerSelectionAndActionIdentity
+  TestBootstrapKnownOwnerNameRequiresCurrentAuthenticatedDeclarationBeforeRunner
+  TestBootstrapUnprovenOwnerCannotSaveClaim
+  TestAppNameVerificationPrecedesSSH
+  TestHostConfigUnknownFieldsAreRefused
+  TestObservedDestinationPinJoinsReportedOwner
+  TestDuplicateOwnerInputsRefuseBeforeProjection
+)
 (cd "$repo_root" && go test -race -count=1 -v ./internal/bootstrap ./internal/cli ./internal/tui ./cmd/mesh \
-  -run '^Test(AuthenticatedOwnerCannotDeclareAnotherCryptographicIdentity|RemoteRenameRefusesActualOwnNameBeforeRenameEffect|OwnMachineRenameNeedsNoSelfAdoption|BareRemoteNameRefusesKnownOwnMachineCollisionBeforeEffects|DaemonSessionListReadsOwnDeclarationWithoutSelfAdoption|MixedSessionListKeepsOwnDeclarationProvenance|OwnerNameStorageRefusesObsoleteViewerLabel|PrivateNamingFramesMaskUnknownAndConflictingExactIDs|OwnerNameDashboardCellEvidence|OwnerRenamePreservesPickerSelectionAndActionIdentity|BootstrapKnownOwnerNameRequiresCurrentAuthenticatedDeclarationBeforeRunner|BootstrapUnprovenOwnerCannotSaveClaim|AppNameVerificationPrecedesSSH|TunnelStaleNameCannotPersistSignedAttempt|HostConfigUnknownFieldsAreRefused|ObservedDestinationPinJoinsReportedOwner|DuplicateOwnerInputsRefuseBeforeProjection)$') \
+  -run "^($(IFS='|'; echo "${reader_controls[*]}"))\$") \
   > "$output/reader-controls.txt" 2>&1 || {
     cat "$output/reader-controls.txt" >&2
     exit 1
   }
+# go test succeeds when a name matches no test.
+for name in "${reader_controls[@]}"; do
+  if ! grep -q "^--- PASS: $name " "$output/reader-controls.txt"; then
+    echo "FAIL: $name did not run and pass" >&2
+    exit 1
+  fi
+done
 root=$(mktemp -d "${MESH_SHORT_TMP:-/tmp}/mesh-naming.XXXXXX")
 trap 'rm -rf -- "$root"' EXIT
 mkdir -p "$root/baseline"
