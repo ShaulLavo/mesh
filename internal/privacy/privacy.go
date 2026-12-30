@@ -29,13 +29,19 @@ import (
 type Mask struct{}
 
 const (
-	kindHost          = "host"
-	kindPath          = "path"
-	kindURL           = "url"
-	kindUUID          = "uuid"
-	kindUserHost      = "user-host"
-	uuidPattern       = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
-	ipPattern         = `\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]|[0-9a-f]*:[0-9a-f:.]*(?:%[a-z0-9_.-]+)?|(?:[0-9]{1,3}\.){3}[0-9]{1,3}`
+	kindHost     = "host"
+	kindPath     = "path"
+	kindURL      = "url"
+	kindUUID     = "uuid"
+	kindUserHost = "user-host"
+	uuidPattern  = `[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`
+	ipv4Pattern  = `(?:[0-9]{1,3}\.){3}[0-9]{1,3}`
+	hexGroup     = `[0-9a-f]{1,4}`
+	// An address starts with a whole group or with "::", so the colon after a
+	// label such as addr: is not part of it.
+	ipv6Pattern = `(?:(?:\b` + hexGroup + `(?::` + hexGroup + `)*)?::(?:(?:` + hexGroup + `:)*(?:` + ipv4Pattern + `|` + hexGroup + `))?` +
+		`|\b(?:` + hexGroup + `:){6}(?:` + ipv4Pattern + `|` + hexGroup + `:` + hexGroup + `))(?:%[a-z0-9_.-]+)?`
+	ipPattern         = `\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]|` + ipv6Pattern + `|` + ipv4Pattern
 	accountPattern    = `[a-z0-9.!#$%&'*+=?^_` + "`" + `{|}~-]+@(?:\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]|[0-9a-f]*:[0-9a-f:.]+(?:%[a-z0-9_.-]+)?|[a-z0-9_][a-z0-9_.-]*)`
 	privateDNSPattern = `[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.mesh\.(?:[a-z0-9-]+\.)+[a-z]{2,}(?::[0-9]+)?(?:/[^\s<>"'\x00-\x20]*)?`
 )
@@ -94,7 +100,7 @@ var sensitive = regexp.MustCompile(`(?i)` +
 	`|[a-z][a-z0-9+.-]*://[^\s<>"'\x00-\x20]+` +
 	`|` + privateDNSPattern +
 	`|` + accountPattern +
-	`|(?:~[/\\]|[a-z]:[/\\]|/)[^\s<>"'\x00-\x20]+` +
+	`|(?:~[/\\]|\b[a-z]:[/\\]|/)[^\s<>"'\x00-\x20]+` +
 	`|(?:[a-z0-9_-]+\.)+(?:ts\.net|tailscale\.net)\.?` +
 	`|` + uuidPattern + `|` + ipPattern)
 

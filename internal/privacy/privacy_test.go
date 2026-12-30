@@ -233,11 +233,34 @@ func TestTextSensitiveExamples(t *testing.T) {
 	}
 }
 
+func TestTextMasksValuesAfterAColonLabel(t *testing.T) {
+	m := New()
+	const uuid = "550e8400-e29b-41d4-a716-446655440000"
+	for _, tt := range []struct{ input, want string }{
+		{"addr:192.0.2.1", "addr:" + m.Value("ip", "192.0.2.1")},
+		{"addr:192.0.2.1:443", "addr:" + m.Value("ip", "192.0.2.1") + ":443"},
+		{"addr:fe80::1", "addr:" + m.Value("ip", "fe80::1")},
+		{"addr:::1", "addr:" + m.Value("ip", "::1")},
+		{"id:2001:db8:0:0:0:0:0:1", "id:" + m.Value("ip", "2001:db8:0:0:0:0:0:1")},
+		{"addr:0:0:0:0:0:ffff:192.0.2.1", "addr:" + m.Value("ip", "0:0:0:0:0:ffff:192.0.2.1")},
+		{"dial 2001:db8::1: refused", "dial " + m.Value("ip", "2001:db8::1") + ": refused"},
+		{"id:" + uuid, "id:" + m.Value("uuid", uuid)},
+		{"user:alice@example.com", "user:" + m.Value("email", "alice@example.com")},
+		{"path:/home/alice/project", "path:~/project"},
+		{"route:dev.mesh.mesh.test/ai", "route:<domain>/ai"},
+		{"/work/cache/addr:192.0.2.1", "/work/cache/addr:" + m.Value("ip", "192.0.2.1")},
+	} {
+		if got := m.Text(tt.input); got != tt.want {
+			t.Errorf("Text(%q) = %q, want %q", tt.input, got, tt.want)
+		}
+	}
+}
+
 func TestTextPreservesOrdinaryAndANSIText(t *testing.T) {
 	m := New()
 	for _, text := range []string{
 		"", "connection failed: retry in 2s", "build v1.2.3 succeeded",
-		"999.999.999.999", "elapsed 12:34", "host-123abc",
+		"999.999.999.999", "elapsed 12:34", "elapsed 1:02:03", "aa:bb:cc:dd:ee:ff", "host-123abc",
 		"\x1b[31mconnection failed\x1b[0m",
 		"\x1b[38:2:1:2:3:4:5:6mcolored\x1b[0m",
 		"\x1b[1;32mready\x1b[0m\x1b[2K\r",
