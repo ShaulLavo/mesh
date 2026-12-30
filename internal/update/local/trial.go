@@ -31,7 +31,17 @@ type trialRecord struct {
 	From       trialImage `json:"from"`
 	To         trialImage `json:"to"`
 	WatcherPID int        `json:"watcherPid,omitempty"`
-	Deadline   time.Time  `json:"deadline"`
+	// Deadline is a reading of the awake clock of Boot, not a date.
+	Deadline time.Time `json:"deadline"`
+	Boot     string    `json:"boot,omitempty"`
+	Healthy  healthy   `json:"healthy,omitzero"`
+}
+
+// healthy is the time since which every sample of one daemon was healthy. The
+// record keeps it so that a replaced watcher does not begin the soak again.
+type healthy struct {
+	PID   int       `json:"pid"`
+	Since time.Time `json:"since"` // on the awake clock, like the deadline
 }
 
 type trialImage struct {

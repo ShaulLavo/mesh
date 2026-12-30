@@ -50,12 +50,14 @@ func TestUpdatesWhileGitHubAPIRefusesRequests(t *testing.T) {
 }
 
 func TestUnusableLatestReleaseIsReportedAndRetried(t *testing.T) {
-	redirect := func(location string) http.HandlerFunc {
+	answer := func(code int, location string) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Location", location)
-			w.WriteHeader(http.StatusFound)
+			w.WriteHeader(code)
 		}
 	}
+	redirect := func(location string) http.HandlerFunc { return answer(http.StatusFound, location) }
+	malformed := "/releases/tag/%zz" + strings.Repeat("x", 5000)
 	status := func(code int) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }
 	}
@@ -70,6 +72,9 @@ func TestUnusableLatestReleaseIsReportedAndRetried(t *testing.T) {
 		{"server error", status(http.StatusServiceUnavailable), "HTTP 503"},
 		{"page without redirect", status(http.StatusOK), "HTTP 200"},
 		{"redirect without address", status(http.StatusFound), "no Location header"},
+		{"malformed address", redirect(malformed), "failed to parse Location header"},
+		{"malformed choice", answer(http.StatusMultipleChoices, malformed), "find the latest Mesh release: parse"},
+		{"long address", redirect("/releases/tag/" + strings.Repeat("x", 5000)), "not a stable Mesh tag"},
 		{"other host", redirect("https://example.test/releases/tag/" + nextTag), "not a stable Mesh tag"},
 		{"other project", redirect("/other/releases/tag/" + nextTag), "not a stable Mesh tag"},
 		{"other page", redirect("/login?return_to=/releases/tag/" + nextTag), "not a stable Mesh tag"},
@@ -81,37 +86,40 @@ func TestUnusableLatestReleaseIsReportedAndRetried(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newUpdateFixture(t)
 			f.setLatest(tc.latest)
-			installed, err := f.u.Check(t.Context())
-			if installed || err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("installed=%v err=%v, want %q", installed, err, tc.want)
-			}
-			if requests := f.paths(); len(requests) != 1 {
-				t.Fatalf("the check continued after an unusable answer: %v", requests)
-			}
-			assertBinary(t, f.u.executable, oldBinary)
-			f.setLatest(nil)
-			if installed, err := f.u.Check(t.Context()); !installed || err != nil {
-				t.Fatalf("next check: installed=%v err=%v", installed, err)
-			}
+			checkRefusedThenInstalled(t, f, tc.want, 1, func() { f.setLatest(nil) })
 		})
 	}
 }
 
 func TestReleaseWithFilesStillUploadingIsRetried(t *testing.T) {
-	for _, name := range []string{ManifestName, SignatureName, assetNames[release.CurrentPlatform()]} {
+	for i, name := range []string{ManifestName, SignatureName, assetNames[release.CurrentPlatform()]} {
 		t.Run(name, func(t *testing.T) {
 			f := newUpdateFixture(t)
 			f.setMissing(name)
-			installed, err := f.u.Check(t.Context())
-			if installed || err == nil || !strings.Contains(err.Error(), name+": HTTP 404; the release may still be uploading") {
-				t.Fatalf("installed=%v err=%v", installed, err)
-			}
-			assertBinary(t, f.u.executable, oldBinary)
-			f.setMissing("")
-			if installed, err := f.u.Check(t.Context()); !installed || err != nil {
-				t.Fatalf("next check: installed=%v err=%v", installed, err)
-			}
+			want := name + ": HTTP 404; the release may still be uploading"
+			checkRefusedThenInstalled(t, f, want, i+2, func() { f.setMissing("") })
 		})
+	}
+}
+
+// checkRefusedThenInstalled expects one check to stop at its last request with a
+// short error, and the next one to install the release once publish repaired it.
+func checkRefusedThenInstalled(t *testing.T, f *updateFixture, want string, requests int, publish func()) {
+	t.Helper()
+	installed, err := f.u.Check(t.Context())
+	if installed || err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("installed=%v err=%v, want %q", installed, err, want)
+	}
+	if len(err.Error()) > 500 {
+		t.Fatalf("the error has %d characters: %v", len(err.Error()), err)
+	}
+	if got := f.paths(); len(got) != requests {
+		t.Fatalf("requests = %v, want %d", got, requests)
+	}
+	assertBinary(t, f.u.executable, oldBinary)
+	publish()
+	if installed, err := f.u.Check(t.Context()); !installed || err != nil {
+		t.Fatalf("next check: installed=%v err=%v", installed, err)
 	}
 }
 

@@ -86,18 +86,27 @@ copy_or_download_release() {
 	download "$release_url/$archive_name" "$archive" "Downloading $archive_name"
 }
 
-fetch_service_assets() {
-	asset_name=$1
-	asset_destination=$2
-	manifest_destination=$3
+fetch_service_file() {
 	if [ -n "${MESH_SERVICE_ASSET_DIR:-}" ]; then
-		cp "$MESH_SERVICE_ASSET_DIR/$asset_name" "$asset_destination"
-		cp "$MESH_SERVICE_ASSET_DIR/checksums.txt" "$manifest_destination"
+		cp "$MESH_SERVICE_ASSET_DIR/$1" "$2"
 		return
 	fi
 	asset_root=https://raw.githubusercontent.com/ShaulLavo/mesh/$version/scripts/install/assets
-	download "$asset_root/checksums.txt" "$manifest_destination" "Downloading service checksums"
-	download "$asset_root/$asset_name" "$asset_destination" "Downloading $asset_name"
+	download "$asset_root/$1" "$2" "Downloading $1"
+}
+
+fetch_service_asset() {
+	service_asset_name=$1
+	service_asset=$2
+	fetch_service_file "$service_asset_name" "$service_asset"
+	service_checksum_count=$(awk -v file="$service_asset_name" '$2 == file { count++ } END { print count + 0 }' "$service_checksums")
+	[ "$service_checksum_count" -eq 1 ] || fail "service checksums do not name exactly one $service_asset_name"
+	service_asset_checksum=$(awk -v file="$service_asset_name" '$2 == file { print $1 }' "$service_checksums")
+	[ "${#service_asset_checksum}" -eq 64 ] || fail "service checksums contain an invalid checksum for $service_asset_name"
+	case $service_asset_checksum in
+		*[!0-9a-fA-F]* | '') fail "service checksums contain an invalid checksum for $service_asset_name" ;;
+	esac
+	verify_checksum "$service_asset" "$service_asset_checksum" "$service_asset_name"
 }
 
 render_service() {
@@ -188,34 +197,29 @@ tar -xzf "$archive" -C "$work_dir"
 extracted_binary=$work_dir/mesh
 [ -f "$extracted_binary" ] && [ ! -L "$extracted_binary" ] || fail "$archive_name does not contain a regular mesh binary"
 
+launchd_script=
 if [ "${MESH_SKIP_SERVICE:-0}" != 1 ]; then
-	if [ "$target_os" = linux ]; then
-		service_asset_name=mesh.service
-	else
-		service_asset_name=dev.shaulavo.mesh.plist
-	fi
-	service_asset=$work_dir/$service_asset_name
 	service_checksums=$work_dir/service-checksums.txt
-	fetch_service_assets "$service_asset_name" "$service_asset" "$service_checksums"
-	service_checksum_count=$(awk -v file="$service_asset_name" '$2 == file { count++ } END { print count + 0 }' "$service_checksums")
-	[ "$service_checksum_count" -eq 1 ] || fail "service checksums do not name exactly one $service_asset_name"
-	service_asset_checksum=$(awk -v file="$service_asset_name" '$2 == file { print $1 }' "$service_checksums")
-	[ "${#service_asset_checksum}" -eq 64 ] || fail "service checksums contain an invalid checksum for $service_asset_name"
-	case $service_asset_checksum in
-		*[!0-9a-fA-F]* | '') fail "service checksums contain an invalid checksum for $service_asset_name" ;;
-	esac
-	verify_checksum "$service_asset" "$service_asset_checksum" "$service_asset_name"
+	fetch_service_file checksums.txt "$service_checksums"
+	service_template=$work_dir/service-template
+	if [ "$target_os" = linux ]; then
+		fetch_service_asset mesh.service "$service_template"
+	else
+		fetch_service_asset dev.shaulavo.mesh.plist "$service_template"
+		launchd_script=$work_dir/launchd.sh
+		fetch_service_asset launchd.sh "$launchd_script"
+	fi
 	rendered_service=$work_dir/rendered-service
-	render_service "$service_asset" "$rendered_service"
+	render_service "$service_template" "$rendered_service"
 fi
 
 # Pass the verified archive's executable the installer body on stdin so it can
 # keep the kernel lock in the shell through activation.
 "$extracted_binary" install-locked "$binary_path" "" "" \
-	"$binary_dir" "$binary_path" "$extracted_binary" "${rendered_service:-}" "$target_os" "$version" "$target_arch" <<'MESH_INSTALL'
+	"$binary_dir" "$binary_path" "$extracted_binary" "${rendered_service:-}" "$target_os" "$version" "$target_arch" "$launchd_script" <<'MESH_INSTALL'
 set -eu
 
-binary_dir=$1 binary_path=$2 extracted_binary=$3 rendered_service=$4 target_os=$5 version=$6 target_arch=$7
+binary_dir=$1 binary_path=$2 extracted_binary=$3 rendered_service=$4 target_os=$5 version=$6 target_arch=$7 launchd_script=$8
 
 fail() {
 	printf 'mesh installer: %s\n' "$1" >&2
@@ -289,6 +293,10 @@ install_systemd_service() {
 	clear_activation_pending
 }
 
+activation_failed() {
+	fail "$1"
+}
+
 install_launchd_service() {
 	need launchctl
 	uid=$(id -u)
@@ -297,52 +305,13 @@ install_launchd_service() {
 	mkdir -p "$HOME/.local/state/mesh" "$agent_dir"
 	chmod 0700 "$HOME/.local/state/mesh" "$agent_dir"
 	if [ ! -f "$plist_path" ] || ! cmp -s "$rendered_service" "$plist_path"; then
+		reload_required=1
 		mark_activation_pending
 		plist_tmp=$agent_dir/.dev.shaulavo.mesh.plist.$$
 		install -m 0644 "$rendered_service" "$plist_tmp"
 		mv -f "$plist_tmp" "$plist_path"
 	fi
-	gui_domain=gui/$uid
-	user_domain=user/$uid
-	gui_service=$gui_domain/dev.shaulavo.mesh
-	user_service=$user_domain/dev.shaulavo.mesh
-	if launchctl print "$gui_service" >/dev/null 2>&1; then
-		gui_loaded=1
-	else
-		gui_loaded=0
-	fi
-	if launchctl print "$user_service" >/dev/null 2>&1; then
-		user_loaded=1
-	else
-		user_loaded=0
-	fi
-	if launchctl print "$gui_domain" >/dev/null 2>&1; then
-		domain=$gui_domain
-		service=$gui_service
-		loaded=$gui_loaded
-		other_service=$user_service
-		other_loaded=$user_loaded
-	elif launchctl print "$user_domain" >/dev/null 2>&1; then
-		domain=$user_domain
-		service=$user_service
-		loaded=$user_loaded
-		other_service=$gui_service
-		other_loaded=$gui_loaded
-	else
-		fail "launchd has no user domain for UID $uid"
-	fi
-	if [ "$other_loaded" -eq 1 ]; then
-		mark_activation_pending
-		launchctl bootout "$other_service" >/dev/null
-	fi
-	if [ "$loaded" -eq 1 ] && [ "$activation_required" -eq 1 ]; then
-		launchctl bootout "$service" >/dev/null
-		loaded=0
-	fi
-	if [ "$loaded" -eq 0 ]; then
-		launchctl bootstrap "$domain" "$plist_path" >/dev/null
-	fi
-	launchctl print "$service" >/dev/null 2>&1 || fail "$service did not start"
+	activate_launchd_service "$uid" "$plist_path" "$reload_required"
 	clear_activation_pending
 }
 
@@ -359,6 +328,11 @@ if [ "${MESH_SKIP_SERVICE:-0}" != 1 ]; then
 	fi
 else
 	activation_pending=
+fi
+# A previous failure may have published a plist that launchd has not loaded yet.
+reload_required=$activation_required
+if [ -n "$launchd_script" ]; then
+	. "$launchd_script"
 fi
 
 install_binary

@@ -66,6 +66,9 @@ Installer variables for `scripts/install.sh`:
 | `MESH_BIN_DIR` | Absolute directory for the binary. |
 | `MESH_SKIP_SERVICE=1` | Install the binary and no service. |
 
+Run the script from the same release tag that it installs, as the command in the
+README does. The script and the service files of a release belong together.
+
 ## Environment variables Mesh sets
 
 Every session's process gets these.

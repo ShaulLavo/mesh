@@ -228,6 +228,14 @@ func TrustedKey() (ed25519.PublicKey, error) {
 	return key, nil
 }
 
+// shortError limits the text of an error that quotes a server's answer in full,
+// such as a malformed redirect address.
+type shortError struct{ err error }
+
+func (e shortError) Error() string { return fmt.Sprintf("%.400s", e.err.Error()) }
+
+func (e shortError) Unwrap() error { return e.err }
+
 // latest reads the newest tag from the redirect that GitHub's web address for
 // the latest release answers with. The GitHub API limits unauthenticated
 // requests per network address, so machines behind one address can use it up.
@@ -240,7 +248,7 @@ func (u *Updater) latest(ctx context.Context) (string, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(request)
 	if err != nil {
-		return "", fmt.Errorf("find the latest Mesh release: %w", err)
+		return "", fmt.Errorf("find the latest Mesh release: %w", shortError{err})
 	}
 	_ = response.Body.Close()
 	if response.StatusCode < 300 || response.StatusCode > 399 {
@@ -248,7 +256,7 @@ func (u *Updater) latest(ctx context.Context) (string, error) {
 	}
 	location, err := response.Location()
 	if err != nil {
-		return "", fmt.Errorf("find the latest Mesh release: %w", err)
+		return "", fmt.Errorf("find the latest Mesh release: %w", shortError{err})
 	}
 	if location.String() == u.releases {
 		return "", errors.New("GitHub has no published Mesh release")
