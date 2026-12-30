@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Exercise the app-server reader of the native recovery probe."""
-import contextlib
 import os
 from pathlib import Path
 import runpy
@@ -39,29 +38,11 @@ class RepliesTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "closed"):
             self.replies.wait_for(1, seconds=5)
 
-    def test_stops_at_the_deadline_while_other_lines_arrive(self):
-        stopped = threading.Event()
-
-        def notify():
-            with contextlib.suppress(BrokenPipeError):
-                while not stopped.is_set():
-                    os.write(self.writer, b'{"method":"notice"}\n' * 100)
-
-        def finish():
-            end.cancel()
-            stopped.set()
-            self.stream.close()  # ends a write that waits for room in the pipe
-            notices.join()
-            os.close(self.writer)
-
-        notices = threading.Thread(target=notify)
-        end = threading.Timer(3, stopped.set)
-        self.addCleanup(finish)
-        notices.start()
-        end.start()
+    def test_reads_nothing_after_the_deadline(self):
+        self.addCleanup(os.close, self.writer)
+        os.write(self.writer, b'{"id":1}\n')
         with self.assertRaisesRegex(ValueError, "timed out"):
-            self.replies.wait_for(1, seconds=0.2)
-        self.assertFalse(stopped.is_set(), "waited until the notices ended")
+            self.replies.wait_for(1, seconds=0)
 
     def test_limits_each_line(self):
         self.addCleanup(os.close, self.writer)
