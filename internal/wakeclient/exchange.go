@@ -22,10 +22,7 @@ func exchange(ctx context.Context, endpoint, expectedID string, request protocol
 	}
 	conn, err := transport.DialOnce(ctx, endpoint, transport.DialOptions{Auth: auth})
 	if err != nil {
-		if !outOfTime(ctx) && (errors.Is(err, transport.ErrAuthentication) || errors.Is(err, transport.ErrAuthenticationRequired)) {
-			return protocol.HostInfo{}, protocol.Control{}, fmt.Errorf("%w: %w", ErrIdentityChanged, err)
-		}
-		return protocol.HostInfo{}, protocol.Control{}, err
+		return protocol.HostInfo{}, protocol.Control{}, dialFailure(ctx, err)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer func() { stop(); _ = conn.Close() }()
@@ -49,6 +46,17 @@ func exchange(ctx context.Context, endpoint, expectedID string, request protocol
 	}
 	response, err := roundTrip(conn, request)
 	return host, response, err
+}
+
+// dialFailure marks a refused or foreign key as a changed identity.
+func dialFailure(ctx context.Context, err error) error {
+	if outOfTime(ctx) {
+		return err
+	}
+	if errors.Is(err, transport.ErrAuthentication) || errors.Is(err, transport.ErrAuthenticationRequired) {
+		return fmt.Errorf("%w: %w", ErrIdentityChanged, err)
+	}
+	return err
 }
 
 // outOfTime reports that the attempt ended before the peer answered. That says

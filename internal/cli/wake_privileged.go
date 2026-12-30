@@ -101,8 +101,10 @@ func privilegedWakeCommand(verb, short string, configure func(context.Context, s
 			if emitJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t persisted=%t\n", state.Device, state.Armed, state.Persisted)
-			return err
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t persisted=%t\n", state.Device, state.Armed, state.Persisted); err != nil {
+				return fmt.Errorf("print wake state: %w", err)
+			}
+			return nil
 		},
 	}
 	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure")

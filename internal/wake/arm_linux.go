@@ -322,7 +322,7 @@ func withoutWakeOnLan(settings []string) []string {
 }
 
 func namedByUserspace(device string) bool {
-	assigned, err := os.ReadFile(filepath.Join(sysClassNet, device, "name_assign_type"))
+	assigned, err := os.ReadFile(filepath.Join(sysClassNet, device, "name_assign_type")) //nolint:gosec // a sysfs attribute of a validated device
 	return err == nil && strings.TrimSpace(string(assigned)) == userspaceName
 }
 
