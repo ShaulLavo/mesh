@@ -11,7 +11,6 @@ import sys
 import tempfile
 import threading
 
-sys.dont_write_bytecode = True
 from mesh_control import round_trip
 from terminal_window import (
     Fixture, Terminal, PROMPT, eventually, print_diagnostics, require, run_outside_containing_session,
