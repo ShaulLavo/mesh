@@ -16,7 +16,7 @@ import (
 )
 
 func TestDarwinInstallerLaunchdActivation(t *testing.T) {
-	for _, tool := range []string{"sh", "cat", "install", "base64", "cmp", "grep", "chmod", "mv", "id", "mkdir", "rm"} {
+	for _, tool := range []string{"bash", "sh", "cat", "install", "base64", "cmp", "grep", "chmod", "mv", "id", "mkdir", "rm"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("Darwin shell installer fixture requires %s: %v", tool, err)
 		}
@@ -88,9 +88,9 @@ func TestDarwinInstallerLaunchdActivation(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "sh", "-s", "--", source, "7337", "2222", "/mesh", base64.StdEncoding.EncodeToString([]byte(authorizedKey)), base64.StdEncoding.EncodeToString([]byte(service))) //nolint:gosec // embedded installer, fixture-only arguments, and an external launchctl stub
+			command := Command("darwin", script, source, "7337", "2222", "/mesh", base64.StdEncoding.EncodeToString([]byte(authorizedKey)), base64.StdEncoding.EncodeToString([]byte(service)))
+			cmd := exec.CommandContext(ctx, command[0], command[1:]...) //nolint:gosec // embedded installer, fixture-only arguments, and an external launchctl stub
 			cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "LAUNCHCTL_FIXTURE="+home, "LAUNCHCTL_MODE="+tt.mode)
-			cmd.Stdin = strings.NewReader(script)
 			output, runErr := cmd.CombinedOutput()
 			if ctx.Err() != nil {
 				t.Fatalf("installer exceeded fixture deadline: %v\n%s", ctx.Err(), output)
@@ -207,6 +207,13 @@ bootout)
         exit 1
     fi
     rm "$loaded_file"
+    if [ "$LAUNCHCTL_MODE" = daemon-ends-installer ]; then
+        until [ -s "$INSTALLER_GROUP" ]; do :; done
+        group=$(cat "$INSTALLER_GROUP")
+        trap '' HUP
+        kill -s HUP -- "-$group" || :
+        kill -s KILL -- "-$group" || :
+    fi
     ;;
 bootstrap)
     remaining=$(cat "$LAUNCHCTL_FIXTURE/removal")

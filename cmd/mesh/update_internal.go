@@ -57,7 +57,7 @@ func installLocked(args []string) error {
 			return fmt.Errorf("locate Mesh install state: %w", err)
 		}
 	}
-	if err := local.InstallLocked(args[0], state, args[2], args[3:]); err != nil {
+	if err := local.InstallLocked(args[0], state, args[2], os.Stdin, args[3:]); err != nil {
 		return fmt.Errorf("install Mesh: %w", err)
 	}
 	return nil

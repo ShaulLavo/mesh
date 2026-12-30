@@ -65,8 +65,8 @@ func installerPlatformGrantCommand(t *testing.T, platform, home, bin, script str
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("/bin/sh", "-s", "--", "", "7337", "2222", "/mesh", base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))))), base64.StdEncoding.EncodeToString([]byte(service))) //nolint:gosec // owned fixture paths, executable payloads and checkout-derived build arguments
-	cmd.Stdin = strings.NewReader(script)
+	command := installscript.Command(platform, script, "", "7337", "2222", "/mesh", base64.StdEncoding.EncodeToString([]byte(strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))))), base64.StdEncoding.EncodeToString([]byte(service)))
+	cmd := exec.Command(command[0], command[1:]...) //nolint:gosec // owned fixture paths, executable payloads and checkout-derived build arguments
 	cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+":"+os.Getenv("PATH"))
 	return cmd
 }

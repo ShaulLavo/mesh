@@ -1,6 +1,8 @@
 # Loads the Mesh launchd job for scripts/install.sh and scripts/install/darwin.sh.
-# The caller defines activation_failed MESSAGE, which must exit, and
-# mark_activation_pending, which sets activation_required to 1.
+# install.Command runs it with bash in POSIX mode.
+# The caller defines activation_failed MESSAGE, which must exit,
+# mark_activation_pending, which sets activation_required to 1, and
+# clear_activation_pending.
 #
 # shellcheck shell=sh
 # shellcheck disable=SC2034,SC2154 # activation_required and activation_changed are shared with the caller
@@ -22,6 +24,44 @@ bootout_service() {
 	while launchctl print "$1" >/dev/null 2>&1; do
 		retry_activation "launchctl bootout timed out for $1"
 	done
+}
+
+# A stopping daemon ends its `mesh ssh` commands before it exits. If the installer
+# is one of them, it dies after bootout and nobody runs bootstrap. A process group
+# of its own lets the switch finish.
+switch_launchd_job() {
+	set -m
+	(
+		trap '' HUP
+		replace_launchd_job
+	) </dev/null &
+	set +m
+	wait "$!"
+}
+
+replace_launchd_job() {
+	if [ "$other_loaded" -eq 1 ]; then
+		bootout_service "$other_service"
+	fi
+	# Binary and key changes use kickstart to preserve the registered job and KeepAlive.
+	if [ "$launchd_reload" -eq 1 ] && [ "$loaded" -eq 1 ]; then
+		bootout_service "$service"
+		loaded=0
+	fi
+	if [ "$loaded" -eq 0 ]; then
+		while ! bootstrap_error=$(launchctl bootstrap "$domain" "$launchd_plist" 2>&1); do
+			retry_activation "launchctl bootstrap failed for $launchd_plist: $bootstrap_error"
+		done
+	fi
+	if [ "$activation_required" -eq 1 ]; then
+		if kickstart_error=$(launchctl kickstart -k "$service" 2>&1); then
+			:
+		else
+			activation_failed "launchctl kickstart failed for $service: $kickstart_error"
+		fi
+	fi
+	launchctl print "$service" >/dev/null 2>&1 || activation_failed "$service is not loaded"
+	clear_activation_pending
 }
 
 # activate_launchd_service UID PLIST RELOAD loads PLIST and restarts the daemon
@@ -64,28 +104,10 @@ activate_launchd_service() {
 
 	if [ "$other_loaded" -eq 1 ]; then
 		mark_activation_pending
-		bootout_service "$other_service"
 		activation_changed=1
 	fi
 	if [ "$loaded" -eq 0 ]; then
 		activation_changed=1
 	fi
-	# Binary and key changes use kickstart to preserve the registered job and KeepAlive.
-	if [ "$launchd_reload" -eq 1 ] && [ "$loaded" -eq 1 ]; then
-		bootout_service "$service"
-		loaded=0
-	fi
-	if [ "$loaded" -eq 0 ]; then
-		while ! bootstrap_error=$(launchctl bootstrap "$domain" "$launchd_plist" 2>&1); do
-			retry_activation "launchctl bootstrap failed for $launchd_plist: $bootstrap_error"
-		done
-	fi
-	if [ "$activation_required" -eq 1 ]; then
-		if kickstart_error=$(launchctl kickstart -k "$service" 2>&1); then
-			:
-		else
-			activation_failed "launchctl kickstart failed for $service: $kickstart_error"
-		fi
-	fi
-	launchctl print "$service" >/dev/null 2>&1 || activation_failed "$service is not loaded"
+	switch_launchd_job
 }
