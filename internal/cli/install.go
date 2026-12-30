@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -20,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/shaul/mesh/internal/bootstrap"
+	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/tailnet"
@@ -44,15 +44,19 @@ func (a *application) daemonInstallCommand() *cobra.Command {
 			"manager gives you the command but no daemon.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.installLocalDaemon(cmd, runtime.GOOS, yes, daemonPort, sshPort, webSocketPath)
+			return a.installLocalDaemon(cmd, yes, daemonPort, sshPort, webSocketPath)
 		},
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "install without asking")
 	return command
 }
 
-func (a *application) installLocalDaemon(cmd *cobra.Command, goos string, yes bool, daemonPort, sshPort uint16, webSocketPath string) error {
+func (a *application) installLocalDaemon(cmd *cobra.Command, yes bool, daemonPort, sshPort uint16, webSocketPath string) error {
+	goos := a.dependencies.GOOS
 	if err := checkLogin(cmd.Context(), goos); err != nil {
+		return err
+	}
+	if err := checkDaemonConfig(); err != nil {
 		return err
 	}
 	script, ok := installscript.Script(goos)
@@ -115,6 +119,40 @@ func (a *application) installLocalDaemon(cmd *cobra.Command, goos string, yes bo
 	return err
 }
 
+// installsDaemon tells mesh daemon install from the daemon itself.
+func installsDaemon(command *cobra.Command) bool {
+	return command.CommandPath() == "mesh daemon install"
+}
+
+// InstallsDaemon reports whether args run mesh daemon install.
+func (c *Command) InstallsDaemon(args []string) bool {
+	command, _, err := c.Find(args)
+	return err == nil && installsDaemon(command)
+}
+
+// checkDaemonConfig refuses files with which the daemon would not start. It only
+// reads them.
+func checkDaemonConfig() error {
+	path, err := ConfigPath()
+	if err != nil {
+		return err
+	}
+	stateDir, err := paths.StateDirPath()
+	if err != nil {
+		return err
+	}
+	if err := domainpolicy.InitializeReadOnlyDeployment(filepath.Join(filepath.Dir(path), "domains.json"), stateDir); err != nil {
+		return fmt.Errorf("check the deployment policy: %w", err)
+	}
+	directory, err := openClientConfigDirectory(filepath.Dir(path), false)
+	if err != nil || directory == nil {
+		return err
+	}
+	defer directory.Close() //nolint:errcheck // read-only
+	_, _, err = readClientRetirement(directory, path)
+	return err
+}
+
 // checkLogin refuses a Mac on which launchd cannot run Mesh for this user.
 func checkLogin(ctx context.Context, goos string) error {
 	if goos != "darwin" {
@@ -170,7 +208,7 @@ func (a *application) confirmInstall(cmd *cobra.Command, daemonPort, sshPort uin
 		return false, errors.New("installing needs an interactive terminal, or pass --yes")
 	}
 	where := "a systemd user service"
-	if runtime.GOOS == "darwin" {
+	if a.dependencies.GOOS == "darwin" {
 		where = "a launchd agent"
 	}
 	stateDir, _ := paths.StateDir()

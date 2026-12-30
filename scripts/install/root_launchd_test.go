@@ -92,39 +92,58 @@ func TestDarwinInstallersFinishWhenTheDaemonEndsThem(t *testing.T) {
 // Without a login on the Mac's screen, launchd has no domain that takes the job.
 // Root has none either, and what it leaves behind would block the right user.
 func TestDarwinInstallersChangeNothingWithoutLogin(t *testing.T) {
-	for name, install := range map[string]func(installerDefaultsFixture) (string, error){
-		"embedded": func(f installerDefaultsFixture) (string, error) { return f.run(t, false) },
-		"root":     func(f installerDefaultsFixture) (string, error) { return f.runRoot(t, false, false) },
+	for _, user := range []fixtureUser{
+		{name: "fixture", uid: "501", launchctlMode: "no-login"},
+		{name: "root", uid: "0", launchctlMode: "root"},
 	} {
-		for _, user := range []struct{ name, uid, mode string }{
-			{"fixture", "501", "no-login"},
-			{"root", "0", "root"},
-		} {
-			for _, home := range []string{"empty", "existing"} {
-				t.Run(name+"/"+user.name+"/"+home, func(t *testing.T) {
-					f := newInstallerDefaultsFixture(t, "darwin")
-					f.writeHome(t, home)
-					f.write(t, filepath.Join(f.tools, "id"), "#!/bin/sh\ncase \"$1\" in -u) echo "+user.uid+" ;; -un) echo "+user.name+" ;; esac\n")
-					launchd := f.loadDarwinJob(t, user.mode, 0, 0)
-					before := foldertest.Snapshot(t, f.home)
-					output, err := install(f)
-					if err == nil || !strings.Contains(output, "nobody is logged in as "+user.name+" on this Mac's screen") {
-						t.Fatalf("want a refusal that names the missing login; got %v\n%s", err, output)
-					}
-					if name == "embedded" && !strings.Contains(output, "MESH_BOOTSTRAP_ERROR=no_gui_login\n") {
-						t.Fatalf("no error code for mesh add:\n%s", output)
-					}
-					calls, err := os.ReadFile(filepath.Join(launchd, "calls")) //nolint:gosec // fixture call log beneath t.TempDir
-					if err != nil || string(calls) != "print gui/"+user.uid+"\n" {
-						t.Fatalf("launchctl calls = %q, %v; want only the login check", calls, err)
-					}
-					if after := foldertest.Snapshot(t, f.home); after != before {
-						t.Fatalf("the refused installation changed the home folder:\n%s\nbefore:\n%s", after, before)
-					}
-				})
-			}
+		for _, home := range []string{"empty", "existing"} {
+			t.Run("embedded/"+user.name+"/"+home, func(t *testing.T) {
+				output := refuseWithoutLogin(t, user, home, func(f installerDefaultsFixture) (string, error) { return f.run(t, false) })
+				if !strings.Contains(output, "MESH_BOOTSTRAP_ERROR=no_gui_login\n") {
+					t.Fatalf("no error code for mesh add:\n%s", output)
+				}
+			})
+			t.Run("root/"+user.name+"/"+home, func(t *testing.T) {
+				refuseWithoutLogin(t, user, home, func(f installerDefaultsFixture) (string, error) { return f.runRootBeforeDownload(t) })
+			})
 		}
 	}
+}
+
+// runRootBeforeDownload runs install.sh and fails the test when it starts a download.
+func (f installerDefaultsFixture) runRootBeforeDownload(t *testing.T) (string, error) {
+	t.Helper()
+	f.write(t, filepath.Join(f.tools, "curl"), "#!/bin/sh\necho \"curl $*\" >>\"$INSTALL_LOG\"\nexit 1\n")
+	output, err := f.runRoot(t, false, false, "MESH_RELEASE_DIR=")
+	if log, logErr := os.ReadFile(f.log); !os.IsNotExist(logErr) {
+		t.Fatalf("the installer started a download before it refused: %q, %v", log, logErr)
+	}
+	return output, err
+}
+
+type fixtureUser struct{ name, uid, launchctlMode string }
+
+// refuseWithoutLogin runs an installer for a user without a login on the screen
+// and compares the whole home folder. It returns the installer's output.
+func refuseWithoutLogin(t *testing.T, user fixtureUser, home string, install func(installerDefaultsFixture) (string, error)) string {
+	t.Helper()
+	f := newInstallerDefaultsFixture(t, "darwin")
+	f.writeHome(t, home)
+	f.write(t, filepath.Join(f.tools, "id"), "#!/bin/sh\ncase \"$1\" in -u) echo "+user.uid+" ;; -un) echo "+user.name+" ;; esac\n")
+	launchd := f.loadDarwinJob(t, user.launchctlMode, 0, 0)
+	before := foldertest.Snapshot(t, f.home)
+	output, err := install(f)
+	if err == nil || !strings.Contains(output, "nobody is logged in as "+user.name+" on this Mac's screen") {
+		t.Fatalf("want a refusal that names the missing login; got %v\n%s", err, output)
+	}
+	calls, err := os.ReadFile(filepath.Join(launchd, "calls")) //nolint:gosec // fixture call log beneath t.TempDir
+	if err != nil || string(calls) != "print gui/"+user.uid+"\n" {
+		t.Fatalf("launchctl calls = %q, %v; want only the login check", calls, err)
+	}
+	if after := foldertest.Snapshot(t, f.home); after != before {
+		t.Fatalf("the refused installation changed the home folder:\n%s\nbefore:\n%s", after, before)
+	}
+	return output
 }
 
 // writeHome makes the home folder. An existing one has permissions that the

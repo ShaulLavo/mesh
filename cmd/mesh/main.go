@@ -33,7 +33,7 @@ func main() {
 		finishAgentCommand(daemon.SSHHelperCommand, cli.RunSSHHelper(context.Background()))
 		return
 	}
-	clientMain()
+	clientMain(commandDependencies())
 }
 
 func runInternalUpdate(command string, args []string) bool {
@@ -48,13 +48,17 @@ func runInternalUpdate(command string, args []string) bool {
 	return true
 }
 
-func clientMain() {
-	if err := initializeDeployment(os.Args[1:]); err != nil {
-		exitDeploymentFailure(os.Args[1:], err)
-		return
+func clientMain(dependencies cli.Dependencies) {
+	root := cli.NewCommand(dependencies)
+	// The daemon prepares its own files when it starts. Its installer may still
+	// refuse this machine, and then it must not have changed anything.
+	if !root.InstallsDaemon(os.Args[1:]) {
+		if err := initializeDeployment(os.Args[1:]); err != nil {
+			exitDeploymentFailure(os.Args[1:], err)
+			return
+		}
 	}
 
-	root := cli.NewCommand(commandDependencies())
 	if agentapi.Requested(os.Args[1:]) && agentapi.Classify(os.Args[1:]) != "" {
 		finishEnvelopeCommand(root.ExecuteContext(context.Background()))
 		return
