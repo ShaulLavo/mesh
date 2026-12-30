@@ -34,6 +34,9 @@ type ArmState struct {
 // Ready reports whether a wake grant issued now would be honoured.
 func (s ArmState) Ready() bool { return s.Supported && s.Armed }
 
+// listInterfaces is a variable so tests can name a card that isn't there.
+var listInterfaces = net.Interfaces
+
 // deviceForMAC resolves the interface the discovered NIC describes. Discovery
 // records a MAC rather than a name because names are not stable across boots,
 // so every privileged step has to resolve it again.
@@ -42,7 +45,7 @@ func deviceForMAC(mac string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("wake NIC MAC: %w", err)
 	}
-	interfaces, err := net.Interfaces()
+	interfaces, err := listInterfaces()
 	if err != nil {
 		return "", fmt.Errorf("list interfaces: %w", err)
 	}

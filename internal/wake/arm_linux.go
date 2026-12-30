@@ -32,6 +32,9 @@ const linkHeader = `# Managed by Mesh. Written by "mesh wake allow", removed by 
 # them by hand is fine; Mesh only ever rewrites this whole file.
 `
 
+// controlCard is a variable so tests never change a real card.
+var controlCard = ethtoolWOL
+
 type ethtoolWolInfo struct {
 	Cmd       uint32
 	Supported uint32
@@ -53,7 +56,7 @@ func Inspect(ctx context.Context, mac string) (ArmState, error) {
 	}
 	state := ArmState{Device: device}
 	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
-	if err := ethtoolWOL(device, &info); err != nil {
+	if err := controlCard(device, &info); err != nil {
 		return ArmState{Device: device}, err
 	}
 	state.Supported = info.Supported&unix.WAKE_MAGIC != 0
@@ -107,14 +110,18 @@ func Arm(ctx context.Context, mac string) (ArmState, error) {
 	if !state.Supported {
 		return state, fmt.Errorf("%w: %s reports no magic packet support", ErrArmUnsupported, state.Device)
 	}
-	// The file comes first: when it is refused, the card stays as it was.
-	if err := writeLinkFile(ctx, mac, state.Device); err != nil {
+	// This can refuse, so it comes before any change. The file itself is written
+	// last: a card whose driver refuses must not wake after a restart either.
+	contents, err := nextLinkFile(ctx, mac, state.Device)
+	if err != nil {
 		return state, err
 	}
-	if !state.Armed {
-		if err := setWOL(state.Device, unix.WAKE_MAGIC); err != nil {
-			return state, err
-		}
+	// Also for a card that is on: it may wake on more than magic packets.
+	if err := setWOL(state.Device, unix.WAKE_MAGIC); err != nil {
+		return state, err
+	}
+	if err := storeLinkFile(ctx, contents); err != nil {
+		return state, err
 	}
 	// Re-read rather than trusting the write: a driver may accept ETHTOOL_SWOL
 	// and silently keep wake off, and a grant must not outrun the hardware.
@@ -140,7 +147,7 @@ func Disarm(ctx context.Context, mac string) (ArmState, error) {
 		return ArmState{}, nil
 	}
 	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
-	if err := ethtoolWOL(device, &info); err != nil {
+	if err := controlCard(device, &info); err != nil {
 		return ArmState{Device: device}, err
 	}
 	if info.Wolopts&unix.WAKE_MAGIC != 0 {
@@ -153,7 +160,7 @@ func Disarm(ctx context.Context, mac string) (ArmState, error) {
 
 func setWOL(device string, options uint32) error {
 	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_SWOL, Wolopts: options}
-	if err := ethtoolWOL(device, &info); err != nil {
+	if err := controlCard(device, &info); err != nil {
 		return fmt.Errorf("set wake on LAN for %s: %w", device, err)
 	}
 	return nil
@@ -218,23 +225,26 @@ func linkFileArms(mac string) (bool, error) {
 	return matchesMAC && wakesOnMagic, nil
 }
 
-// KeepsLinkFile reports whether Mesh's file already wakes this card after a
+// nextLinkFile returns nothing when Mesh's file already wakes this card after a
 // restart. It then stays as it is: once it is the active file, nothing else has
 // the card's NamePolicy, and without that the card gets another name.
-func KeepsLinkFile(mac string) bool {
+func nextLinkFile(ctx context.Context, mac, device string) ([]byte, error) {
 	arms, err := linkFileArms(mac)
-	return err == nil && arms
-}
-
-func writeLinkFile(ctx context.Context, mac, device string) error {
-	if KeepsLinkFile(mac) {
-		return reloadUdevRules(ctx)
+	if err != nil || arms {
+		return nil, err
 	}
 	inherited, err := inheritedLinkSettings(ctx, mac, device)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	contents := renderLinkFile(mac, inherited)
+	return renderLinkFile(mac, inherited), nil
+}
+
+// storeLinkFile leaves the file alone when there is nothing to write.
+func storeLinkFile(ctx context.Context, contents []byte) error {
+	if contents == nil {
+		return reloadUdevRules(ctx)
+	}
 	// 0755 root:root is what every distribution ships for this directory, and
 	// it normally already exists; tightening it here would be a surprise.
 	if err := os.MkdirAll(linkDir, 0o755); err != nil { //nolint:gosec // G301: standard permissions for /etc/systemd/network
@@ -274,6 +284,8 @@ func renderLinkFile(mac string, inherited []string) []byte {
 // the distribution's NamePolicy and rename the interface on the next boot.
 func inheritedLinkSettings(ctx context.Context, mac, device string) ([]string, error) {
 	path, err := currentLinkFile(ctx, device)
+	// No path is a normal answer: whoever wants the kernel's names masks
+	// 99-default.link. The card then has no naming policy to lose.
 	if err != nil || path == "" {
 		return nil, err
 	}

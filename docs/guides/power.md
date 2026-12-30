@@ -6,7 +6,8 @@ an awake Mesh peer on the PC's LAN.
 
 1. Enable Wake-on-LAN in the PC's firmware and operating system. Keep the NIC
    powered during sleep. Disable firmware ErP if it removes NIC standby power.
-   Mesh does not change firmware or NIC settings.
+   Mesh does not change firmware settings. `mesh wake allow` and `mesh wake deny`
+   turn the wake setting of the PC's wired NIC on and off.
 2. Start the current Mesh daemon on the PC and at least one machine that stays
    awake on its LAN. Update the clients and senders too.
 3. On the PC, run `mesh wake allow`. If Mesh reports no wired network, check its
