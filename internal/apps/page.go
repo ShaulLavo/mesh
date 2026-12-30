@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -99,8 +100,9 @@ func writeShow(ctx context.Context, directory string, sources []showSource, limi
 		return copier.site(ctx, directory, sources, page)
 	}
 	var sections strings.Builder
+	names := galleryNames(sources)
 	for i, source := range sources {
-		asset := fmt.Sprintf("%d-%s", i, source.name)
+		asset := names[i]
 		if err := copier.asset(ctx, source, filepath.Join(directory, asset)); err != nil {
 			return err
 		}
@@ -112,6 +114,36 @@ func writeShow(ctx context.Context, directory string, sources []showSource, limi
 		return fmt.Errorf("app: write gallery: %w", err)
 	}
 	return nil
+}
+
+// galleryNames keeps every name that is unique, so a page in the gallery still
+// finds the files it was selected with. The gallery itself is index.html, and a
+// staging directory can ignore case.
+func galleryNames(sources []showSource) []string {
+	uses := map[string]int{"index.html": 1}
+	for _, source := range sources {
+		uses[strings.ToLower(source.name)]++
+	}
+	names := make([]string, len(sources))
+	for i, source := range sources {
+		name := source.name
+		if uses[strings.ToLower(name)] > 1 {
+			name = numberedName(i, name, uses)
+		}
+		names[i] = name
+	}
+	return names
+}
+
+func numberedName(number int, name string, uses map[string]int) string {
+	for {
+		name = fmt.Sprintf("%d-%s", number, name)
+		key := strings.ToLower(name)
+		if uses[key] == 0 {
+			uses[key] = 1
+			return name
+		}
+	}
 }
 
 func showHTML(name string) bool {
@@ -138,32 +170,78 @@ func showPageWithAssets(sources []showSource, limit SizeLimit) (int, error) {
 	if page < 0 {
 		return -1, nil
 	}
-	content, err := readShowPage(sources[page].path, limit)
-	if err != nil {
+	complete, err := pageUsesAll(sources, page, limit)
+	if err != nil || !complete {
 		return -1, err
-	}
-	for i, source := range sources {
-		if i != page && !strings.Contains(string(content), source.name) {
-			return -1, nil
-		}
 	}
 	return page, nil
 }
 
-func readShowPage(file string, limit SizeLimit) ([]byte, error) {
-	f, err := os.Open(file) //nolint:gosec // Read the explicitly selected HTML file; size is bounded before staging.
+// pageUsesAll follows names from the page through the text assets it uses, such
+// as a font named only by a stylesheet.
+func pageUsesAll(sources []showSource, page int, limit SizeLimit) (bool, error) {
+	used := map[int]bool{page: true}
+	for pending := []int{page}; len(pending) > 0; pending = pending[1:] {
+		content, err := readShowText(sources[pending[0]].path, limit)
+		if err != nil {
+			return false, err
+		}
+		for i, source := range sources {
+			if used[i] || !content.mentions(source.name) {
+				continue
+			}
+			used[i] = true
+			if !source.dir && showText(source.name) {
+				pending = append(pending, i)
+			}
+		}
+	}
+	return len(used) == len(sources), nil
+}
+
+func showText(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".css", ".js", ".mjs", ".json", ".webmanifest", ".svg":
+		return true
+	default:
+		return false
+	}
+}
+
+// pageText is a text file as written and with its HTML and URL escapes decoded.
+type pageText struct{ raw, decoded string }
+
+var urlEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
+func newPageText(content []byte) pageText {
+	decoded := urlEscape.ReplaceAllStringFunc(html.UnescapeString(string(content)), func(escape string) string {
+		value, err := url.PathUnescape(escape)
+		if err != nil {
+			return escape
+		}
+		return value
+	})
+	return pageText{raw: string(content), decoded: decoded}
+}
+
+func (t pageText) mentions(name string) bool {
+	return strings.Contains(t.raw, name) || strings.Contains(t.decoded, name)
+}
+
+func readShowText(file string, limit SizeLimit) (pageText, error) {
+	f, err := os.Open(file) //nolint:gosec // Read the explicitly selected text file; size is bounded before staging.
 	if err != nil {
-		return nil, fmt.Errorf("app: open HTML page: %w", err)
+		return pageText{}, fmt.Errorf("app: open selected text file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(limit.Reader(f))
 	if err != nil {
-		return nil, fmt.Errorf("app: read HTML page: %w", err)
+		return pageText{}, fmt.Errorf("app: read selected text file: %w", err)
 	}
 	if limit.Exceeded(int64(len(data))) {
-		return nil, errSourceTooLarge
+		return pageText{}, errSourceTooLarge
 	}
-	return data, nil
+	return newPageText(data), nil
 }
 
 func (c *showCopy) site(ctx context.Context, directory string, sources []showSource, page int) error {
