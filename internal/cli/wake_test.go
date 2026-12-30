@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +18,11 @@ import (
 )
 
 func TestExplicitSessionIntentWakesAnUnavailableHost(t *testing.T) {
-	for _, args := range [][]string{{"pc", "--", "/bin/true"}, {"pc", "-r"}, {"7K3D"}} {
+	for _, args := range [][]string{
+		{"pc", "--", "/bin/true"}, {"pc", "-r"},
+		{"HOST_ID", "--", "/bin/true"}, {"HOST_ID", "-r"},
+		{"7K3D"},
+	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			testWakeSessionIntent(t, args)
 		})
@@ -27,8 +32,8 @@ func TestExplicitSessionIntentWakesAnUnavailableHost(t *testing.T) {
 func testWakeSessionIntent(t *testing.T, args []string) {
 	t.Helper()
 	host := setupCommandTestHost(t)
-	if len(args) > 0 && args[0] == "pc" {
-		args = append([]string(nil), args...)
+	args = slices.Clone(args)
+	if args[0] == "HOST_ID" {
 		args[0] = host.host.ID
 	}
 	saveWakeSessionCache(t, host)
@@ -277,17 +282,62 @@ func saveWakeSessionCache(t *testing.T, host *commandTestHost) {
 	}
 }
 
-func TestRetainedBareNameCannotWakeUnavailableDestination(t *testing.T) {
-	host := setupCommandTestHost(t)
+// sleepingHost answers only after a wake, under the name it owns by then.
+func sleepingHost(host *commandTestHost, answersAs string) (Dependencies, *int) {
 	wakes := 0
-	_, _, err := executeCommand(t, Dependencies{
-		DialControl: func(context.Context, HostRecord) (transport.Conn, error) {
-			return nil, errors.New("fixture unavailable")
+	dial := func(ctx context.Context, target HostRecord) (transport.Conn, error) {
+		if wakes == 0 {
+			return nil, errors.New("host unavailable")
+		}
+		return host.dial(ctx, target)
+	}
+	return Dependencies{
+		DialHost: dial, DialControl: dial,
+		Wake: func(context.Context, HostRecord) error {
+			wakes++
+			if host.host.MachineName != answersAs {
+				host.host.MachineName, host.host.NameRevision = answersAs, 2
+			}
+			return nil
 		},
-		Wake: func(context.Context, HostRecord) error { wakes++; return nil },
-	}, "wake", host.host.MachineName)
-	if err == nil || wakes != 0 {
-		t.Fatalf("unverified bare-name wake: %v, effects=%d", err, wakes)
+	}, &wakes
+}
+
+func TestMachineNameWakesItsStoredHost(t *testing.T) {
+	host := setupCommandTestHost(t)
+	dependencies, wakes := sleepingHost(host, "pc")
+	stdout, _, err := executeCommand(t, dependencies, "wake", "pc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *wakes != 1 || !strings.Contains(stdout, "woke pc") {
+		t.Fatalf("wake calls=%d, output=%q", *wakes, stdout)
+	}
+	if got := host.recorded(); len(got) != 1 || got[0] != protocol.TypeHostInfo {
+		t.Fatalf("events after waking = %v, want only the name check", got)
+	}
+}
+
+// The name a sleeping host was stored under may be outdated. Nothing beyond the
+// wake itself happens on a host that answers with another one.
+func TestWokenHostWithAnotherNameIsRefusedBeforeAnythingElse(t *testing.T) {
+	for _, args := range [][]string{{"wake", "pc"}, {"pc", "--", "/bin/true"}, {"pc", "-r"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			host := setupCommandTestHost(t)
+			dependencies, wakes := sleepingHost(host, "study")
+			stdout, _, err := executeCommand(t, dependencies, args...)
+			if err == nil || !strings.Contains(err.Error(), host.host.ID) {
+				t.Fatalf("error = %v, want a refusal that names the exact host ID", err)
+			}
+			if *wakes != 1 || strings.Contains(stdout, "woke") {
+				t.Fatalf("wake calls=%d, output=%q", *wakes, stdout)
+			}
+			for _, event := range host.recorded() {
+				if event != protocol.TypeHostInfo {
+					t.Fatalf("event %q reached a host with another name", event)
+				}
+			}
+		})
 	}
 }
 

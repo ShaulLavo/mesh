@@ -22,6 +22,10 @@ const sopassMax = 6
 // device. linkDir is a variable so tests need neither root nor a real /etc.
 var linkDir = "/etc/systemd/network"
 
+var vendorLinkDirs = []string{"/run/systemd/network", "/usr/local/lib/systemd/network", "/usr/lib/systemd/network"}
+
+var sysClassNet = "/sys/class/net"
+
 const linkFile = "90-mesh-wake.link"
 
 const linkHeader = `# Managed by Mesh. Written by "mesh wake allow", removed by "mesh wake deny".
