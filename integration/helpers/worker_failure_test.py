@@ -111,6 +111,8 @@ class RealWindowWorkerFailureTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, allowance)
         evidence, = fixture.root.glob("failure-worker-*.json")
         record = json.loads(evidence.read_text())
+        # A failed assertion below deletes the fixture, so its evidence goes out first.
+        print(json.dumps(record, sort_keys=True), flush=True)
         self.assertEqual(record["failure"], str(raised.exception))
         self.assertIsNone(record["unavailable"])
         self.assertEqual(record["child_at_arm"]["parent_pid"], record["worker"]["pid"])
@@ -124,7 +126,6 @@ class RealWindowWorkerFailureTest(unittest.TestCase):
         self.assertIn("fixture.worker_failure", output.getvalue())
         self.assertTrue(fixture.root.exists(), "failure incorrectly authorized state deletion")
         print("PASS: real kill timeout kept its exception and captured handler, child wait and PTY pump", flush=True)
-        print(json.dumps(record, sort_keys=True), flush=True)
 
 
 def main():
