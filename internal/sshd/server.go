@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -194,9 +195,15 @@ type normalizedConfig struct {
 	addr            netip.AddrPort
 	handler         SessionHandler
 	services        *serve.Registry
+	commands        *commandGroup
 }
 
-// Serve runs one locked SSH listener until ctx is done. Options may register
+// commandStopBudget bounds how long a stopping server waits for its commands.
+// They need hangupGrace; an unkillable one must not hold the daemon.
+const commandStopBudget = 3 * time.Second
+
+// Serve runs one locked SSH listener until ctx is done, and returns once the
+// commands it started have ended or commandStopBudget is over. Options may register
 // handlers and protocol extensions. Serve always owns the address, host key,
 // and authentication callbacks regardless of the supplied options.
 func Serve(ctx context.Context, cfg Config, opts ...charmssh.Option) error {
@@ -237,6 +244,11 @@ func Serve(ctx context.Context, cfg Config, opts ...charmssh.Option) error {
 		<-shutdownDone
 	}
 	closeErr := errors.Join(normalCloseError(bounded.Close()), normalCloseError(server.Close()))
+	// Closing the connections cancelled every command. The process may exit
+	// when Serve returns, and nothing else would end what is still running.
+	if !normalized.commands.stop(commandStopBudget) {
+		log.Printf("sshd: commands still ending after %s", commandStopBudget)
+	}
 	if ctx.Err() != nil {
 		return closeErr
 	}
@@ -275,7 +287,7 @@ func validateConfig(ctx context.Context, cfg Config) (normalizedConfig, error) {
 	if addr.Port() == 0 || addr.Addr().IsUnspecified() || addr.Addr().IsMulticast() {
 		return normalizedConfig{}, fmt.Errorf("sshd: listen address %q is not a concrete IP endpoint", cfg.Addr)
 	}
-	return normalizedConfig{hostKey: hostKey, authorizedKeys: authorizedKeys, scopeMembership: cfg.ScopeMembership, addr: addr, handler: cfg.Handler, services: cfg.Services}, nil
+	return normalizedConfig{hostKey: hostKey, authorizedKeys: authorizedKeys, scopeMembership: cfg.ScopeMembership, addr: addr, handler: cfg.Handler, services: cfg.Services, commands: &commandGroup{}}, nil
 }
 
 func newServer(cfg normalizedConfig, opts ...charmssh.Option) (*charmssh.Server, error) {
@@ -324,7 +336,7 @@ func newServer(cfg normalizedConfig, opts ...charmssh.Option) (*charmssh.Server,
 	if cfg.services != nil {
 		files = sshfs.New(cfg.services)
 	}
-	configureSessions(server, cfg.handler, handler, files)
+	configureSessions(server, cfg.handler, handler, files, cfg.commands)
 	return server, nil
 }
 

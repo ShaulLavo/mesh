@@ -27,7 +27,9 @@ assets: every other file is named in the page or in a stylesheet, script or othe
 text asset that the page uses. Any other selection becomes a gallery, which also
 shows files the page doesn't use. Files keep their names, so pages and their
 assets work in a gallery too. Only files that share a name, or that are named
-`index.html` like the gallery itself, get a number in front. Use a complete
+`index.html` like the gallery itself, get a number in front. So does a loose file
+named `_headers`: a gallery offers it as a download and doesn't apply its rules.
+Use a complete
 website directory for nested assets. Several HTML directories can also appear in
 a gallery.
 

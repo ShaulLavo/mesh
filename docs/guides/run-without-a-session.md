@@ -31,7 +31,9 @@ command has its own directory and environment.
 Use `-T` or `--no-pty` to force pipe mode when your runner allocates a terminal.
 Pipe mode keeps stdout and stderr separate and preserves their bytes. Closing
 stdin sends EOF; the command can continue producing output. Mesh drains output
-before returning the remote exit status.
+before returning the remote exit status. If the command ends but a process it
+started still holds the output open, Mesh waits for that process too, as `ssh`
+does. Redirect its output to leave it running in the background.
 
 Mesh passes command arguments directly, with no shell on the remote side. For pipes and other shell syntax, start a shell yourself:
 
@@ -44,7 +46,8 @@ pipe-mode call. The helper shares authenticated connections across CLI processes
 using the same state directory. Without the daemon, a new call connects directly.
 Commands use
 independent SSH channels. Cancelling one command closes its channel and remote
-process group. Sibling commands keep running. A failed command is never replayed.
+process group, even if the command has ended and only processes it started
+remain. The group gets SIGHUP, and SIGKILL half a second later. Sibling commands keep running. A failed command is never replayed.
 Future commands reconnect after a transport fails.
 Connection setup failures have a one-second cooldown. Mesh never retries a
 command whose launch may have reached the host.
@@ -79,7 +82,10 @@ and device grant revocation apply to both modes.
 
 Replacing the local Mesh binary or restarting the local daemon leaves a
 running outbound command connected. Restarting the destination daemon closes
-the SSH connection and cancels the remote command. If the connection ends
+the SSH connection and cancels the remote command: its process group gets
+SIGHUP, and SIGKILL half a second later, before the daemon exits. A shell opened
+with `mesh ssh` ends the same way. Your call reports that the SSH connection
+ended. Saved sessions keep running. If the connection ends
 before the result arrives, the command may already have made changes.
 Check the destination before running it again.
 
