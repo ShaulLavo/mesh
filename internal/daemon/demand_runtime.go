@@ -430,6 +430,7 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 	ref, err := r.prepareRuntimeStart(transition, service, cause)
 	if err != nil {
 		m.finishPhase()
+		r.markUnlaunched(ref)
 		r.runtimeFailedAdmission()
 		r.finishStart(transition, "", err, cause)
 		return
@@ -443,7 +444,9 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 	if err != nil {
 		var noStart *recovery.LaunchFailure
 		if errors.As(err, &noStart) {
-			_ = r.consumeRuntime(ref, ownedObservation{fate: sessionEnded})
+			if consumeErr := r.consumeRuntime(ref, ownedObservation{fate: sessionEnded}); consumeErr != nil {
+				r.markUnlaunched(ref)
+			}
 			err = demandFailure{summary: err.Error(), message: err.Error(), ended: true}
 		}
 	} else {
@@ -458,6 +461,43 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 	r.finishStart(transition, ref.ID, err, cause)
 	if err == nil {
 		m.sessions.pruneLabelled(m.ctx, service.Label(), ref.ID)
+	}
+}
+
+func (r *demandRoute) markUnlaunched(ref session.Reservation) {
+	// A start refused before it reserved anything adds no attempt, and must
+	// not hide one that is still waiting to be given back.
+	if ref == (session.Reservation{}) {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unlaunched = ref
+}
+
+// settleUnlaunched gives back an attempt no process was made for. Its record
+// can be saved after the start already failed, and no session will ever end to
+// clear it.
+func (r *demandRoute) settleUnlaunched() {
+	r.mu.Lock()
+	ref := r.unlaunched
+	r.mu.Unlock()
+	if ref == (session.Reservation{}) {
+		return
+	}
+	err := r.changeRuntime(func(record *storage.ServiceRuntime) error {
+		if record.Attempt != nil && record.Attempt.Reference == ref {
+			consumeRuntimeObservation(record, ownedObservation{fate: sessionEnded}, true, r.manager.now())
+		}
+		return nil
+	}, r.mirrorRuntimeSchedule)
+	if err != nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unlaunched == ref {
+		r.unlaunched = session.Reservation{}
 	}
 }
 

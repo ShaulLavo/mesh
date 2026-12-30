@@ -386,6 +386,8 @@ func TestRuntimeStartsAgainAfterItsStartCouldNotBeSaved(t *testing.T) {
 			if starts, _ := f.sessions.counts(); starts != 0 {
 				t.Fatalf("started %d before the record was saved", starts)
 			}
+			f.manager.supervise()
+			settleDemand(t, f.manager)
 			fault.heal()
 			f.manager.supervise()
 			settleDemand(t, f.manager)
