@@ -104,7 +104,7 @@ func reviewLockOpenCount(path string) int {
 
 func awaitReviewRecoveryLockOpen(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(demandHangLimit)
 	for reviewLockOpenCount(path) < 2 {
 		if time.Now().After(deadline) {
 			t.Fatal("real Recover did not open the automatic claim's lock inode")

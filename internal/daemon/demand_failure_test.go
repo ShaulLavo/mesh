@@ -63,7 +63,7 @@ func TestDemandFailedStartLogsOnceForWaitingRequests(t *testing.T) {
 	for range 2 {
 		select {
 		case <-waiting:
-		case <-time.After(2 * time.Second):
+		case <-time.After(demandHangLimit):
 			t.Fatal("request did not wait for the shared start")
 		}
 	}
@@ -80,7 +80,7 @@ func TestDemandFailedStartLogsOnceForWaitingRequests(t *testing.T) {
 				t.Error("waiting requests did not share a failure reference")
 			}
 			previousBody = body
-		case <-time.After(2 * time.Second):
+		case <-time.After(demandHangLimit):
 			t.Fatal("request did not receive the failed start")
 		}
 	}

@@ -172,7 +172,7 @@ func TestOwnedStopReachesAnUnpublishedWorker(t *testing.T) {
 	if err == nil || id != "7K3D" {
 		t.Fatalf("startLabelled = %q, %v; want 7K3D with a publication failure", id, err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), demandHangLimit)
 	defer cancel()
 	if err := lifecycle.stopSession(ctx, id); err != nil {
 		t.Fatalf("stopping unpublished worker %s: %v", id, err)
