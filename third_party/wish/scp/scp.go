@@ -142,7 +142,7 @@ func (e *FileEntry) Write(w io.Writer) error {
 	if _, err := w.Write(NULL); err != nil {
 		return fmt.Errorf("failed to write file: %q: %w", e.Filepath, err)
 	}
-	return awaitResponse(w)
+	return awaitContents(w)
 }
 
 // RootEntry is a root entry that can only have children.
