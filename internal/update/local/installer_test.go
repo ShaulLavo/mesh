@@ -1,6 +1,7 @@
 package local
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -24,11 +25,11 @@ func TestInstallLockedHelper(t *testing.T) {
 	t.Fatal(InstallLocked(args[0], args[1], "", os.Stdin, args[2:]))
 }
 
-// A shell that reads its script from a file can repeat the lines after a
-// background job. scripts/install.sh passes its script as such a file.
+// Bash that reads its script from a file repeats lines after a job with job
+// control. scripts/install.sh passes its script as such a file.
 func TestInstallLockedRunsEachLineOnce(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "script")
-	source := "step() { echo step; }\nstep &\nwait \"$!\"\n" + strings.Repeat("# padding\n", 200) + "printf '%s\\n' \"$@\"\n"
+	source := "run() { set -m; { cat /dev/null; echo step; } & set +m; wait \"$!\"; }\nrun\n" + strings.Repeat("# padding\n", 200) + "printf '%s\\n' \"$@\"\n"
 	if err := os.WriteFile(script, []byte(source), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +45,11 @@ func TestInstallLockedRunsEachLineOnce(t *testing.T) {
 	command := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInstallLockedHelper$") //nolint:gosec // this test binary
 	command.Env = append(os.Environ(), installLockedHelper+"="+string(args))
 	command.Stdin = input
-	output, err := command.CombinedOutput()
+	var problems bytes.Buffer
+	command.Stderr = &problems
+	output, err := command.Output()
 	if err != nil {
-		t.Fatalf("installer: %v\n%s", err, output)
+		t.Fatalf("installer: %v\n%s%s", err, output, &problems)
 	}
 	if want := "step\nfirst argument\n-second\n"; string(output) != want {
 		t.Fatalf("installer printed %q, want %q", output, want)

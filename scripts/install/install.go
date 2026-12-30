@@ -49,11 +49,10 @@ func Script(goos string) (string, bool) {
 // Command returns the command that runs an installer script for a Go
 // operating-system name.
 //
-// The shell gets the whole script as an argument. Bash 3.2, which macOS has,
-// repeats lines of a script it reads from a file on standard input after a
-// background job. The macOS installer runs its launchd step as such a job, with
-// job control. Its /bin/sh can be dash, which has no job control without a
-// terminal, but bash is always there.
+// The macOS installer runs its launchd step as a job with job control. Its
+// /bin/sh can be dash, which has none without a terminal, but bash is always
+// there. The shell gets the whole script as an argument, because bash repeats
+// lines after such a job when it reads the script from a file.
 func Command(goos, script string, args ...string) []string {
 	shell := []string{"/bin/sh"}
 	if goos == "darwin" {
