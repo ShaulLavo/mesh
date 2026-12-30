@@ -120,7 +120,7 @@ type adoptionCall struct {
 
 func beginAdoptionCall(t *testing.T, call func(context.Context) error) *adoptionCall {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), demandHangLimit)
 	result := &adoptionCall{done: make(chan struct{})}
 	t.Cleanup(func() {
 		cancel()

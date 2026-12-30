@@ -5,6 +5,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -70,6 +71,59 @@ func TestRecoveryLivenessClosedConnectionMeansInterrupted(t *testing.T) {
 	source, err := runtime.Inspect(context.Background(), "7K3D")
 	if err != nil || source.State != StateInterrupted {
 		t.Fatalf("closed worker connection = %+v %v", source, err)
+	}
+}
+
+// The boot a record names can be wrong while its worker runs, whether the
+// worker answers or not. A recovery must not start a second copy beside it.
+func TestRecoveryStartsNoCopyBesideAWorkerOfAnotherBoot(t *testing.T) {
+	for name, answer := range map[string]func(net.Conn){
+		"answering": func(conn net.Conn) {
+			_, _ = protocol.NewReader(conn).ReadFrame()
+			_ = protocol.NewWriter(conn).WriteControlMsg(protocol.Control{Type: protocol.TypeContained, SessionID: "7K3D",
+				ContainingSessions: []protocol.SessionIdentity{{HostID: "test-host", SessionID: "7K3D"}}})
+		},
+		"refusing": func(net.Conn) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runtime := recoveryListenerFixture(t, answer)
+			dir := filepath.Join(runtime.SessionsDir, "7K3D")
+			nameOtherBoot(t, dir)
+			startArguments(t, dir, "sleep 600 &\necho\nwait\n")
+			result, err := recovery.Recover(t.Context(), recovery.Config{SessionsDir: runtime.SessionsDir, HostID: runtime.HostID,
+				Runtime: runtime, BootID: BootID()}, recovery.Request{SessionID: "7K3D"})
+			if name == "answering" && (err != nil || !result.Existing || result.SessionID != "7K3D") {
+				t.Fatalf("recovery of an answering session = %+v %v, want the session itself", result, err)
+			}
+			if name == "refusing" && (err == nil || !strings.Contains(err.Error(), "may still run")) {
+				t.Fatalf("recovery beside a silent worker = %+v %v, want a refusal", result, err)
+			}
+			entries, err := os.ReadDir(runtime.SessionsDir)
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("recovery made a second session: %v %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestRecoveryAfterARebootFindsTheSessionInterrupted(t *testing.T) {
+	runtime := recoveryListenerFixture(t, func(net.Conn) {})
+	nameOtherBoot(t, filepath.Join(runtime.SessionsDir, "7K3D"))
+	source, err := runtime.Inspect(t.Context(), "7K3D")
+	if err != nil || source.State != StateInterrupted {
+		t.Fatalf("session of an earlier boot = %+v %v, want interrupted", source, err)
+	}
+}
+
+func nameOtherBoot(t *testing.T, dir string) {
+	t.Helper()
+	meta, err := ReadMeta(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.BootID = "an-earlier-boot"
+	if err := WriteMeta(dir, meta); err != nil {
+		t.Fatal(err)
 	}
 }
 
