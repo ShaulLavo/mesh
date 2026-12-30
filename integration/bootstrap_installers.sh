@@ -214,24 +214,24 @@ launch_state=$run_root/launchd-loaded
 darwin_source=$run_root/mesh-darwin-first
 cp "$MESH" "$darwin_source"
 darwin_first=$(env HOME="$darwin_home" PATH="$fake_bin:$PATH" FAKE_LAUNCH_STATE="$launch_state" \
-  sh "$darwin_installer" "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
+  bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
 grep -Fxq 'MESH_INSTALL_RESULT=configured' <<<"$darwin_first"
 
 darwin_source=$run_root/mesh-darwin-second
 cp "$MESH" "$darwin_source"
 darwin_second=$(env HOME="$darwin_home" PATH="$fake_bin:$PATH" FAKE_LAUNCH_STATE="$launch_state" \
-  sh "$darwin_installer" "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
+  bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
 grep -Fxq 'MESH_INSTALL_RESULT=unchanged' <<<"$darwin_second"
 
 rm -f "$darwin_home/.local/state/mesh/authorized_keys"
 darwin_skipped=$(env HOME="$darwin_home" PATH="$fake_bin:$PATH" FAKE_LAUNCH_STATE="$launch_state" \
-  sh "$darwin_installer" "" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
+  bash --posix -c "$(<"$darwin_installer")" mesh-installer "" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
 grep -Fxq 'MESH_INSTALL_RESULT=configured' <<<"$darwin_skipped"
 cmp -s "$MESH" "$darwin_home/.local/bin/mesh"
 assert_installer_grant "$darwin_home/.local/state/mesh/authorized_keys"
 
 if darwin_missing=$(env HOME="$run_root/darwin-missing-home" PATH="$fake_bin:$PATH" \
-    sh "$darwin_installer" "" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" 2>&1); then
+    bash --posix -c "$(<"$darwin_installer")" mesh-installer "" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" 2>&1); then
   echo 'FAIL: macOS installer accepted a skipped upload with no installed binary' >&2
   exit 1
 fi
@@ -258,7 +258,7 @@ cp "$MESH" "$darwin_source"
 if darwin_retry_output=$(env HOME="$darwin_retry_home" PATH="$fake_bin:$PATH" \
     FAKE_LAUNCH_STATE="$darwin_retry_state" FAKE_LAUNCH_FAIL_ON=bootout \
     FAKE_LAUNCH_FAIL_FILE="$darwin_fail_file" \
-    sh "$darwin_installer" "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" 2>&1); then
+    bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" 2>&1); then
   echo 'FAIL: macOS installer ignored a failed launchd replacement' >&2
   exit 1
 fi
@@ -270,7 +270,7 @@ cp "$MESH" "$darwin_source"
 darwin_retry=$(env HOME="$darwin_retry_home" PATH="$fake_bin:$PATH" \
   FAKE_LAUNCH_STATE="$darwin_retry_state" FAKE_LAUNCH_FAIL_ON=bootout \
   FAKE_LAUNCH_FAIL_FILE="$darwin_fail_file" \
-  sh "$darwin_installer" "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
+  bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
 grep -Fxq 'MESH_INSTALL_RESULT=configured' <<<"$darwin_retry"
 test ! -e "$darwin_retry_home/.local/state/mesh/activation.pending"
 
@@ -281,7 +281,7 @@ darwin_source=$run_root/mesh-darwin-transition-user
 cp "$MESH" "$darwin_source"
 env HOME="$transition_home" PATH="$fake_bin:$PATH" FAKE_LAUNCH_STATE="$transition_state" \
   FAKE_GUI_AVAILABLE=0 \
-  sh "$darwin_installer" "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" >/dev/null
+  bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" >/dev/null
 test -f "$transition_state.user"
 test ! -e "$transition_state.gui"
 
@@ -289,7 +289,7 @@ darwin_source=$run_root/mesh-darwin-transition-gui
 cp "$MESH" "$darwin_source"
 transition_result=$(env HOME="$transition_home" PATH="$fake_bin:$PATH" \
   FAKE_LAUNCH_STATE="$transition_state" FAKE_GUI_AVAILABLE=1 \
-  sh "$darwin_installer" "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
+  bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64")
 grep -Fxq 'MESH_INSTALL_RESULT=configured' <<<"$transition_result"
 test -f "$transition_state.gui"
 test ! -e "$transition_state.user"

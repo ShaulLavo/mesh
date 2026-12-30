@@ -1,4 +1,5 @@
 # Loads the Mesh launchd job for scripts/install.sh and scripts/install/darwin.sh.
+# install.Command runs it with bash in POSIX mode.
 # The caller defines activation_failed MESSAGE, which must exit,
 # mark_activation_pending, which sets activation_required to 1, and
 # clear_activation_pending.
@@ -27,7 +28,7 @@ bootout_service() {
 
 # A stopping daemon ends its `mesh ssh` commands before it exits. If the installer
 # is one of them, it dies after bootout and nobody runs bootstrap. A process group
-# of its own lets the switch finish. Its input is not the rest of this script.
+# of its own lets the switch finish.
 switch_launchd_job() {
 	set -m
 	(

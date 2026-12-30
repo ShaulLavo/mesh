@@ -3,15 +3,18 @@ package local
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 
+	installscript "github.com/shaul/mesh/scripts/install"
 	"golang.org/x/sys/unix"
 )
 
-// InstallLocked runs the shell installer with the same lock as the updater.
+// InstallLocked runs the shell installer it reads from script with the same lock as the updater.
 // Keeping the descriptor in the shell keeps it held even if its caller exits.
-func InstallLocked(binary, state, expected string, args []string) error {
+func InstallLocked(binary, state, expected string, script io.Reader, args []string) error {
 	if !filepath.IsAbs(binary) || filepath.Base(binary) != "mesh" || !filepath.IsAbs(state) {
 		return errors.New("Mesh installation requires absolute binary and state paths")
 	}
@@ -48,8 +51,12 @@ func InstallLocked(binary, state, expected string, args []string) error {
 	if _, err := unix.FcntlInt(lock.Fd(), unix.F_SETFD, 0); err != nil {
 		return fmt.Errorf("pass the Mesh installation lock: %w", err)
 	}
-	shell := append([]string{"/bin/sh", "-s", "--"}, args...)
-	if err := unix.Exec("/bin/sh", shell, os.Environ()); err != nil {
+	source, err := io.ReadAll(script)
+	if err != nil {
+		return fmt.Errorf("read the Mesh installer: %w", err)
+	}
+	command := installscript.Command(runtime.GOOS, string(source), args...)
+	if err := unix.Exec(command[0], command, os.Environ()); err != nil {
 		return fmt.Errorf("run the locked Mesh installer: %w", err)
 	}
 	return nil

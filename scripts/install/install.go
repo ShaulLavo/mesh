@@ -4,6 +4,7 @@ package install
 import (
 	_ "embed"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -43,6 +44,22 @@ func Script(goos string) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+// Command returns the command that runs an installer script for a Go
+// operating-system name.
+//
+// The shell gets the whole script as an argument. Bash 3.2, which macOS has,
+// repeats lines of a script it reads from a file on standard input after a
+// background job. The macOS installer runs its launchd step as such a job, with
+// job control. Its /bin/sh can be dash, which has no job control without a
+// terminal, but bash is always there.
+func Command(goos, script string, args ...string) []string {
+	shell := []string{"/bin/sh"}
+	if goos == "darwin" {
+		shell = []string{"/bin/bash", "--posix"}
+	}
+	return slices.Concat(shell, []string{"-c", script, "mesh-installer"}, args)
 }
 
 func serviceAsset(goos string) (string, bool) {
