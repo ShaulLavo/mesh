@@ -240,7 +240,8 @@ func (u *Updater) latest(ctx context.Context) (string, error) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(request)
 	if err != nil {
-		return "", fmt.Errorf("find the latest Mesh release: %w", err)
+		// The client quotes a malformed redirect address in full.
+		return "", fmt.Errorf("find the latest Mesh release: %.400v", err)
 	}
 	_ = response.Body.Close()
 	if response.StatusCode < 300 || response.StatusCode > 399 {
