@@ -24,8 +24,7 @@ func configureFixtureSource(u *Updater) {
 	if ip == nil || !ip.IsLoopback() || base.Path != "" || base.RawQuery != "" || base.Fragment != "" {
 		return
 	}
-	prefix := strings.TrimSuffix(base.String(), "/")
-	u.latestURL, u.assetBase = prefix+"/latest", prefix+"/download/"
+	u.releases = base.String()
 }
 
 func configureFixtureTiming(t *trialTiming) {
