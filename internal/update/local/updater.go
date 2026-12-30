@@ -3,13 +3,13 @@ package local
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,12 +17,9 @@ import (
 )
 
 const (
-	latestReleaseURL = "https://api.github.com/repos/" + Project + "/releases/latest"
-	downloadBaseURL  = "https://github.com/" + Project + "/releases/download/"
-	maxManifestSize  = 16 << 10
-	maxLatestSize    = 256 << 10
-	checkBudget      = 3 * time.Minute
-	pollInterval     = time.Hour
+	maxManifestSize = 16 << 10
+	checkBudget     = 3 * time.Minute
+	pollInterval    = time.Hour
 )
 
 type Updater struct {
@@ -32,8 +29,7 @@ type Updater struct {
 	key        ed25519.PublicKey
 	keyErr     error
 	http       *http.Client
-	latestURL  string
-	assetBase  string
+	releases   string
 	requests   chan struct{}
 
 	mu      sync.Mutex
@@ -85,8 +81,7 @@ func New(stateDir, executable string, build release.Build, ready func() bool) *U
 		stateDir:   stateDir,
 		build:      build,
 		http:       http.DefaultClient,
-		latestURL:  latestReleaseURL,
-		assetBase:  downloadBaseURL,
+		releases:   ReleaseBaseURL,
 		requests:   make(chan struct{}, 1),
 		ready:      ready,
 	}
@@ -208,7 +203,7 @@ func (u *Updater) checkLocked(ctx context.Context, lock *os.File) (bool, error) 
 	if order <= 0 || record.Tag == tag && (record.Result == rolledBack || record.Result == failed) {
 		return false, nil
 	}
-	url := u.assetBase + tag + "/"
+	url := u.releases + "/download/" + tag + "/"
 	manifest, err := u.fetchManifest(ctx, public, tag, url)
 	if err != nil {
 		return false, err
@@ -233,25 +228,36 @@ func TrustedKey() (ed25519.PublicKey, error) {
 	return key, nil
 }
 
-type latestRelease struct {
-	Tag        string `json:"tag_name"`
-	Draft      bool   `json:"draft"`
-	Prerelease bool   `json:"prerelease"`
-}
-
+// latest reads the newest tag from the redirect that GitHub's web address for
+// the latest release answers with. The GitHub API limits unauthenticated
+// requests per network address, so machines behind one address can use it up.
 func (u *Updater) latest(ctx context.Context) (string, error) {
-	data, err := u.downloadSmall(ctx, u.latestURL, maxLatestSize)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.releases+"/latest", nil)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("prepare latest Mesh release request: %w", err)
 	}
-	var latest latestRelease
-	if err := json.Unmarshal(data, &latest); err != nil {
-		return "", fmt.Errorf("decode latest GitHub release: %w", err)
+	client := *u.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response, err := client.Do(request)
+	if err != nil {
+		return "", fmt.Errorf("find the latest Mesh release: %w", err)
 	}
-	if latest.Draft || latest.Prerelease || !isStableTag(latest.Tag) {
-		return "", errors.New("GitHub latest release did not provide a stable Mesh tag")
+	_ = response.Body.Close()
+	if response.StatusCode < 300 || response.StatusCode > 399 {
+		return "", fmt.Errorf("find the latest Mesh release: GitHub answered HTTP %d", response.StatusCode)
 	}
-	return latest.Tag, nil
+	location, err := response.Location()
+	if err != nil {
+		return "", fmt.Errorf("find the latest Mesh release: %w", err)
+	}
+	if location.String() == u.releases {
+		return "", errors.New("GitHub has no published Mesh release")
+	}
+	tag, ok := strings.CutPrefix(location.String(), u.releases+"/tag/")
+	if !ok || !isStableTag(tag) {
+		return "", fmt.Errorf("GitHub redirected the latest Mesh release to %.200q, which is not a stable Mesh tag", location.Redacted())
+	}
+	return tag, nil
 }
 
 func (u *Updater) fetchManifest(ctx context.Context, public ed25519.PublicKey, tag, url string) (Manifest, error) {
@@ -283,6 +289,10 @@ func (u *Updater) get(ctx context.Context, url string) (*http.Response, error) {
 	response, err := u.http.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("download Mesh update: %w", err)
+	}
+	if response.StatusCode == http.StatusNotFound {
+		_ = response.Body.Close()
+		return nil, fmt.Errorf("download Mesh update %s: HTTP 404; the release may still be uploading its files", filepath.Base(request.URL.Path))
 	}
 	if response.StatusCode != http.StatusOK {
 		_ = response.Body.Close()

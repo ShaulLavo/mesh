@@ -101,6 +101,10 @@ def version_order(build):
     return tuple(map(int, build["version"][1:].split(".")))
 
 
+class Redirect(str):
+    """An absolute address the release origin redirects to."""
+
+
 class Origin(http.server.ThreadingHTTPServer):
     daemon_threads = False
 
@@ -124,6 +128,9 @@ class Origin(http.server.ThreadingHTTPServer):
         with self.lock:
             self.requests.append(path)
             if path == "/latest":
+                return Redirect(f"{self.url}/tag/{self.tag}")
+            if path == f"/tag/{self.tag}":
+                # The published bridge follows the redirect and decodes GitHub's API answer.
                 return json.dumps({"tag_name": self.tag, "draft": False, "prerelease": False}).encode()
             return self.assets.get(path)
 
@@ -142,6 +149,12 @@ class ReleaseRequest(http.server.BaseHTTPRequestHandler):
         value = self.server.response(self.path)
         if value is None:
             self.send_error(404)
+            return
+        if isinstance(value, Redirect):
+            self.send_response(302)
+            self.send_header("Location", value)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         if isinstance(value, Path):
             with value.open("rb") as stream:
