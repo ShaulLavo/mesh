@@ -49,7 +49,7 @@ def races(fixture):
     fixture.start_remote()
     daemon_socket = str(fixture.remote / "daemon.sock")
     response = round_trip(daemon_socket, {"type": "session.create", "requestId": "race-source",
-                          "command": [str(fixture.helpers / "window_shell.sh")], "cwd": str(fixture.root)})
+                          "command": [str(fixture.helpers / "slow_hangup.sh")], "cwd": str(fixture.root)})
     require(response.get("type") == "session.created", f"create failed: {response}")
     source = response["sessionId"]
     checkpoint = fixture.remote / "s" / source / "recovery.json"
