@@ -48,28 +48,13 @@ func RenameHost(ctx context.Context, host HostRecord, value string, dial HostDia
 	if err != nil {
 		return machinename.Claim{}, fmt.Errorf("normalize machine name: %w", err)
 	}
-	hosts, err := LoadHosts()
-	if err != nil {
-		return machinename.Claim{}, err
-	}
 	conn, info, err := openVerifiedHostInfo(ctx, host, dial)
 	if err != nil {
 		return machinename.Claim{}, err
 	}
 	defer conn.Close() //nolint:errcheck // control descriptor cleanup
-	owner, err := targetOwnerClaim(ctx, host, info)
-	if err != nil {
+	if err := refuseClaimedName(ctx, host, info, name); err != nil {
 		return machinename.Claim{}, err
-	}
-	owner, err = withStoredName(owner)
-	if err != nil {
-		return machinename.Claim{}, fmt.Errorf("check that %q isn't this machine's own name: %w", name, err)
-	}
-	hosts = withOwnerClaim(hosts, owner)
-	for _, other := range hosts {
-		if other.ID != host.ID && other.MachineName == name {
-			return machinename.Claim{}, fmt.Errorf("machine name %q is already claimed by %s; choose another name", name, other.ID)
-		}
 	}
 	if info.NameRevision == 0 {
 		return machinename.Claim{}, fmt.Errorf("destination %s has no naming declaration; update that destination", host.ID)
@@ -93,4 +78,27 @@ func RenameHost(ctx context.Context, host HostRecord, value string, dial HostDia
 		return machinename.Claim{}, fmt.Errorf("destination %s returned another name after rename", host.ID)
 	}
 	return claim, nil
+}
+
+// refuseClaimedName stops a rename to a name that another known machine, this
+// one included, already has.
+func refuseClaimedName(ctx context.Context, host HostRecord, info protocol.HostInfo, name string) error {
+	hosts, err := LoadHosts()
+	if err != nil {
+		return err
+	}
+	owner, err := targetOwnerClaim(ctx, host, info)
+	if err != nil {
+		return err
+	}
+	owner, err = withStoredName(owner)
+	if err != nil {
+		return fmt.Errorf("check that %q isn't this machine's own name: %w", name, err)
+	}
+	for _, other := range withOwnerClaim(hosts, owner) {
+		if other.ID != host.ID && other.MachineName == name {
+			return fmt.Errorf("machine name %q is already claimed by %s; choose another name", name, other.ID)
+		}
+	}
+	return nil
 }
