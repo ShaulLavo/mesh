@@ -16,9 +16,8 @@ var quickTrial = trialTiming{soak: 50 * time.Millisecond, sample: 5 * time.Milli
 func TestHealthyDaemonFinishesItsSoakAfterTheDeadline(t *testing.T) {
 	f := newUpdateFixture(t)
 	record := fixtureTrial(t, f.u, trial)
-	record.To = image(f.u.build)
 	record.allow(-time.Minute)
-	serveFixtureHealth(t, f.u.stateDir, f.u.build, true)
+	serveSuccessorHealth(t, f, record)
 	if reason := checkTrialHealth(f.u.stateDir, record, quickTrial); reason != "" {
 		t.Fatalf("a healthy daemon was refused: %s", reason)
 	}
@@ -31,9 +30,8 @@ func TestHealthyDaemonFinishesItsSoakAfterTheDeadline(t *testing.T) {
 func TestOnlyTheSameDaemonKeepsItsHealthyTime(t *testing.T) {
 	f := newUpdateFixture(t)
 	record := fixtureTrial(t, f.u, trial)
-	record.To = image(f.u.build)
 	record.Healthy = healthy{PID: os.Getpid() + 1, Since: awakeNow().Add(-time.Hour)}
-	serveFixtureHealth(t, f.u.stateDir, f.u.build, true)
+	serveSuccessorHealth(t, f, record)
 	start := awakeNow()
 	if reason := checkTrialHealth(f.u.stateDir, record, quickTrial); reason != "" {
 		t.Fatalf("a healthy daemon was refused: %s", reason)
@@ -91,13 +89,18 @@ func TestReplacedWatcherKeepsTheHealthyMinute(t *testing.T) {
 	record.To.Digest = installSuccessor(t, f)
 	record.allow(-time.Second)
 	record.Healthy = healthy{PID: os.Getpid(), Since: awakeNow().Add(-updateTiming().soak)}
-	build := f.u.build
-	build.Digest = record.To.Digest
-	serveFixtureHealth(t, f.u.stateDir, build, true)
+	serveSuccessorHealth(t, f, record)
 	replaceWatcher(t, f, record)
 	if status := Status(f.u.stateDir); status == nil || status.Result != committed {
 		t.Fatalf("trial result = %+v", status)
 	}
+}
+
+func serveSuccessorHealth(t *testing.T, f *updateFixture, record trialRecord) {
+	t.Helper()
+	build := f.u.build
+	build.Digest = record.To.Digest
+	serveFixtureHealth(t, f.u.stateDir, build, true)
 }
 
 func installSuccessor(t *testing.T, f *updateFixture) string {
