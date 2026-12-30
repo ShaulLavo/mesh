@@ -127,6 +127,9 @@ func TestUnsavedStartLeavesNoReservationBehind(t *testing.T) {
 			f.manager.Sync(nil)
 			settleDemand(t, f.manager)
 			f.supervise(t)
+			if launches := f.launches.Load(); launches != 0 {
+				t.Fatalf("the removed service started %d times", launches)
+			}
 			if left := f.sessionDirectories(t); len(left) != 0 {
 				t.Fatalf("session directories %v remain of a start that launched nothing", left)
 			}

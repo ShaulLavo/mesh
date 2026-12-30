@@ -278,6 +278,11 @@ func (m *demandManager) retireRoute(route *demandRoute) {
 		record, exists := route.runtimeRecord()
 		route.mu.Lock()
 		uninitialized := route.owned == ownsNothing && route.pending == nil && route.sessionID == "" && exists && record.Attempt != nil
+		if uninitialized {
+			// The lookup can find that the attempt is over. A kept route
+			// that is not yet marked would then start again.
+			route.removed, route.startRequested = true, false
+		}
 		route.mu.Unlock()
 		if uninitialized {
 			route.initRuntime()
