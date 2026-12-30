@@ -33,10 +33,8 @@ func TestMain(m *testing.M) {
 		runStartedWorkerFixture(os.Args[1:])
 		return
 	}
-	cleanupDomains := testdomains.Setup()
-	code := m.Run()
-	cleanupDomains()
-	os.Exit(code)
+	testdomains.Setup()
+	os.Exit(m.Run())
 }
 
 func runStartedWorkerFixture(args []string) {

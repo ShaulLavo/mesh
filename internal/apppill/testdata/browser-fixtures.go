@@ -20,8 +20,7 @@ func main() {
 }
 
 func fixtures() error {
-	cleanup := testdomains.Setup()
-	defer cleanup()
+	testdomains.Setup()
 	large := strings.Repeat("a", 300<<10)
 	documents := map[string]string{
 		"hoisted-csp": `<html><head><title>app</title></head><meta http-equiv="Content-Security-Policy" content="default-src 'self'"><body>app</body></html>`,
