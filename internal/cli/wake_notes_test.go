@@ -22,7 +22,7 @@ func TestPrivilegedWakeCommandOnlyConfiguresWhatItsNameSays(t *testing.T) {
 		spy := func(name string) func(context.Context, string) (wake.ArmState, error) {
 			return func(_ context.Context, mac string) (wake.ArmState, error) {
 				calls = append(calls, name+" "+mac)
-				return wake.ArmState{Device: "lan0", Armed: arm, Persisted: arm, Notes: []string{"Mesh left a file in place."}}, nil
+				return wake.ArmState{Device: "lan0", Armed: arm, Notes: []string{"Note: Mesh left a file in place."}}, nil
 			}
 		}
 		command := armWakeCommand(arm, nicControls{arm: spy("arm"), disarm: spy("disarm")})
@@ -36,7 +36,7 @@ func TestPrivilegedWakeCommandOnlyConfiguresWhatItsNameSays(t *testing.T) {
 		if want := []string{command.Name() + " c8:7f:54:56:f7:47"}; !slices.Equal(calls, want) {
 			t.Fatalf("calls = %q, want %q", calls, want)
 		}
-		if want := fmt.Sprintf("lan0 armed=%t persisted=%t\n", arm, arm); stdout.String() != want || stderr.String() != "Note: Mesh left a file in place.\n" {
+		if want := fmt.Sprintf("lan0 armed=%t\n", arm); stdout.String() != want || stderr.String() != "Note: Mesh left a file in place.\n" {
 			t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
 		}
 	}
@@ -66,7 +66,7 @@ func testWakeDenyTellsWhatIsLeft(t *testing.T, failure error) {
 	}()
 	stdout, stderr, err := executeCommand(t, Dependencies{
 		ArmWake: func(context.Context, io.Writer, bool) (wake.ArmState, bool, error) {
-			return wake.ArmState{Device: "lan0", Notes: []string{"Mesh left a file in place."}}, true, failure
+			return wake.ArmState{Device: "lan0", Notes: []string{"Note: Mesh left a file in place."}}, true, failure
 		},
 	}, "wake", "deny")
 	if !errors.Is(err, failure) {

@@ -9,7 +9,7 @@ import (
 )
 
 // macOS stores wake on magic packet in the power management settings, so
-// arming it is already durable and Persisted always tracks Armed.
+// arming it is already durable.
 func Inspect(ctx context.Context, mac string) (ArmState, error) {
 	device, err := deviceForMAC(mac)
 	if err != nil {
@@ -26,7 +26,6 @@ func Inspect(ctx context.Context, mac string) (ArmState, error) {
 	}
 	state.Supported = true
 	state.Armed = value != "0"
-	state.Persisted = state.Armed
 	return state, nil
 }
 

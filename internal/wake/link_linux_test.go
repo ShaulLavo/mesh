@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -39,10 +40,9 @@ type linkMachine struct {
 	*linkFiles
 	release int
 	// applied is the file systemd used for each card.
-	applied map[string]string
-	awake   map[string]bool
-	reloads int
-	// failures are what the next calls of reload and turnOff return.
+	applied     map[string]string
+	awake       map[string]bool
+	reloads     int
 	reloadFails error
 	stuck       string
 }
@@ -53,6 +53,7 @@ func newLinkMachine(t *testing.T) *linkMachine {
 	m := &linkMachine{release: 262}
 	m.linkFiles = &linkFiles{
 		dirs:     []string{root + "/etc", root + "/run", root + "/usr/local/lib", root + "/usr/lib"},
+		volatile: root + "/run",
 		version:  func(context.Context) (int, error) { return m.release, nil },
 		recorded: func(_ context.Context, card string) (string, error) { return m.applied[card], nil },
 		reload:   func(context.Context) error { m.reloads++; return m.reloadFails },
@@ -102,11 +103,16 @@ func (m *linkMachine) mustDeny(t *testing.T) string {
 	return strings.Join(notes, "\n")
 }
 
-func (m *linkMachine) requireLasts(t *testing.T, want bool) {
+// denyOpen runs a deny that has to fail, because Mesh can't tell the outcome.
+func (m *linkMachine) denyOpen(t *testing.T, files ...string) {
 	t.Helper()
-	lasts, err := m.lasts(t.Context(), testCard)
-	if err != nil || lasts != want {
-		t.Fatalf("lasts=%t, %v; want %t", lasts, err, want)
+	_, err := m.deny(t.Context(), testCard)
+	if err == nil {
+		t.Fatal("deny succeeded although another file has a say")
+	}
+	requireText(t, err.Error(), append(files, "can't tell whether it stays off", "Keep the other lines", "sudo ethtool lan0")...)
+	if m.awake[testCard] {
+		t.Fatal("the card still wakes now")
 	}
 }
 
@@ -160,211 +166,307 @@ func requireText(t *testing.T, text string, parts ...string) {
 	}
 }
 
-func TestWakingIsAddedToTheActiveLinkFile(t *testing.T) {
-	for _, release := range []int{dropInVersion, 262} {
-		m := newLinkMachine(t)
-		m.release = release
-		m.requireLasts(t, false)
-		for range 2 {
-			if notes := m.mustAllow(t); notes != "" {
-				t.Fatalf("notes = %q, want none", notes)
-			}
-			m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents})
-			m.requireLasts(t, true)
+func TestTheSettingIsStoredBesideTheActiveLinkFile(t *testing.T) {
+	m := newLinkMachine(t)
+	for run := 1; run <= 2; run++ {
+		if notes := m.mustAllow(t); notes != "" || m.reloads != run {
+			t.Fatalf("notes=%q reloads=%d, want none and %d", notes, m.reloads, run)
 		}
-		for range 2 {
-			if notes := m.mustDeny(t); notes != "" {
-				t.Fatalf("notes = %q, want none", notes)
-			}
-			m.requireFiles(t, map[string]string{})
-			m.requireLasts(t, false)
+		m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents})
+	}
+	for range 2 {
+		if notes := m.mustDeny(t); notes != "" {
+			t.Fatalf("notes = %q, want none", notes)
 		}
-		if m.awake[testCard] {
-			t.Fatal("the card still wakes after deny")
-		}
+		m.requireFiles(t, map[string]string{})
+	}
+	if m.awake[testCard] {
+		t.Fatal("the card still wakes after deny")
 	}
 }
 
-// The name of a card must never depend on what Mesh writes.
 func TestDropInsHoldOnlyTheWakeSetting(t *testing.T) {
 	for contents, want := range map[string]string{wakeOnContents: "WakeOnLan=magic", wakeOffContents: "WakeOnLan=off"} {
-		lines := slices.DeleteFunc(logicalLines(contents), func(line string) bool { return line == "" })
+		var lines []string
+		for line := range strings.Lines(contents) {
+			if line = strings.TrimSpace(line); line != "" && line[0] != '#' {
+				lines = append(lines, line)
+			}
+		}
 		if !slices.Equal(lines, []string{"[Link]", want}) {
 			t.Errorf("drop-in settings = %q, want only %q", lines, want)
 		}
 	}
 }
 
-func TestNothingIsWrittenWhereADropInCannotWork(t *testing.T) {
+func TestNothingIsStoredWhereADropInCannotWork(t *testing.T) {
 	for _, test := range []struct {
 		name    string
 		prepare func(*linkMachine)
 		want    string
 	}{
 		{"old systemd", func(m *linkMachine) { m.release = 247 }, "needs systemd 248 or newer; this machine has 247"},
-		{"no link file", func(m *linkMachine) { m.applied[testCard] = "" }, "no systemd .link file applies to lan0"},
+		{"no link file", func(m *linkMachine) { m.applied[testCard] = "" }, "no systemd .link file applies to it"},
 		{"removed since", func(m *linkMachine) { m.applied[testCard] = m.oldPath() }, "Restart this machine and run mesh wake allow again"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			m := newLinkMachine(t)
 			test.prepare(m)
-			requireText(t, m.mustAllow(t), test.want)
-			m.requireFiles(t, map[string]string{})
-			m.requireLasts(t, false)
-		})
-	}
-}
-
-// Mesh can't know what name a card gets without the old file, so the file stays
-// in every case, whatever it holds.
-func TestTheOldFileIsNeverChanged(t *testing.T) {
-	for name, contents := range map[string]string{
-		"as written": emptiedLinkFile,
-		"edited":     emptiedLinkFile + "NamePolicy=\nName=lan0\nWakeOnLanPassword=00:11:22:33:44:55\n",
-	} {
-		t.Run(name, func(t *testing.T) {
-			m := newLinkMachine(t)
-			m.withOldFile(t, contents)
-			notes := m.mustAllow(t)
-			requireText(t, notes, m.oldPath(), "could get another name", "reach this machine another way", "run mesh wake allow again")
-			if strings.Contains(notes, "00:11") {
-				t.Fatalf("notes = %q show the wake password", notes)
-			}
-			m.requireFiles(t, map[string]string{oldLinkFile: contents})
-			m.requireLasts(t, true)
-
-			for range 2 {
-				m.mustDeny(t)
-				m.requireFiles(t, map[string]string{oldLinkFile: contents, oldDropIn: wakeOffContents})
-				m.requireLasts(t, false)
-			}
-			for range 2 {
-				m.mustAllow(t)
-				m.requireFiles(t, map[string]string{oldLinkFile: contents, oldDropIn: wakeOnContents})
-				m.requireLasts(t, true)
-			}
+			requireText(t, m.mustAllow(t), "Warning: waking on lan0 ends with the next restart", test.want)
 			m.mustDeny(t)
-			m.requireFiles(t, map[string]string{oldLinkFile: contents, oldDropIn: wakeOffContents})
+			m.requireFiles(t, map[string]string{})
 		})
 	}
 }
 
-// After the user removed the old file, its drop-in has no purpose any more.
-func TestDenyRemovesTheDropInOfAnOldFileThatIsGone(t *testing.T) {
-	m := newLinkMachine(t)
-	m.write(t, 0, oldDropIn, wakeOffContents)
-	m.mustDeny(t)
-	m.requireFiles(t, map[string]string{})
-}
-
-// systemd before 248 reads the old file, but no drop-in beside it.
-func TestDenyFailsWhereTheOldFileCannotBeOverridden(t *testing.T) {
-	m := newLinkMachine(t)
-	m.release = 247
-	m.withOldFile(t, emptiedLinkFile)
-	m.mustAllow(t)
-	m.requireLasts(t, true)
-	_, err := m.deny(t.Context(), testCard)
-	if err == nil {
-		t.Fatal("deny succeeded although waking comes back")
-	}
-	requireText(t, err.Error(), "comes back at the next restart", m.oldPath(), "WakeOnLan=magic")
-	m.requireFiles(t, map[string]string{oldLinkFile: emptiedLinkFile})
-	if m.awake[testCard] {
-		t.Fatal("the card still wakes now")
-	}
-}
-
-func TestFilesUnderMeshsNameThatMeshDidNotWriteStay(t *testing.T) {
-	const names = "[Link]\nNamePolicy=\nName=lan0\n"
+// Whatever another file says about waking, Mesh names it and doesn't guess.
+func TestAnotherFileWithASayLeavesTheAnswerOpen(t *testing.T) {
 	for _, test := range []struct {
-		name, contents       string
-		allowFails, wakesNow bool
+		name, file, contents string
+		dir                  int
 	}{
-		{"edited, waking on", names + "WakeOnLan=magic\n", false, true},
-		{"edited, waking not set", names, true, false},
-		{"empty", "", true, false},
-		{"mask", "-> /dev/null", true, false},
+		{"off", stockName + ".d/99-local.conf", "[Link]\nWakeOnLan=off\n", 0},
+		{"on", stockName + ".d/10-local.conf", "[Link]\nWakeOnLan=magic\n", 0},
+		{"another mode", stockName + ".d/99-local.conf", "[Link]\nWakeOnLan=phy\n", 2},
+		{"password", stockName + ".d/99-local.conf", "[Link]\nWakeOnLanPassword=00:11:22:33:44:55\n", 3},
+		{"link file", stockName, stockLinkFile + "WakeOnLan=off\n", 0},
+		{"gone after a restart", stockName + ".d/50-now.conf", "[Link]\nMTUBytes=1500\n", 1},
+		{"link file gone after a restart", stockName, stockLinkFile, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			m := newLinkMachine(t)
-			path := filepath.Join(m.dirs[0], stockDropIn)
-			m.write(t, 0, stockDropIn, test.contents)
-			if target, link := strings.CutPrefix(test.contents, "-> "); link {
-				if err := errors.Join(os.Remove(path), os.Symlink(target, path)); err != nil {
-					t.Fatal(err)
+			m.applied["lan1"], m.awake["lan1"] = m.applied[testCard], true
+			m.write(t, test.dir, test.file, test.contents)
+			path := filepath.Join(m.dirs[test.dir], test.file)
+			theirs := map[string]string{}
+			if test.dir == 0 {
+				theirs[test.file] = test.contents
+			}
+			with := func(contents string) map[string]string {
+				files := maps.Clone(theirs)
+				files[stockDropIn] = contents
+				return files
+			}
+			for range 2 {
+				notes := m.mustAllow(t)
+				requireText(t, notes, "Warning: waking is on now, but Mesh can't tell whether it is on for lan0, lan1 after a restart", path, "sudo ethtool lan0")
+				if strings.Contains(notes, "also applies") || strings.Contains(notes, "00:11") {
+					t.Fatalf("notes = %q promise something or show a password", notes)
 				}
+				m.requireFiles(t, with(wakeOnContents))
 			}
-			before := map[string]string{stockDropIn: test.contents}
-
-			notes, err := m.allow(t.Context(), testCard)
-			if test.allowFails != (err != nil) {
-				t.Fatalf("allow = %v, want failure=%t", err, test.allowFails)
+			for range 2 {
+				m.denyOpen(t, path)
+				m.requireFiles(t, with(wakeOffContents))
 			}
-			requireText(t, fmt.Sprint(notes, err), "Mesh left "+path)
-			m.requireFiles(t, before)
-			m.requireLasts(t, test.wakesNow)
-
-			notes, err = m.deny(t.Context(), testCard)
-			if test.wakesNow != (err != nil) {
-				t.Fatalf("deny = %v, want failure=%t", err, test.wakesNow)
+			if m.awake["lan1"] {
+				t.Fatal("the other card of the file still wakes")
 			}
-			requireText(t, fmt.Sprint(notes, err), "Mesh left "+path)
-			m.requireFiles(t, before)
+			// Once nothing else has a say, Mesh's file has no purpose either.
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			m.mustDeny(t)
+			m.requireFiles(t, map[string]string{})
 		})
 	}
 }
 
-func TestALaterDropInThatWinsIsNamed(t *testing.T) {
-	for _, release := range []int{dropInVersion, 255, 262} {
-		for dir := range 4 {
-			m := newLinkMachine(t)
-			m.release = release
-			m.write(t, dir, stockName+".d/99-local.conf", "[Link]\nWakeOnLan=off\n")
-			requireText(t, m.mustAllow(t), "off again after a restart", filepath.Join(m.dirs[dir], stockName+".d/99-local.conf"))
-			m.requireLasts(t, false)
+// The card's name can depend on the old file, so it stays, whatever it holds.
+func TestTheOldFileIsNeverChanged(t *testing.T) {
+	for _, release := range []int{247, 262} {
+		m := newLinkMachine(t)
+		m.release = release
+		contents := emptiedLinkFile + "NamePolicy=\nName=lan0\nWakeOnLanPassword=00:11:22:33:44:55\n"
+		m.withOldFile(t, contents)
+		notes := m.mustAllow(t)
+		requireText(t, notes, m.oldPath()+".d", "can't tell whether", "the name lan0 can depend on it", "reach this machine another way", "look at its other settings")
+		if strings.Contains(notes, "00:11") {
+			t.Fatalf("notes = %q show the wake password", notes)
 		}
+		want := map[string]string{oldLinkFile: contents}
+		if release >= dropInVersion {
+			want[oldDropIn] = wakeOnContents
+		}
+		m.requireFiles(t, want)
+		want[oldDropIn] = wakeOffContents
+		for range 2 {
+			m.denyOpen(t, m.oldPath())
+			m.requireFiles(t, want)
+		}
+		// The way out that the message names.
+		without := strings.ReplaceAll(strings.ReplaceAll(contents, "WakeOnLan=magic\n", ""), "WakeOnLanPassword=00:11:22:33:44:55\n", "")
+		writeFixture(t, m.oldPath(), without)
+		m.mustDeny(t)
+		m.requireFiles(t, map[string]string{oldLinkFile: without})
 	}
-	m := newLinkMachine(t)
-	m.write(t, 1, stockName+".d/99-local.conf", "[Link]\nWakeOnLan=magic\n")
-	requireText(t, m.mustDeny(t), "comes back at the next restart", "99-local.conf turns it on")
-	m.requireLasts(t, true)
 }
 
-func TestOtherCardsOfTheSameFile(t *testing.T) {
+// A file under the name of Mesh's drop-in would be overwritten or hidden.
+func TestAForeignFileUnderMeshsNameStopsMesh(t *testing.T) {
+	const names = "[Link]\nNamePolicy=\nName=lan0\n"
+	for _, test := range []struct {
+		name, contents string
+		denyFails      bool
+	}{
+		{"with waking", names + "WakeOnLan=magic\n", true},
+		{"without waking", names, false},
+		{"empty", "", false},
+		{"mask", "-> /dev/null", false},
+		{"dangling link", "-> /nowhere", false},
+	} {
+		for dir := range 4 {
+			t.Run(fmt.Sprintf("%s in %d", test.name, dir), func(t *testing.T) {
+				m := newLinkMachine(t)
+				path := filepath.Join(m.dirs[dir], stockDropIn)
+				m.write(t, dir, stockDropIn, test.contents)
+				if target, link := strings.CutPrefix(test.contents, "-> "); link {
+					if err := errors.Join(os.Remove(path), os.Symlink(target, path)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := map[string]string{}
+				if dir == 0 {
+					before[stockDropIn] = test.contents
+				}
+				requireText(t, m.mustAllow(t), "Mesh changed nothing for "+stockName, path, "can't tell whether")
+				m.requireFiles(t, before)
+				notes, err := m.deny(t.Context(), testCard)
+				if want := test.denyFails || dir == 1; want != (err != nil) {
+					t.Fatalf("deny = %v, want failure=%t", err, want)
+				}
+				requireText(t, strings.Join(notes, "\n"), "Mesh changed nothing for "+stockName, path)
+				m.requireFiles(t, before)
+			})
+		}
+	}
+}
+
+// Removing Mesh's file would uncover one that was installed under it since.
+func TestAForeignFileUnderneathKeepsMeshsFileInPlace(t *testing.T) {
+	m := newLinkMachine(t)
+	m.mustAllow(t)
+	m.write(t, 3, stockDropIn, "[Link]\nName=lan9\n")
+	m.denyOpen(t, filepath.Join(m.dirs[0], stockDropIn))
+	m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents})
+}
+
+func TestALinkedDropInDirectoryStopsMesh(t *testing.T) {
+	m := newLinkMachine(t)
+	target := t.TempDir()
+	linked := filepath.Join(m.dirs[0], stockName+".d")
+	if err := errors.Join(os.MkdirAll(m.dirs[0], 0o700), os.Symlink(target, linked)); err != nil {
+		t.Fatal(err)
+	}
+	requireText(t, m.mustAllow(t), "Mesh changed nothing for "+stockName, linked)
+	m.mustDeny(t)
+	if entries, err := os.ReadDir(target); err != nil || len(entries) != 0 {
+		t.Fatalf("linked directory holds %v, %v; want nothing", entries, err)
+	}
+}
+
+func TestASaveWhileMeshWorksIsKept(t *testing.T) {
+	const saved = "[Link]\nNamePolicy=\nName=lan0\n"
+	want := map[string]string{stockDropIn: saved}
+	save := func(t *testing.T, m *linkMachine) func() {
+		return func() { m.write(t, 0, stockDropIn, saved) }
+	}
+	t.Run("allow", func(t *testing.T) {
+		m := newLinkMachine(t)
+		cards, once := m.cards, sync.OnceFunc(save(t, m))
+		m.cards = func() ([]string, error) { once(); return cards() }
+		_, err := m.allow(t.Context(), testCard)
+		if err == nil {
+			t.Fatal("allow hid that it stored nothing")
+		}
+		requireText(t, err.Error(), "changed while Mesh was working")
+		m.requireFiles(t, want)
+	})
+	t.Run("deny", func(t *testing.T) {
+		m := newLinkMachine(t)
+		m.mustAllow(t)
+		once := sync.OnceFunc(save(t, m))
+		m.turnOff = func(string) error { once(); return nil }
+		_, err := m.deny(t.Context(), testCard)
+		if err == nil {
+			t.Fatal("deny hid that it removed nothing")
+		}
+		requireText(t, err.Error(), "changed while Mesh was working")
+		m.requireFiles(t, want)
+	})
+}
+
+func TestAFileIsNeverReplaced(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "from"), filepath.Join(dir, "to")
+	writeFixture(t, from, "new")
+	writeFixture(t, to, "theirs")
+	if err := moveTo(from, to); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("move = %v, want a refusal", err)
+	}
+	if err := putBack(from, to); err == nil || !strings.Contains(err.Error(), from) {
+		t.Fatalf("put back = %v, want the place of the kept file", err)
+	}
+	for path, want := range map[string]string{from: "new", to: "theirs"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want { //nolint:gosec // the test's own temporary directory
+			t.Fatalf("%s = %q, %v; want %q", path, got, err, want)
+		}
+	}
+}
+
+func TestEveryCardOfTheFileIsTurnedOff(t *testing.T) {
 	m := newLinkMachine(t)
 	for _, card := range []string{"lan1", "lan2"} {
 		m.applied[card], m.awake[card] = m.applied[testCard], true
 	}
 	m.applied["lan3"], m.awake["lan3"] = "/usr/lib/systemd/network/10-other.link", true
-	requireText(t, m.mustAllow(t), "waking is also on for lan1, lan2")
+	requireText(t, m.mustAllow(t), "the setting also applies to lan1, lan2")
 
-	// A card that fails doesn't stop the others, and the next run knows it still.
+	// A card that stays on doesn't stop the others, and the next run knows it.
 	m.stuck = "lan1"
-	if _, err := m.deny(t.Context(), testCard); err == nil {
-		t.Fatal("deny succeeded with a card that still wakes")
+	_, err := m.deny(t.Context(), testCard)
+	if err == nil || !strings.Contains(err.Error(), "lan1 still wakes") {
+		t.Fatalf("deny = %v, want the card that still wakes", err)
 	}
-	if m.awake["lan2"] || m.awake[testCard] {
-		t.Fatalf("cards that wake = %v, want only the failed one", m.awake)
-	}
-	m.stuck = ""
-	m.reloadFails = errors.New("udev didn't answer")
-	if _, err := m.deny(t.Context(), testCard); err == nil {
-		t.Fatal("deny hid the failed reload")
-	}
-	if want := map[string]bool{testCard: false, "lan1": false, "lan2": false, "lan3": true}; !maps.Equal(m.awake, want) {
+	m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents})
+	if want := map[string]bool{testCard: false, "lan1": true, "lan2": false, "lan3": true}; !maps.Equal(m.awake, want) {
 		t.Fatalf("cards that wake = %v, want %v", m.awake, want)
 	}
-	m.reloadFails, m.reloads = nil, 0
-	m.mustDeny(t)
-	if m.reloads != 1 {
-		t.Fatalf("the repeated deny reloaded %d times, want 1", m.reloads)
-	}
+	m.stuck = ""
+	requireText(t, m.mustDeny(t), "also turns waking off for lan1, lan2")
 	m.requireFiles(t, map[string]string{})
 }
 
+func TestAFailedReloadIsRepeatedByTheNextRun(t *testing.T) {
+	failing := errors.New("udev didn't answer")
+	run := func(t *testing.T, m *linkMachine, command func(context.Context, string) ([]string, error), card string) {
+		t.Helper()
+		m.reloadFails = failing
+		if _, err := command(t.Context(), card); !errors.Is(err, failing) {
+			t.Fatalf("error = %v, want the failed reload", err)
+		}
+		// Without a wired card in use, the command line asks this first.
+		if !m.leftSettings() {
+			t.Fatal("nothing shows that a run is still to be repeated")
+		}
+		m.reloadFails, m.reloads = nil, 0
+		_, _ = command(t.Context(), card)
+		if m.reloads != 1 {
+			t.Fatalf("the next run reloaded %d times, want 1", m.reloads)
+		}
+	}
+	m := newLinkMachine(t)
+	run(t, m, m.allow, testCard)
+	m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents})
+	run(t, m, m.deny, "")
+	m.requireFiles(t, map[string]string{})
+	m.withOldFile(t, emptiedLinkFile)
+	run(t, m, m.deny, "")
+	m.requireFiles(t, map[string]string{oldLinkFile: emptiedLinkFile, oldDropIn: wakeOffContents})
+}
+
 // The wired card may be unplugged or not in use when permission is taken back.
-func TestDenyWithoutAKnownCardTakesBackWhatLasts(t *testing.T) {
+func TestDenyWithoutAKnownCardTakesBackWhatWasStored(t *testing.T) {
 	m := newLinkMachine(t)
 	if m.leftSettings() {
 		t.Fatal("settings are left before anything was written")
@@ -379,52 +481,4 @@ func TestDenyWithoutAKnownCardTakesBackWhatLasts(t *testing.T) {
 	if m.awake[testCard] || m.leftSettings() {
 		t.Fatalf("wakes=%t left=%t, want neither", m.awake[testCard], m.leftSettings())
 	}
-	m.withOldFile(t, emptiedLinkFile)
-	if !m.leftSettings() {
-		t.Fatal("the old file doesn't count as left")
-	}
-	if _, err := m.deny(t.Context(), ""); err != nil {
-		t.Fatal(err)
-	}
-	m.requireLasts(t, false)
-	if m.leftSettings() {
-		t.Fatal("the overridden old file still counts as left")
-	}
-}
-
-func TestLinkSettingIsReadAsSystemdReadsIt(t *testing.T) {
-	for _, test := range []struct {
-		name, contents string
-		before, want   bool
-	}{
-		{"on", "[Link]\nWakeOnLan=magic\n", false, true},
-		{"one of several", "[Link]\n WakeOnLan = phy magic \n", false, true},
-		{"another mode adds up", "[Link]\nWakeOnLan=phy\n", true, true},
-		{"another mode alone", "[Link]\nWakeOnLan=phy\n", false, false},
-		{"off", "[Link]\nWakeOnLan=off\n", true, false},
-		{"empty", "[Link]\nWakeOnLan=\n", true, false},
-		{"last line decides", "[Link]\nWakeOnLan=magic\nWakeOnLan=off\n", false, false},
-		{"other section", "[Match]\nWakeOnLan=magic\n", false, false},
-		{"comment", "[Link]\n#WakeOnLan=magic\n; WakeOnLan=magic\n", false, false},
-		{"continued", "[Link]\nWakeOnLan=phy \\\n# comment\n  magic\n", false, true},
-		{"continued into the next setting", "[Link]\nName=a \\\nWakeOnLan=off\n", true, true},
-		{"continued at the end", "[Link]\nWakeOnLan=magic \\", false, true},
-		{"byte order mark", "\ufeff[Link]\nWakeOnLan=magic\n", false, true},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := wakeValue(test.contents, test.before); got != test.want {
-				t.Fatalf("on = %t, want %t", got, test.want)
-			}
-		})
-	}
-}
-
-func TestADropInHidesTheSameNameInLaterDirectories(t *testing.T) {
-	m := newLinkMachine(t)
-	m.write(t, 3, stockName+".d/99-vendor.conf", "[Link]\nWakeOnLan=off\n")
-	m.write(t, 3, stockName+".d/.hidden.conf", "[Link]\nWakeOnLan=off\n")
-	m.mustAllow(t)
-	m.requireLasts(t, false)
-	m.write(t, 1, stockName+".d/99-vendor.conf", "")
-	m.requireLasts(t, true)
 }

@@ -44,10 +44,6 @@ func Inspect(ctx context.Context, mac string) (ArmState, error) {
 	state.Supported = info.Supported&unix.WAKE_MAGIC != 0
 	state.Armed = info.Wolopts&unix.WAKE_MAGIC != 0
 	state.Firmware = firmwareWakeState(device)
-	state.Persisted, err = systemLinkFiles().lasts(ctx, device)
-	if err != nil {
-		return state, err
-	}
 	return state, nil
 }
 
@@ -82,7 +78,7 @@ func parseACPIWakeup(contents []byte, slot string) string {
 	return ""
 }
 
-// Arm turns on wake for magic packets and makes it survive a reboot. It is
+// Arm turns on wake for magic packets and stores it for restarts. It is
 // idempotent, so callers may run it on every "wake allow".
 func Arm(ctx context.Context, mac string) (ArmState, error) {
 	state, err := Inspect(ctx, mac)
@@ -116,7 +112,7 @@ func Arm(ctx context.Context, mac string) (ArmState, error) {
 
 // Disarm reverses Arm, also for the other cards Arm reached. It is safe to run
 // twice. Without a card that has this MAC, or without a MAC, it still takes back
-// what lasts across restarts.
+// what Arm stored for restarts.
 func Disarm(ctx context.Context, mac string) (ArmState, error) {
 	device, missing := deviceForMAC(mac)
 	notes, err := systemLinkFiles().deny(ctx, device)
@@ -129,17 +125,30 @@ func Disarm(ctx context.Context, mac string) (ArmState, error) {
 	return state, err
 }
 
-// clearWOL leaves a card without wake support alone.
+// clearWOL leaves a card without wake support alone. It reads the card again,
+// because a driver may accept the request and keep waking on.
 func clearWOL(device string) error {
-	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
-	err := ethtoolWOL(device, &info)
-	if errors.Is(err, ErrArmUnsupported) || err == nil && info.Wolopts&unix.WAKE_MAGIC == 0 {
-		return nil
-	}
-	if err != nil {
+	on, modes, err := wakesOnMagic(device)
+	if err != nil || !on {
 		return err
 	}
-	return setWOL(device, info.Wolopts&^unix.WAKE_MAGIC)
+	if err := setWOL(device, modes&^unix.WAKE_MAGIC); err != nil {
+		return err
+	}
+	on, _, err = wakesOnMagic(device)
+	if err == nil && on {
+		return errors.New("the driver kept wake on magic packet on")
+	}
+	return err
+}
+
+func wakesOnMagic(device string) (on bool, modes uint32, err error) {
+	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
+	err = ethtoolWOL(device, &info)
+	if errors.Is(err, ErrArmUnsupported) {
+		return false, 0, nil
+	}
+	return info.Wolopts&unix.WAKE_MAGIC != 0, info.Wolopts, err
 }
 
 func setWOL(device string, options uint32) error {
@@ -178,29 +187,4 @@ func ethtoolWOL(device string, info *ethtoolWolInfo) error {
 	default:
 		return fmt.Errorf("ethtool ioctl on %s: %w", device, errno)
 	}
-}
-
-func writeRootFile(path string, contents []byte) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".mesh-wake-*")
-	if err != nil {
-		return fmt.Errorf("create %s: %w", path, err)
-	}
-	defer func() { _ = os.Remove(file.Name()) }()
-	defer func() { _ = file.Close() }()
-	if _, err := file.Write(contents); err != nil {
-		return fmt.Errorf("write %s: %w", path, err)
-	}
-	if err := file.Chmod(0o644); err != nil {
-		return fmt.Errorf("set permissions on %s: %w", path, err)
-	}
-	if err := file.Sync(); err != nil {
-		return fmt.Errorf("sync %s: %w", path, err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", path, err)
-	}
-	if err := os.Rename(file.Name(), path); err != nil {
-		return fmt.Errorf("publish %s: %w", path, err)
-	}
-	return nil
 }

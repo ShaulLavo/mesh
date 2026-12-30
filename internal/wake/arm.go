@@ -22,15 +22,13 @@ type ArmState struct {
 	Supported bool `json:"supported"`
 	// Armed is whether it is set to do so right now.
 	Armed bool `json:"armed"`
-	// Persisted is whether it will still be armed after a reboot.
-	Persisted bool `json:"persisted"`
 	// Firmware is the ACPI wake source state for the NIC: "enabled",
 	// "disabled", or empty when the platform reports none. Mesh cannot change
 	// it. A disabled source means the board ignores the packet once it sleeps,
 	// however well the driver is armed.
 	Firmware string `json:"firmware,omitempty"`
-	// Notes are complete sentences for the user about what lasts across
-	// restarts and what Mesh left alone.
+	// Notes are complete lines for the user about what a restart may change and
+	// what Mesh left alone.
 	Notes []string `json:"notes,omitempty"`
 }
 

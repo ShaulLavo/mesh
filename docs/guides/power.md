@@ -55,14 +55,21 @@ All other settings stay in their own files, including those that name the card.
 - This needs systemd 248 or newer. On an older one, or when no `.link` file
   applies to the card, Mesh writes nothing. Waking then lasts until the next
   restart, and the command says so.
-- Mesh changes or removes this file only while it holds exactly what Mesh wrote. If
-  you edit it, or put a link in its place, it stays as it is. The command fails if
-  waking is then not set as you asked.
-- A drop-in that systemd reads later can override the setting. Mesh then names
-  that file and says that waking doesn't last.
-- A `.link` file can apply to several cards. The setting then turns on waking for
-  all of them from the next restart, and Mesh names the others. `mesh wake deny`
-  turns it off for all of them.
+- Mesh does not work out what systemd makes of all your files. If another file for
+  the card also mentions `WakeOnLan`, or lies in `/run`, which a restart empties,
+  Mesh names it and says that it can't tell whether waking is on after a restart.
+  `mesh wake deny` then stores `WakeOnLan=off` and exits with an error.
+- To look after a restart, run `sudo ethtool CARD`. Waking is on if the line
+  `Wake-on` has a `g`.
+- Mesh never replaces or hides a file that it didn't write. If one already has the
+  name `90-mesh-wake.conf` in any of systemd's directories, or if you edited Mesh's,
+  Mesh names it and changes nothing.
+- A `.link` file can apply to several cards. The setting then applies to all of them
+  from the next restart, and Mesh names the others. `mesh wake deny` turns waking off
+  for all of them.
+- Mesh looks at the `.link` file that applied when the card last appeared. It does
+  not notice a new `.link` file that takes over at the next restart, or other
+  programs that change the card, such as TLP and NetworkManager.
 - For interfaces that cannot wake a machine, such as bridges and tunnels, systemd
   logs `Could not set WakeOnLan to magic, ignoring`. This is harmless.
 
@@ -70,20 +77,20 @@ All other settings stay in their own files, including those that name the card.
 
 Earlier versions wrote `/etc/systemd/network/90-mesh-wake.link`. It replaces the
 file that applied to the card before, and the card may have its present name, such
-as `eth0`, only because of it. Mesh never changes or removes this file. While it is
-there, it keeps waking on. `mesh wake deny` overrides it with a drop-in that says
-`WakeOnLan=off`.
+as `eth0`, only because of it. Mesh never changes or removes this file.
 
-systemd before 248 doesn't read that drop-in. There `mesh wake deny` turns waking
-off until the next restart and fails. Delete the line `WakeOnLan=magic` from the
-file to keep it off.
+The file turns waking on. `mesh wake deny` stores the opposite beside it and exits
+with an error, because two files then disagree. To settle it, delete the `WakeOnLan`
+lines from the file, keep all its other lines, and run `mesh wake deny` again.
 
-To remove the file:
+To remove the whole file:
 
 1. Make sure that you can reach the machine another way.
-2. Check that no network setting depends on the card's present name. It can change.
-3. Delete the file and restart.
-4. Run `mesh wake allow` again.
+2. Look at its other settings and at the files in `90-mesh-wake.link.d`. The names of
+   cards, their MAC addresses and other settings can depend on them. Copy what you
+   need into a drop-in for the file that applies next, often `99-default.link`.
+3. Check whether network settings use the card's present name. It can change.
+4. Delete the file, restart, and run `mesh wake allow` again.
 
 ## Sleep and sessions
 

@@ -109,20 +109,20 @@ func armWakeCommand(arm bool, controls nicControls) *cobra.Command {
 			if emitJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t persisted=%t\n", state.Device, state.Armed, state.Persisted); err != nil {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t\n", state.Device, state.Armed); err != nil {
 				return fmt.Errorf("print wake state: %w", err)
 			}
 			return printWakeNotes(cmd.ErrOrStderr(), state)
 		},
 	}
-	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure; without it, disarm only takes back what Mesh keeps across restarts")
+	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure; without it, disarm only takes back what Mesh stored for restarts")
 	command.Flags().BoolVar(&emitJSON, "json", false, "Print the resulting NIC state as JSON")
 	return command
 }
 
 func printWakeNotes(output io.Writer, state wake.ArmState) error {
 	for _, note := range state.Notes {
-		if _, err := fmt.Fprintf(output, "Note: %s\n", note); err != nil {
+		if _, err := fmt.Fprintf(output, "%s\n", note); err != nil {
 			return fmt.Errorf("print wake state: %w", err)
 		}
 	}
@@ -132,11 +132,6 @@ func printWakeNotes(output io.Writer, state wake.ArmState) error {
 // describeWakeState reports anything left between an armed NIC and a machine
 // that actually wakes, rather than leaving it to be found out at 2am.
 func describeWakeState(output io.Writer, state wake.ArmState) error {
-	if !state.Persisted {
-		if _, err := fmt.Fprintf(output, "Warning: wake on %s is set for this boot only; it was not made persistent.\n", state.Device); err != nil {
-			return err
-		}
-	}
 	if state.Firmware == "disabled" {
 		if _, err := fmt.Fprintf(output, "Warning: firmware lists %s as a disabled wake source, so this host ignores the packet once it sleeps.\nEnable Wake on LAN (often \"Power On By PCI-E\") in the BIOS setup.\n", state.Device); err != nil {
 			return err
