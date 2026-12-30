@@ -57,6 +57,7 @@ check_source_contract() {
   does_not_contain scripts/install/assets/dev.shaulavo.mesh.plist '<key>StandardErrorPath</key>'
   contains scripts/install/install.go '//go:embed assets/mesh.service'
   contains scripts/install/install.go '//go:embed assets/dev.shaulavo.mesh.plist'
+  contains scripts/install/install.go '//go:embed assets/launchd.sh'
   contains scripts/install/linux.sh 'service_b64=$6'
   contains scripts/install/darwin.sh 'service_b64=$6'
   does_not_contain scripts/install/linux.sh '[Unit]'
@@ -168,7 +169,7 @@ check_source_contract() {
   contains scripts/release.sh "verify \"\$tag\" \"\$work\" \"\$work\""
   contains scripts/release.sh 'gh secret set MESH_UPDATE_SIGNING_KEY --env mesh-release'
   contains .github/workflows/ci.yml 'scripts/prove-signed-successor.py'
-  for installer in scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh; do
+  for installer in scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh scripts/install/assets/launchd.sh; do
     does_not_contain "$installer" 'prepare-updates'
     does_not_contain "$installer" 'installation-check --service-kind'
   done
