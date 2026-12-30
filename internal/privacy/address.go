@@ -11,7 +11,6 @@ import (
 const maxIPv6Length = len("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255")
 
 var (
-	addressRun  = regexp.MustCompile(`(?i)[0-9a-f]*[:.][0-9a-f:.]*`)
 	addressZone = regexp.MustCompile(`(?i)^%[a-z0-9_.-]*[a-z0-9_-]`)
 	ipv4Literal = regexp.MustCompile(`(?:[0-9]{1,3}\.){3}[0-9]{1,3}`)
 )
@@ -37,12 +36,11 @@ func (m *Mask) scrubAddresses(text string) string {
 	var out strings.Builder
 	next := 0
 	for {
-		at := addressRun.FindStringIndex(text[next:])
-		if at == nil {
+		start, end, found := findRun(text, next)
+		if !found {
 			out.WriteString(text[next:])
 			return out.String()
 		}
-		start, end := next+at[0], next+at[1]
 		before, _ := utf8.DecodeLastRuneInString(text[:start])
 		zone := addressZone.FindString(text[end:])
 		masked, zoned := m.maskRun(text[start:end], zone, unicode.IsLetter(before))
@@ -55,6 +53,27 @@ func (m *Mask) scrubAddresses(text string) string {
 	}
 }
 
+// findRun finds the next colon or dot from next on, with all hex digits, colons
+// and dots around it.
+func findRun(text string, next int) (start, end int, found bool) {
+	at := strings.IndexAny(text[next:], ":.")
+	if at < 0 {
+		return 0, 0, false
+	}
+	start, end = next+at, next+at+1
+	for start > next && isHexDigit(text[start-1]) {
+		start--
+	}
+	for end < len(text) && (isHexDigit(text[end]) || separates(text[end])) {
+		end++
+	}
+	return start, end, true
+}
+
+func isHexDigit(char byte) bool {
+	return '0' <= char && char <= '9' || 'a' <= char && char <= 'f' || 'A' <= char && char <= 'F'
+}
+
 // maskRun reports whether zone belongs to the masked address. With inWord, the
 // run begins inside a word such as id:, whose last letters can look like a group.
 func (m *Mask) maskRun(run, zone string, inWord bool) (string, bool) {
@@ -65,6 +84,9 @@ func (m *Mask) maskRun(run, zone string, inWord bool) (string, bool) {
 	}
 	if masked, zoned, found := m.maskIPv6(run, zone); found {
 		return masked, zoned
+	}
+	if strings.Count(run, ".") < 3 {
+		return run, false
 	}
 	return ipv4Literal.ReplaceAllStringFunc(run, m.maskIPv4), false
 }

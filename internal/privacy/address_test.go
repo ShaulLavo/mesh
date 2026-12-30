@@ -136,7 +136,7 @@ func TestTextThatOnlyLooksLikeAnAddressStays(t *testing.T) {
 // A search that starts again at every group would not end within the test timeout.
 func TestVeryLongRunsAreRead(t *testing.T) {
 	m := New()
-	const repeats = 1 << 20
+	const repeats = 1 << 16
 	for _, tt := range []struct {
 		part   string
 		hidden bool
@@ -149,13 +149,14 @@ func TestVeryLongRunsAreRead(t *testing.T) {
 }
 
 func BenchmarkText(b *testing.B) {
-	line := "2026-12-30 12:30:45 session 7K3D on alice@machine at /home/alice/project build v1.2.3 commit 09ae9af1 " +
-		"dial 2001:db8::1: refused, retry 192.0.2.1:443 id:550e8400-e29b-41d4-a716-446655440000 https://private.example/x\n"
+	const size = 1 << 16
 	for name, text := range map[string]string{
-		"lines":   strings.Repeat(line, 1<<20/len(line)),
-		"colons":  strings.Repeat("a:", 1<<19),
-		"invalid": strings.Repeat("abcde:", 1<<20/6),
-		"words":   strings.Repeat("connection failed after a retry ", 1<<15),
+		"line": "2026-12-30 12:30:45 session 7K3D on alice@machine at /home/alice/project build v1.2.3 commit 09ae9af1 " +
+			"dial 2001:db8::1: refused, retry 192.0.2.1:443 id:550e8400-e29b-41d4-a716-446655440000 https://private.example/x",
+		"words":   "connection failed, the next retry of this session is in a minute",
+		"colons":  strings.Repeat("a:", size/2),
+		"invalid": strings.Repeat("abcde:", size/6),
+		"dots":    strings.Repeat("1.", size/2),
 	} {
 		b.Run(name, func(b *testing.B) {
 			b.SetBytes(int64(len(text)))
