@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-
 	charmssh "charm.land/ssh"
 	"charm.land/wish/v2/testsession"
 	gossh "golang.org/x/crypto/ssh"
