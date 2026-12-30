@@ -210,6 +210,7 @@ bootout)
     if [ "$LAUNCHCTL_MODE" = daemon-ends-installer ]; then
         until [ -s "$INSTALLER_GROUP" ]; do :; done
         group=$(cat "$INSTALLER_GROUP")
+        trap '' HUP
         kill -s HUP -- "-$group" || :
         kill -s KILL -- "-$group" || :
     fi

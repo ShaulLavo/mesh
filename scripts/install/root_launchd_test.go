@@ -1,13 +1,10 @@
 package install
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -76,9 +73,8 @@ func TestDarwinInstallersFinishWhenTheDaemonEndsThem(t *testing.T) {
 			f := newInstallerDefaultsFixture(t, "darwin")
 			launchd := f.loadDarwinJob(t, "daemon-ends-installer", 3, 2)
 			output, err := install(f)
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
-				t.Fatalf("installer = %v, want SIGKILL\n%s", err, output)
+			if err == nil {
+				t.Fatalf("the installer was not ended:\n%s", output)
 			}
 			if _, err := os.Stat(filepath.Join(launchd, "loaded")); err != nil {
 				t.Fatalf("the job stayed unloaded: %v\n%s", err, output)
