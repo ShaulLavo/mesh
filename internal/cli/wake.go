@@ -242,7 +242,7 @@ func (a *application) disarmRevoked(cmd *cobra.Command) error {
 		return notesErr
 	}
 	if err != nil {
-		return fmt.Errorf("wake permission is revoked, but waking isn't turned off: %w", err)
+		return fmt.Errorf("wake permission is revoked, but this machine may still wake: %w", err)
 	}
 	return nil
 }

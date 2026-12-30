@@ -475,18 +475,6 @@ func TestAnUnreadableDirectoryIsReported(t *testing.T) {
 	m.requireFiles(t, map[string]string{})
 }
 
-func TestFilesWithAnEarlierWordingAreMeshs(t *testing.T) {
-	for _, contents := range earlierContents {
-		m := newLinkMachine(t)
-		m.write(t, 0, stockDropIn, contents)
-		m.mustAllow(t)
-		m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents})
-		m.write(t, 0, stockDropIn, contents)
-		m.mustDeny(t)
-		m.requireFiles(t, map[string]string{})
-	}
-}
-
 func TestAFileIsNeverReplaced(t *testing.T) {
 	dir := t.TempDir()
 	from, to := filepath.Join(dir, "from"), filepath.Join(dir, "to")

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 
 	"golang.org/x/sys/unix"
 )
@@ -114,6 +113,5 @@ func isMesh(path string) bool {
 		return false
 	}
 	contents, err := os.ReadFile(path) //nolint:gosec // Mesh's own name in systemd's directory
-	known := append([]string{wakeOnContents, wakeOffContents}, earlierContents...)
-	return err == nil && slices.Contains(known, string(contents))
+	return err == nil && (string(contents) == wakeOnContents || string(contents) == wakeOffContents)
 }

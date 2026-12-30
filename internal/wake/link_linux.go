@@ -45,28 +45,6 @@ WakeOnLan=off
 `
 )
 
-// earlierContents are former wordings of the two.
-var earlierContents = []string{
-	`# Managed by Mesh. Written by "mesh wake allow", removed by "mesh wake deny".
-# Keeps wake on magic packet on across restarts.
-
-[Link]
-WakeOnLan=magic
-`,
-	`# Managed by Mesh. Written by "mesh wake deny", replaced by "mesh wake allow".
-# Keeps wake off across restarts, although the file beside it turns it on.
-
-[Link]
-WakeOnLan=off
-`,
-	`# Managed by Mesh. Written by "mesh wake deny", replaced by "mesh wake allow".
-# Keeps wake off across restarts, although another file turns it on.
-
-[Link]
-WakeOnLan=off
-`,
-}
-
 // linkFiles stores the wake setting for restarts in a drop-in for systemd's
 // .link file of a card. It adds one setting and never works out what systemd
 // makes of all files together: as soon as another file has a say, Mesh names

@@ -45,7 +45,8 @@ func TestPrivilegedWakeCommandOnlyConfiguresWhatItsNameSays(t *testing.T) {
 // What stays behind after "wake deny" is for the user to know as well. The
 // permission is gone in any case.
 func TestWakeDenyTellsWhatIsLeft(t *testing.T) {
-	for name, failure := range map[string]error{"note": nil, "failure": errors.New("waking comes back")} {
+	open := errors.New("waking is off now, but Mesh can't tell whether it stays off after a restart")
+	for name, failure := range map[string]error{"note": nil, "failure": open} {
 		t.Run(name, func(t *testing.T) { testWakeDenyTellsWhatIsLeft(t, failure) })
 	}
 }
@@ -71,6 +72,10 @@ func testWakeDenyTellsWhatIsLeft(t *testing.T, failure error) {
 	}, "wake", "deny")
 	if !errors.Is(err, failure) {
 		t.Fatal(err)
+	}
+	// Waking can be off now, so the message must not say that it is on.
+	if want := "wake permission is revoked, but this machine may still wake: waking is off now, but Mesh can't tell whether it stays off after a restart"; err != nil && err.Error() != want {
+		t.Fatalf("error = %q, want %q", err, want)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
