@@ -25,7 +25,62 @@ type RecoveryRuntime struct {
 	Env                             []string
 }
 
+// commandEndGrace bounds how long a recovery waits for a command whose worker
+// is gone. The command's terminal closed with the worker, and an ordinary
+// command ends on that hangup, but some save their work first.
+const (
+	commandEndGrace = 2 * time.Second
+	commandEndPoll  = 20 * time.Millisecond
+)
+
+// orphanedCommandError refuses a recovery because the command outlived its
+// worker.
+type orphanedCommandError struct {
+	id, doubt string
+	command   session.CommandProcess
+}
+
+func (e *orphanedCommandError) Error() string {
+	return fmt.Sprintf("session %s may still run: %s", e.id, e.doubt)
+}
+
+// Inspect decides what a recovery may do with a session. A command that has
+// just lost its worker gets a moment to end before it is refused. Nothing ends
+// it here, and one that stays is still in the way.
 func (r RecoveryRuntime) Inspect(ctx context.Context, id string) (recovery.Source, error) {
+	source, err := r.InspectNow(ctx, id)
+	var orphaned *orphanedCommandError
+	if !errors.As(err, &orphaned) {
+		return source, err
+	}
+	if err := awaitCommandEnd(ctx, orphaned.command); err != nil {
+		return recovery.Source{}, fmt.Errorf("session %s: wait for its command to end: %w", id, err)
+	}
+	return r.InspectNow(ctx, id)
+}
+
+// awaitCommandEnd returns once command has ended or commandEndGrace has
+// passed. The caller looks again to learn which. It fails only with ctx.
+func awaitCommandEnd(ctx context.Context, command session.CommandProcess) error {
+	grace := time.NewTimer(commandEndGrace)
+	defer grace.Stop()
+	poll := time.NewTicker(commandEndPoll)
+	defer poll.Stop()
+	for commandAlive(command) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-grace.C:
+			return nil
+		case <-poll.C:
+		}
+	}
+	return nil
+}
+
+// InspectNow is Inspect without the wait, for callers that only report a
+// session's state and ask again later.
+func (r RecoveryRuntime) InspectNow(ctx context.Context, id string) (recovery.Source, error) {
 	canonical, err := session.ParseID(id)
 	if err != nil || canonical != id {
 		return recovery.Source{}, fmt.Errorf("worker: invalid recovery session ID %q", id)
@@ -72,7 +127,11 @@ func (r RecoveryRuntime) Inspect(ctx context.Context, id string) (recovery.Sourc
 	}
 	// A refused connection alone does not show that the worker is gone, and a
 	// replacement must not start beside it.
-	if life, doubt := ObserveWorkers().Session(dir, meta.CommandProcess()); life != LifeGone {
+	life, doubt := ObserveWorkers().Session(dir, meta.CommandProcess())
+	if life == LifeOrphaned {
+		return recovery.Source{}, &orphanedCommandError{id: id, doubt: doubt, command: meta.CommandProcess()}
+	}
+	if life != LifeGone {
 		return recovery.Source{}, fmt.Errorf("session %s may still run: %s", id, cmp.Or(doubt, "its worker does not answer"))
 	}
 	refreshed, err := ReadMeta(dir)

@@ -326,7 +326,7 @@ func (l *lifecycle) boundExecutionRunning(ctx context.Context, r execution.Recei
 	if r.Binding.Mode() != execution.KindPTY {
 		return worker.ProbePipe(ctx, l.sessionsDir, r.Binding) == nil
 	}
-	source, err := (worker.RecoveryRuntime{SessionsDir: l.sessionsDir, HostID: string(l.host.ID)}).Inspect(ctx, r.Binding.Reservation.ID)
+	source, err := (worker.RecoveryRuntime{SessionsDir: l.sessionsDir, HostID: string(l.host.ID)}).InspectNow(ctx, r.Binding.Reservation.ID)
 	if err != nil || !source.Published || source.Reservation == nil || *source.Reservation != r.Binding.Reservation {
 		return false
 	}
