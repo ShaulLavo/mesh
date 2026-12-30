@@ -66,7 +66,9 @@ func showSources(files []string) ([]showSource, error) {
 }
 
 func inspectShowSource(file string) (showSource, error) {
-	source := showSource{path: filepath.Clean(file)}
+	// The path stays as it was given: Clean, Join and Dir shorten link/.. as text,
+	// which names another file than the one the shell reads.
+	source := showSource{path: file}
 	info, err := os.Lstat(source.path)
 	if err != nil {
 		return source, fmt.Errorf("app: read selected file: %w", err)
@@ -89,7 +91,7 @@ func inspectShowSource(file string) (showSource, error) {
 	if !source.dir {
 		return source, nil
 	}
-	index, err := os.Lstat(filepath.Join(source.path, indexPage))
+	index, err := os.Lstat(source.path + string(filepath.Separator) + indexPage)
 	if err != nil || !index.Mode().IsRegular() {
 		return source, fmt.Errorf("app: directory must contain a regular index.html: %s", file)
 	}
@@ -300,9 +302,12 @@ func showSection(source showSource, asset string) string {
 }
 
 func (c *showCopy) asset(ctx context.Context, source showSource, destination string) error {
-	rootPath, name := filepath.Dir(source.path), source.name
-	if source.dir {
-		rootPath, name = source.path, "."
+	rootPath, name := source.path, "."
+	if !source.dir {
+		rootPath, name = filepath.Split(source.path)
+	}
+	if rootPath == "" {
+		rootPath = "."
 	}
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
