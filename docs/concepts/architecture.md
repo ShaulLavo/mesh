@@ -73,7 +73,7 @@ The daemon is a coordinator. If it owned every PTY, updating it would kill live 
 
 A reboot kills every process, and Mesh does not hide that. Each `meta.json` records the kernel boot ID. A session whose boot ID differs from the current one is `interrupted`. The session states are `running`, `detached`, `exited` and `interrupted`. [Recover a workspace](../guides/recovery.md) describes what you get back for an interrupted session.
 
-State is derived, not stored. A worker whose socket answers is running. A socket that is gone with no recorded exit means `interrupted`. SQLite caches what the workers already say.
+State is derived, not stored. A worker whose socket answers is running. A socket that is gone with no recorded exit means `interrupted`, and so does a `meta.json` that is damaged or contradicts itself. A worker that neither answers nor refuses keeps its recorded state. SQLite caches what the workers already say.
 
 ## How clients reach a host
 

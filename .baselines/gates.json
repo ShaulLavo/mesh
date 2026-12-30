@@ -3141,16 +3141,6 @@
       "function": "Catalog.Reconcile"
     },
     {
-      "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"gocognit\",\"func `(*Catalog).scan`\",\"Catalog.scan\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",
-      "gate": "golangci",
-      "file": "internal/daemon/catalog.go",
-      "rule": "gocognit",
-      "text": "func `(*Catalog).scan`",
-      "function": "Catalog.scan"
-    },
-    {
       "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"gocognit\",\"func `sessionFromMeta`\",\"sessionFromMeta\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",
@@ -3159,26 +3149,6 @@
       "rule": "gocognit",
       "text": "func `sessionFromMeta`",
       "function": "sessionFromMeta"
-    },
-    {
-      "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"nestif\",\"`if err != nil` has complex nested blocks (complexity: <score>)\",\"Catalog.scan\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave nested conditional. Phase 4 must flatten the control flow without changing cleanup and failure paths.",
-      "gate": "golangci",
-      "file": "internal/daemon/catalog.go",
-      "rule": "nestif",
-      "text": "`if err != nil` has complex nested blocks (complexity: <score>)",
-      "function": "Catalog.scan"
-    },
-    {
-      "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"nestif\",\"`if probe` has complex nested blocks (complexity: <score>)\",\"Catalog.scan\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave nested conditional. Phase 4 must flatten the control flow without changing cleanup and failure paths.",
-      "gate": "golangci",
-      "file": "internal/daemon/catalog.go",
-      "rule": "nestif",
-      "text": "`if probe` has complex nested blocks (complexity: <score>)",
-      "function": "Catalog.scan"
     },
     {
       "key": "[\"golangci\",\"internal/daemon/catalog.go\",\"wrapcheck\",\"error returned from interface method should be wrapped: sig: func (context.Context).Err() error\",\"validContext\",\"\"]",
