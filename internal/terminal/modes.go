@@ -245,6 +245,8 @@ func (t *ModeTracker) saveModes(params ansi.Params) {
 
 // restoreModes leaves a mode alone that the session never saved. Undoing it once
 // too often does no harm.
+// kitty ignores saving and restoring the alternate screen, so after that Restore
+// can pop keyboard flags of the caller there, or not leave the alternate screen.
 func (t *ModeTracker) restoreModes(params ansi.Params) {
 	for _, param := range params {
 		mode := ansi.DECMode(param.Param(0))

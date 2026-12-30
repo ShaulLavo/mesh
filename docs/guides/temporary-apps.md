@@ -31,7 +31,8 @@ assets work in a gallery too. Only files that share a name, or that are named
 named `_headers`: a gallery offers it as a download and doesn't apply its rules.
 Use a complete
 website directory for nested assets. Several HTML directories can also appear in
-a gallery.
+a gallery. A gallery refuses a link given by its own name; write `link/`, with a
+slash at the end, to select the directory it leads to.
 
 Use `mesh app update HOST ID SOURCE...` for revisions at the same URL. Both
 commands support `--json`. Server recipes with `--run` or `--setup` require a
