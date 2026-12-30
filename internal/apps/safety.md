@@ -6,9 +6,11 @@ before admitting app traffic. Failure to inspect listeners is an error.
 
 Port preflight releases its test sockets before launch; it does not reserve the
 port. Startup must still check readiness and the actual listening addresses.
-Linux uses the kernel TCP tables. macOS uses the system's numeric `netstat`
-output. Neither check creates OS process or network isolation. An authorized
-owner's setup and runtime commands retain Mesh's existing host privileges.
+Linux uses the kernel TCP tables. macOS reads the sockets of this user's
+processes and, while none of them holds the port, connects to it on loopback to
+find a listener of another user. Neither check creates OS process or network
+isolation. An authorized owner's setup and runtime commands retain Mesh's
+existing host privileges.
 
 Uploads and setup require an absolute workload directory with at least 128 MiB
 of filesystem space available. On Linux, paths under `/work` and `/data` require

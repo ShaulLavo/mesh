@@ -61,13 +61,31 @@ func (l *archiveLimit) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// realPath is the absolute path of an existing file without links. filepath.Abs
+// takes .. from $PWD as text, which names another directory when the shell
+// entered this one through a link.
+func realPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve source: %w", err)
+	}
+	if filepath.IsAbs(resolved) {
+		return resolved, nil
+	}
+	directory, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("find working directory: %w", err)
+	}
+	directory, err = filepath.EvalSymlinks(directory)
+	if err != nil {
+		return "", fmt.Errorf("resolve working directory: %w", err)
+	}
+	return filepath.Join(directory, resolved), nil
+}
+
 // Pack copies source, excluding environment files, credentials and generated dependencies.
 func Pack(ctx context.Context, dir string, w io.Writer, limit SizeLimit) (string, error) {
-	canonical, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", err
-	}
-	canonical, err = filepath.Abs(canonical)
+	canonical, err := realPath(dir)
 	if err != nil {
 		return "", err
 	}

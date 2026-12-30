@@ -34,6 +34,16 @@ actual loopback address and passes the existing forwarder verification. App
 hosts also require app-domain certificates. These checks do not measure a
 remote Tailnet client's route or a published app's backend.
 
+A daemon has four minutes to start that healthy minute. The watcher counts
+them on the kernel clock that stops while the machine sleeps and ignores
+changes of the date: `CLOCK_MONOTONIC` on Linux and `CLOCK_UPTIME_RAW` on macOS.
+The trial record keeps the deadline as a reading of that clock together with
+the boot ID, so a replaced watcher continues the same budget and a rebooted
+machine starts a new one. Only an unhealthy answer, or none, ends the trial at
+the deadline. A daemon that is healthy then gets to finish its minute. The
+record also keeps since when that daemon has been healthy, so a replaced watcher
+continues the minute.
+
 For a same-schema failure, the watcher copies the previous executable back,
 restarts the service through its native manager and waits for the old daemon
 to answer. If the restored daemon cannot get ready by the deadline, the

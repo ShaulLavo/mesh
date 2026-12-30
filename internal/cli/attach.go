@@ -217,17 +217,17 @@ func validateAttachOptions(opts AttachOptions) (protocol.SessionID, error) {
 	return sid, rejectContainingTarget(target, opts.ContainingSessions)
 }
 
-func attachWithTerminal(ctx context.Context, opts AttachOptions, terminal AttachTerminal, keys *attachmentKeys, restoreModes bool) (AttachResult, error) {
+func attachWithTerminal(ctx context.Context, opts AttachOptions, local AttachTerminal, keys *attachmentKeys, restoreModes bool) (AttachResult, error) {
 	res := initialAttachResult(opts)
 	var cancelOnce sync.Once
-	cancelInput := func() { cancelOnce.Do(terminal.CancelInput) }
-	if terminal.CancelInput != nil {
+	cancelInput := func() { cancelOnce.Do(local.CancelInput) }
+	if local.CancelInput != nil {
 		defer cancelInput()
 	}
 	if opts.Conn != nil {
 		defer opts.Conn.Close() //nolint:errcheck // attachment owns the connection
 	}
-	if err := validateAttachTerminal(ctx, terminal); err != nil {
+	if err := validateAttachTerminal(ctx, local); err != nil {
 		return res, err
 	}
 	sid, err := validateAttachOptions(opts)
@@ -241,18 +241,18 @@ func attachWithTerminal(ctx context.Context, opts AttachOptions, terminal Attach
 	defer conn.Close() //nolint:errcheck // attachment owns the connection
 
 	send := conn.WriteFrame
-	state := attachmentOutput{opts: opts, terminal: terminal, keys: keys, result: res}
+	state := attachmentOutput{opts: opts, terminal: local, keys: keys, result: res, modes: terminal.NewModeTracker()}
 	if restoreModes {
 		defer state.restoreTerminal()
 	}
 	done := make(chan struct{})
-	inputRelay := &attachmentInputRelay{terminal: terminal, done: done}
+	inputRelay := &attachmentInputRelay{terminal: local, keys: keys, session: sid, send: send, done: done}
 	if reconnecting, ok := conn.(interface{ SetResumeInputBarrier(func() error) }); ok {
 		reconnecting.SetResumeInputBarrier(inputRelay.reset)
 	}
 	stopContext := closeAttachmentOnCancel(ctx, conn)
 	defer stopContext()
-	request := attachmentRequest(opts, terminal.Size)
+	request := attachmentRequest(opts, local.Size)
 	request.Term = clientTerm()
 	request.Terminfo = terminfo.Capture(ctx, request.Term)
 	request.NestingSupported = keys.dynamic
@@ -272,14 +272,14 @@ func attachWithTerminal(ctx context.Context, opts AttachOptions, terminal Attach
 		relays.Wait()
 	}()
 	state.onAttached = func() error {
-		if terminal.begin != nil {
-			if err := terminal.begin(); err != nil {
+		if local.begin != nil {
+			if err := local.begin(); err != nil {
 				return err
 			}
 		}
-		relays.Go(func() { relayTerminalResizes(done, terminal.Resizes, opts.SessionID, send) })
+		relays.Go(func() { relayTerminalResizes(done, local.Resizes, opts.SessionID, send) })
 		relays.Go(func() {
-			relayInput(inputRelay, keys, sid, send, func() { detachAttachment(conn, opts.SessionID, send, detached) })
+			relayInput(inputRelay, func() { detachAttachment(conn, opts.SessionID, send, detached) })
 		})
 		return nil
 	}
@@ -377,7 +377,7 @@ type attachmentOutput struct {
 	terminal        AttachTerminal
 	keys            *attachmentKeys
 	result          AttachResult
-	altScreen       altScreenTracker
+	modes           *terminal.ModeTracker
 	pendingSnapshot bool
 	snapshotSeq     uint64
 	acknowledged    bool
@@ -388,10 +388,7 @@ func (s *attachmentOutput) restoreTerminal() {
 	if s.terminal.restore != nil {
 		s.terminal.restore()
 	}
-	sequence := restoreTerminalState
-	if s.altScreen.Active() {
-		sequence = leaveAltScreenSequence + sequence
-	}
+	sequence := s.modes.Restore()
 	if s.terminal.restoreOutput != nil {
 		s.terminal.restoreOutput(sequence)
 		return
@@ -480,11 +477,21 @@ func (s *attachmentOutput) data(frame protocol.Frame) error {
 	if s.pendingSnapshot {
 		return fmt.Errorf("session %s: received live output before announced snapshot", s.opts.SessionID)
 	}
-	s.altScreen.Observe(frame.Payload)
-	if _, err := s.terminal.Output.Write(frame.Payload); err != nil {
+	if err := s.write(frame.Payload); err != nil {
 		return err
 	}
 	s.result.LastSeq = frame.Seq + uint64(len(frame.Payload))
+	return nil
+}
+
+// write tracks what the terminal received, which is less than the payload when
+// the attachment ends in the middle of it.
+func (s *attachmentOutput) write(payload []byte) error {
+	n, err := s.terminal.Output.Write(payload)
+	s.modes.Observe(payload[:n])
+	if err != nil {
+		return fmt.Errorf("session %s output: %w", s.opts.SessionID, err)
+	}
 	return nil
 }
 
@@ -492,8 +499,7 @@ func (s *attachmentOutput) snapshot(frame protocol.Frame) error {
 	if !s.pendingSnapshot {
 		return fmt.Errorf("session %s: received an unannounced snapshot", s.opts.SessionID)
 	}
-	s.altScreen.Observe(frame.Payload)
-	if _, err := s.terminal.Output.Write(frame.Payload); err != nil {
+	if err := s.write(frame.Payload); err != nil {
 		return err
 	}
 	s.result.LastSeq = s.snapshotSeq
@@ -568,22 +574,6 @@ func (s *attachmentOutput) responseError(message protocol.Control) error {
 	return daemonResponseError("session "+s.opts.SessionID, message.Message, message.ErrorCode)
 }
 
-func relayInputBytes(keys *attachmentKeys, input []byte, sid protocol.SessionID, send func(protocol.Frame) error) bool {
-	if len(input) == 0 {
-		return false
-	}
-	if index := keys.detachIndex(input); index >= 0 {
-		if index > 0 {
-			_ = send(protocol.Frame{Kind: protocol.KindInput, Session: sid, Payload: append([]byte(nil), input[:index]...)})
-		}
-		return true
-	}
-	// Failed writes drop one keystroke batch. Retiring the reader would leave
-	// a reconnecting session painting output with no keyboard or detach key.
-	_ = send(protocol.Frame{Kind: protocol.KindInput, Session: sid, Payload: append([]byte(nil), input...)})
-	return false
-}
-
 func controlFrame(message protocol.Control) protocol.Frame {
 	payload, _ := message.Encode()
 	return protocol.Frame{Kind: protocol.KindControl, Payload: payload}
@@ -599,15 +589,6 @@ func relayResizes(done <-chan struct{}, winch <-chan os.Signal, resize func()) {
 		}
 	}
 }
-
-// restoreTerminalState returns the local terminal to something usable after a
-// detach. Each mode is one a full-screen program routinely turns on and would
-// have turned off on its way out.
-const restoreTerminalState = "\x1b[?25h" + // show the cursor
-	"\x1b[?7h" + // restore autowrap
-	"\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l" + // stop mouse reporting
-	"\x1b[?2004l" + // stop bracketed paste
-	"\x1b[0m" // reset colours and attributes
 
 func makeRawFD(fd uintptr) (func(), error) {
 	state, err := term.MakeRaw(fd)

@@ -8,6 +8,7 @@ import signal
 import socket
 import struct
 import sys
+import time
 
 from failed_fixture import process_identity, same_process
 from process_diagnostics import emit
@@ -15,6 +16,9 @@ from process_diagnostics import emit
 
 STACK_BYTES = 128 << 10
 STACK_LINES = 160
+# A worker needs milliseconds to dump its stacks and exit, but a busy machine can
+# keep it waiting for its turn.
+DUMP_SECONDS = 5
 
 
 def stack_frame(line):
@@ -123,10 +127,12 @@ class WorkerFailure:
         # SIGQUIT is deliberately fatal. Only an already-failed fixture worker is
         # stopped, through its pinned handle, and its original exception still escapes.
         signal.pidfd_send_signal(self.fd, signal.SIGQUIT)
-        remaining = max(0, min(0.2, self.deadline.end - self.deadline.clock()))
+        remaining = max(0, min(DUMP_SECONDS, self.deadline.end - self.deadline.clock()))
+        started = time.monotonic()
         exited = bool(select.select([self.fd], [], [], remaining)[0])
+        waited = round((time.monotonic() - started) * 1000)
         with log.open("rb") as source:
             source.seek(offset)
             data = source.read(STACK_BYTES)
-        return {"child_still_live": child_live, "signal": "SIGQUIT", "worker_exited": exited,
+        return {"child_still_live": child_live, "signal": "SIGQUIT", "worker_exited": exited, "waited_ms": waited,
                 "stack_read_capped": len(data) == STACK_BYTES, "stack": stack_summary(data)}

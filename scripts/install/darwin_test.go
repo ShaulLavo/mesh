@@ -16,11 +16,12 @@ import (
 )
 
 func TestDarwinInstallerLaunchdActivation(t *testing.T) {
-	for _, tool := range []string{"sh", "cat", "install", "base64", "cmp", "grep", "chmod", "mv", "id", "mkdir", "rm"} {
+	for _, tool := range []string{"bash", "sh", "cat", "install", "base64", "cmp", "grep", "chmod", "mv", "id", "mkdir", "rm"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("Darwin shell installer fixture requires %s: %v", tool, err)
 		}
 	}
+	script, _ := Script("darwin")
 	newBinary, adopterID, authorizedKey := darwinFixtureBinary(t)
 	tests := []struct {
 		name, mode, problem                           string
@@ -31,15 +32,16 @@ func TestDarwinInstallerLaunchdActivation(t *testing.T) {
 	}{
 		{name: "immediate", wantBootstraps: 1, wantBootouts: 1},
 		{name: "delayed removal", removal: 3, wantBootstraps: 1, wantBootouts: 1, wantWaits: 3},
+		{name: "daemon killed after launchd's exit timeout", removal: 24, failures: 2, wantBootstraps: 3, wantBootouts: 1, wantWaits: 26},
 		{name: "transient bootstrap", failures: 2, wantBootstraps: 3, wantBootouts: 1, wantWaits: 2},
 		{name: "delayed removal and transient bootstrap", removal: 3, failures: 2, wantBootstraps: 3, wantBootouts: 1, wantWaits: 5},
-		{name: "permanent bootstrap", mode: "bootstrap-fails", problem: "Bootstrap failed: 5: fixture input/output error", wantBootstraps: 20, wantBootouts: 1, wantWaits: 19},
-		{name: "shared retry budget", removal: 3, mode: "bootstrap-fails", problem: "Bootstrap failed: 5: fixture input/output error", wantBootstraps: 17, wantBootouts: 1, wantWaits: 19},
-		{name: "permanent removal", removal: 1000, problem: "launchctl bootout timed out", wantBootouts: 1, wantWaits: 19},
+		{name: "permanent bootstrap", mode: "bootstrap-fails", problem: "Bootstrap failed: 5: fixture input/output error", wantBootstraps: 40, wantBootouts: 1, wantWaits: 39},
+		{name: "shared retry budget", removal: 3, mode: "bootstrap-fails", problem: "Bootstrap failed: 5: fixture input/output error", wantBootstraps: 37, wantBootouts: 1, wantWaits: 39},
+		{name: "permanent removal", removal: 1000, problem: "launchctl bootout timed out", wantBootouts: 1, wantWaits: 39},
 		{name: "bootout failure stderr", mode: "bootout-fails", problem: "Bootout failed: fixture permission denied", wantBootouts: 1},
 		{name: "other domain teardown", otherLoaded: true, otherRemoval: 3, wantBootstraps: 1, wantBootouts: 2, wantWaits: 3},
-		{name: "both domains share retry budget", otherLoaded: true, otherRemoval: 3, removal: 3, mode: "bootstrap-fails", problem: "Bootstrap failed: 5: fixture input/output error", wantBootstraps: 14, wantBootouts: 2, wantWaits: 19},
-		{name: "permanent other domain teardown preserves selected job", otherLoaded: true, otherRemoval: 1000, problem: "launchctl bootout timed out", wantBootouts: 1, wantWaits: 19},
+		{name: "both domains share retry budget", otherLoaded: true, otherRemoval: 3, removal: 3, mode: "bootstrap-fails", problem: "Bootstrap failed: 5: fixture input/output error", wantBootstraps: 34, wantBootouts: 2, wantWaits: 39},
+		{name: "permanent other domain teardown preserves selected job", otherLoaded: true, otherRemoval: 1000, problem: "launchctl bootout timed out", wantBootouts: 1, wantWaits: 39},
 		{name: "other domain removal preserves configured job", installed: true, otherLoaded: true, otherRemoval: 3, mode: "bootstrap-fails", wantBootouts: 1, wantWaits: 3},
 		{name: "unchanged loaded service", installed: true},
 		{name: "binary update keeps job loaded", installed: true, binaryChanged: true, mode: "bootstrap-fails"},
@@ -87,9 +89,9 @@ func TestDarwinInstallerLaunchdActivation(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
-			cmd := exec.CommandContext(ctx, "sh", "-s", "--", source, "7337", "2222", "/mesh", base64.StdEncoding.EncodeToString([]byte(authorizedKey)), base64.StdEncoding.EncodeToString([]byte(service))) //nolint:gosec // embedded installer, fixture-only arguments, and an external launchctl stub
+			command := Command("darwin", script, source, "7337", "2222", "/mesh", base64.StdEncoding.EncodeToString([]byte(authorizedKey)), base64.StdEncoding.EncodeToString([]byte(service)))
+			cmd := exec.CommandContext(ctx, command[0], command[1:]...) //nolint:gosec // embedded installer, fixture-only arguments, and an external launchctl stub
 			cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "LAUNCHCTL_FIXTURE="+home, "LAUNCHCTL_MODE="+tt.mode)
-			cmd.Stdin = strings.NewReader(darwin)
 			output, runErr := cmd.CombinedOutput()
 			if ctx.Err() != nil {
 				t.Fatalf("installer exceeded fixture deadline: %v\n%s", ctx.Err(), output)
@@ -139,11 +141,14 @@ func TestDarwinInstallerLaunchdActivation(t *testing.T) {
 			wantResult := "MESH_INSTALL_RESULT=configured"
 			if tt.installed && !tt.binaryChanged && !tt.keyChanged && !tt.pending && !tt.otherLoaded {
 				wantResult = "MESH_INSTALL_RESULT=unchanged"
-				if counts["kickstart"] != 0 {
-					t.Fatalf("unchanged install restarted its job:\n%s", calls)
-				}
-			} else if counts["kickstart"] != 1 {
-				t.Fatalf("activation did not restart its job:\n%s", calls)
+			}
+			// A bootstrapped job has just started the new daemon.
+			wantKickstarts := 0
+			if wantResult == "MESH_INSTALL_RESULT=configured" && tt.wantBootstraps == 0 {
+				wantKickstarts = 1
+			}
+			if counts["kickstart"] != wantKickstarts {
+				t.Fatalf("%d restarts of the job, want %d:\n%s", counts["kickstart"], wantKickstarts, calls)
 			}
 			if !strings.Contains(string(output), wantResult) {
 				t.Fatalf("installer did not report %q:\n%s", wantResult, output)
@@ -206,6 +211,13 @@ bootout)
         exit 1
     fi
     rm "$loaded_file"
+    if [ "$LAUNCHCTL_MODE" = daemon-ends-installer ]; then
+        until [ -s "$INSTALLER_GROUP" ]; do :; done
+        group=$(cat "$INSTALLER_GROUP")
+        trap '' HUP
+        kill -s HUP -- "-$group" || :
+        kill -s KILL -- "-$group" || :
+    fi
     ;;
 bootstrap)
     remaining=$(cat "$LAUNCHCTL_FIXTURE/removal")

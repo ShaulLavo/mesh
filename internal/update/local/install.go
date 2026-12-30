@@ -64,8 +64,9 @@ func (u *Updater) install(ctx context.Context, tag, url string, asset Asset, loc
 	}
 	record := trialRecord{
 		UpdateStatus: release.UpdateStatus{Phase: armed, Tag: tag},
-		From:         image(u.build), To: image(candidate), Deadline: time.Now().Add(updateTiming().deadline),
+		From:         image(u.build), To: image(candidate),
 	}
+	record.allow(updateTiming().deadline)
 	return u.activate(ctx, lock, stage, record)
 }
 
@@ -105,7 +106,7 @@ func (u *Updater) activate(ctx context.Context, lock *os.File, stage string, rec
 		return true, err
 	}
 	record.Phase = trial
-	record.Deadline = time.Now().Add(updateTiming().deadline)
+	record.allow(updateTiming().deadline)
 	return true, writeTrial(u.stateDir, record)
 }
 
