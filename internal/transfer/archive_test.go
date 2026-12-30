@@ -341,7 +341,7 @@ func TestPackReceiveDirectoryPreservesFilesModesAndMerge(t *testing.T) {
 // A directory merge can stop halfway. Files it already replaced must be usable.
 func TestInterruptedDirectoryMergeKeepsFileModes(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "tree")
-	files := map[string]fs.FileMode{"a-config": 0644, "a-run": 0755, "z-blocked": 0644}
+	files := map[string]fs.FileMode{"a-config": 0644, "a-run": 0755, "z-later": 0644}
 	writeModeTree(t, source, "new", files)
 	archive, info := packedFile(t, source)
 	defer func() { _ = archive.Close() }()
@@ -352,7 +352,7 @@ func TestInterruptedDirectoryMergeKeepsFileModes(t *testing.T) {
 	if err := Receive(ctx, archive, info, destination); !errors.Is(err, context.Canceled) {
 		t.Fatalf("interrupted merge = %v", err)
 	}
-	for name, want := range map[string]string{"a-config": "new", "a-run": "new", "z-blocked": "old"} {
+	for name, want := range map[string]string{"a-config": "new", "a-run": "new", "z-later": "old"} {
 		assertFile(t, filepath.Join(target, name), want, files[name])
 	}
 	assertNoTransferTemporaries(t, destination)
