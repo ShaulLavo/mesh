@@ -21,7 +21,7 @@ AlternativeNamesPolicy=database onboard slot path
 MACAddressPolicy=persistent
 WakeOnLan=off
 `)
-	inherited := parseLinkSettings(previous)
+	inherited := withoutWakeOnLan(parseLinkSection(previous, linkSection))
 	for _, want := range []string{"NamePolicy=keep kernel database onboard slot path", "MACAddressPolicy=persistent"} {
 		if !slicesContain(inherited, want) {
 			t.Errorf("inherited settings %q, want %q", inherited, want)

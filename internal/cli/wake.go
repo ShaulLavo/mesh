@@ -58,16 +58,12 @@ func wakeTarget(host HostRecord) wakeclient.Target {
 	return wakeclient.Target{ID: host.ID, Name: host.MachineName, Endpoint: host.Endpoint}
 }
 
+// wakeHost wakes the machine whose identity is stored for the host. A sleeping
+// machine can't confirm its name, so a caller that got here by name checks it
+// on the first answer, before it does anything else there.
 func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, wakeConnectTimeout)
 	defer cancel()
-	if host.targetName != "" {
-		conn, _, err := openVerifiedHostInfo(ctx, host, a.dependencies.DialControl)
-		if err != nil {
-			return err
-		}
-		_ = conn.Close()
-	}
 	if a.dependencies.Wake != nil {
 		return a.dependencies.Wake(ctx, host)
 	}

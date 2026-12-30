@@ -412,3 +412,22 @@ func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
 		t.Fatal("local daemon did not shut down within 5s")
 	}
 }
+
+// Disarming removes the .link file whose settings arming has to keep, so the
+// privileged half of "wake allow" must never pass through it.
+func TestPrivilegedWakeCommandOnlyConfiguresWhatItsNameSays(t *testing.T) {
+	var configured []string
+	command := privilegedWakeCommand("arm", "", func(_ context.Context, mac string) (wake.ArmState, error) {
+		configured = append(configured, mac)
+		return wake.ArmState{Device: "enp5s0", Supported: true, Armed: true, Persisted: true}, nil
+	})
+	output := &strings.Builder{}
+	command.SetOut(output)
+	command.SetArgs([]string{"--mac", "02:00:00:00:00:01"})
+	if err := command.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(configured, []string{"02:00:00:00:00:01"}) || !strings.Contains(output.String(), "armed=true persisted=true") {
+		t.Fatalf("configured %v, output %q", configured, output)
+	}
+}

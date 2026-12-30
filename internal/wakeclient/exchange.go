@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
@@ -21,7 +22,7 @@ func exchange(ctx context.Context, endpoint, expectedID string, request protocol
 	}
 	conn, err := transport.DialOnce(ctx, endpoint, transport.DialOptions{Auth: auth})
 	if err != nil {
-		if errors.Is(err, transport.ErrAuthentication) || errors.Is(err, transport.ErrAuthenticationRequired) {
+		if !outOfTime(ctx) && (errors.Is(err, transport.ErrAuthentication) || errors.Is(err, transport.ErrAuthenticationRequired)) {
 			return protocol.HostInfo{}, protocol.Control{}, fmt.Errorf("%w: %w", ErrIdentityChanged, err)
 		}
 		return protocol.HostInfo{}, protocol.Control{}, err
@@ -30,7 +31,7 @@ func exchange(ctx context.Context, endpoint, expectedID string, request protocol
 	defer func() { stop(); _ = conn.Close() }()
 	info, err := roundTrip(conn, protocol.Control{Type: protocol.TypeHostInfo})
 	if err != nil {
-		if auth != nil {
+		if auth != nil && !outOfTime(ctx) {
 			return protocol.HostInfo{}, protocol.Control{}, fmt.Errorf("%w: authenticated identity observation failed: %w", ErrIdentityChanged, err)
 		}
 		return protocol.HostInfo{}, protocol.Control{}, err
@@ -48,6 +49,17 @@ func exchange(ctx context.Context, endpoint, expectedID string, request protocol
 	}
 	response, err := roundTrip(conn, request)
 	return host, response, err
+}
+
+// outOfTime reports that the attempt ended before the peer answered. That says
+// nothing about its identity. The connection carries the same deadline and can
+// notice it just before ctx does, so the clock counts as well.
+func outOfTime(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return true
+	}
+	deadline, limited := ctx.Deadline()
+	return limited && !time.Now().Before(deadline)
 }
 
 func exchangeAuthentication(expectedID string, authentication []*transport.Authentication) (*transport.Authentication, error) {

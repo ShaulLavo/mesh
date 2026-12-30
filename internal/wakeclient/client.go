@@ -304,7 +304,7 @@ func (c *Client) Recover(ctx context.Context, target Target) error {
 }
 
 func (c *Client) ready(ctx context.Context, target Target) error {
-	probe, cancel := context.WithTimeout(ctx, time.Second)
+	probe, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	return c.Refresh(probe, target)
 }
