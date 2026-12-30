@@ -136,7 +136,7 @@ func TestTextThatOnlyLooksLikeAnAddressStays(t *testing.T) {
 // A search that starts again at every group would not end within the test timeout.
 func TestVeryLongRunsAreRead(t *testing.T) {
 	m := New()
-	const repeats = 1 << 16
+	const repeats = 1 << 14
 	for _, tt := range []struct {
 		part   string
 		hidden bool

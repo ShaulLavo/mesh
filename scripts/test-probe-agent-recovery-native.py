@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the app-server reader of the native recovery probe."""
+import contextlib
 import os
 from pathlib import Path
 import runpy
@@ -42,15 +43,20 @@ class RepliesTests(unittest.TestCase):
         stopped = threading.Event()
 
         def notify():
-            while not stopped.wait(0.001):
-                os.write(self.writer, b'{"method":"notice"}\n')
+            with contextlib.suppress(BrokenPipeError):
+                while not stopped.is_set():
+                    os.write(self.writer, b'{"method":"notice"}\n' * 100)
+
+        def finish():
+            end.cancel()
+            stopped.set()
+            self.stream.close()  # ends a write that waits for room in the pipe
+            notices.join()
+            os.close(self.writer)
 
         notices = threading.Thread(target=notify)
-        end = threading.Timer(10, stopped.set)
-        self.addCleanup(os.close, self.writer)
-        self.addCleanup(notices.join)
-        self.addCleanup(stopped.set)
-        self.addCleanup(end.cancel)
+        end = threading.Timer(3, stopped.set)
+        self.addCleanup(finish)
         notices.start()
         end.start()
         with self.assertRaisesRegex(ValueError, "timed out"):
