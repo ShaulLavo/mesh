@@ -88,11 +88,12 @@ def scenario(fixture):
     target = ("--host", host, running["sessionId"], "--instance", running["instance"])
     for identity, context in (("bob", None), ("bob", bob["contextId"]), ("alice", bob["contextId"])):
         scope = ["--identity", identity] + (["--context", context] if context else [])
-        for command in (["logs", "--stream", "stdout"], ["wait", "--timeout", "200ms"],
+        # The timeout of wait covers starting the client too, so it keeps the default.
+        for command in (["logs", "--stream", "stdout"], ["wait"],
                         ["input", "--write-key", "x", "--offset", "0", "--text", "no"],
                         ["signal", "--signal", "term"], ["kill"], ["rm"]):
             code = mesh(fixture, "session", command[0], *target, *command[1:], *scope, ok=False)
-            assert code == "access.denied", (identity, context, command, code)
+            assert code == "access.denied", (identity, context, command, REPLIES[-1])
 
     # The raw controls refuse the other caller's credential too.
     bob_caller = credential(fixture, "bob")

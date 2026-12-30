@@ -127,8 +127,14 @@ class IsolationPolicyPermissionsTest(unittest.TestCase):
             prepare_isolation(owner)
 
     def test_policy_is_private_under_the_hosted_umask(self):
+        self.check_private_setup(0o022)
+
+    def test_fixture_directories_are_private_under_a_group_writable_umask(self):
+        self.check_private_setup(0o002)
+
+    def check_private_setup(self, umask):
         from isolation import prepare_isolation
-        previous = os.umask(0o022)
+        previous = os.umask(umask)
         self.addCleanup(os.umask, previous)
         with tempfile.TemporaryDirectory(prefix="m-policy-mode-") as temporary:
             root = Path(temporary)
@@ -140,6 +146,9 @@ class IsolationPolicyPermissionsTest(unittest.TestCase):
             self.assertEqual(policy.stat().st_mode & 0o777, 0o600)
             self.assertEqual(policy.stat().st_nlink, 1)
             self.assertEqual(json.loads(policy.read_text())["primary"], "mesh.test")
+            fixture = root / "fixture-config"
+            fixture.mkdir()
+            self.assertEqual(fixture.stat().st_mode & 0o022, 0, "Mesh refuses a config directory others can write to")
 
 
 class EntryPointContractTest(unittest.TestCase):

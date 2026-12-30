@@ -9,19 +9,21 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestAttachConcurrentWriterPrefillsLargePipe(t *testing.T) {
+// The peer writes less than the pipe holds, so a pipe that was not full takes
+// all of it without blocking and proves nothing. The pipe keeps the capacity it
+// was given: Linux refuses to enlarge one, and makes new ones smaller, while the
+// user's other programs hold many.
+func TestAttachConcurrentWriterStartsWithAFullPipe(t *testing.T) {
 	var capacity int
-	drained := exerciseConcurrentPipeWriter(t, func(output *os.File) {
+	filled := exerciseConcurrentPipeWriter(t, func(output *os.File) int {
 		var err error
-		capacity, err = unix.FcntlInt(output.Fd(), unix.F_SETPIPE_SZ, 128<<10)
+		capacity, err = unix.FcntlInt(output.Fd(), unix.F_GETPIPE_SZ, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if capacity < 128<<10 {
-			t.Fatalf("pipe capacity = %d, want at least 128 KiB", capacity)
-		}
+		return capacity / 2
 	})
-	if want := int64(capacity) + 64<<10; drained != want {
-		t.Errorf("large-pipe regression drained %d bytes, want full prefill plus peer writes (%d)", drained, want)
+	if filled != int64(capacity) {
+		t.Errorf("the pipe held %d bytes before the peer wrote, want its whole capacity of %d", filled, capacity)
 	}
 }

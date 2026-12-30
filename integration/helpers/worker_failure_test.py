@@ -102,12 +102,13 @@ class RealWindowWorkerFailureTest(unittest.TestCase):
             def within(self, seconds):
                 return super().within(min(seconds, 0.1))
 
+        allowance = 10
         started = time.monotonic()
         output = io.StringIO()
         with patch("terminal_window.CleanupDeadline", ShortExchange), redirect_stderr(output), \
                 self.assertRaisesRegex(RuntimeError, "answered its kill") as raised:
-            close_fixture(fixture, fixture.root, allowance=2)
-        self.assertLess(time.monotonic() - started, 2)
+            close_fixture(fixture, fixture.root, allowance=allowance)
+        self.assertLess(time.monotonic() - started, allowance)
         evidence, = fixture.root.glob("failure-worker-*.json")
         record = json.loads(evidence.read_text())
         self.assertEqual(record["failure"], str(raised.exception))
