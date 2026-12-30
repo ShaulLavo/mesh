@@ -165,24 +165,27 @@ func verifyWithObserver(obs darwinObserver, port int) (AttributedListener, error
 	return VerifyAttributedListeners(port, sockets)
 }
 
-// The sockets of another user's process can't be read, but they accept.
 func TestDarwinRefusesPortHeldByAnotherUser(t *testing.T) {
 	for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
-		t.Run(address, func(t *testing.T) {
-			ln, err := net.Listen("tcp", address)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = ln.Close() }()
-			obs := defaultDarwinObserver()
-			obs.processSocks = func(int) ([]DarwinSocket, bool, error) { return nil, true, nil }
+		t.Run(address, func(t *testing.T) { refusesUnreadableListener(t, address) })
+	}
+}
 
-			_, err = verifyWithObserver(obs, ln.Addr().(*net.TCPAddr).Port)
-			var fault ListenerFault
-			if !errors.As(err, &fault) {
-				t.Fatalf("unreadable holder = %v, want ListenerFault", err)
-			}
-		})
+// The sockets of another user's process can't be read, but they accept.
+func refusesUnreadableListener(t *testing.T, address string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	obs := defaultDarwinObserver()
+	obs.processSocks = func(int) ([]DarwinSocket, bool, error) { return nil, true, nil }
+
+	_, err = verifyWithObserver(obs, ln.Addr().(*net.TCPAddr).Port)
+	var fault ListenerFault
+	if !errors.As(err, &fault) {
+		t.Fatalf("unreadable holder = %v, want ListenerFault", err)
 	}
 }
 
