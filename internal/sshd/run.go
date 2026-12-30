@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/creack/pty"
 	"github.com/shaul/mesh/internal/terminal"
 	"github.com/shaul/mesh/internal/terminfo"
+	"github.com/shaul/mesh/internal/worker"
 	gossh "golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 )
@@ -65,76 +67,79 @@ func ParseRunRequest(raw []byte) (RunRequest, error) {
 	return request, nil
 }
 
-func runProcess(channel charmssh.Session, state *windowState, request RunRequest) (status int, result error) {
-	var inputDone <-chan struct{}
-	defer func() {
-		finishSession(channel, status, result)
-		_ = channel.Close()
-		if inputDone != nil {
-			<-inputDone
-		}
-	}()
+// directProcess is one started command and our ends of its streams. The
+// command stays unreaped until its group needs no more signals, so the group ID
+// cannot pass to another process.
+type directProcess struct {
+	command *exec.Cmd
+	master  *os.File // nil without a terminal
+	input   io.WriteCloser
+	outputs []processOutput
+	exited  chan struct{} // closed once status and exitErr hold the leader's result
+	status  int
+	exitErr error
+}
+
+type processOutput struct {
+	from io.ReadCloser
+	to   io.Writer
+}
+
+func runProcess(channel charmssh.Session, state *windowState, request RunRequest) {
+	defer channel.Close() //nolint:errcheck // the exit status was already sent
+	process, err := startProcess(channel, state, request)
+	if err != nil {
+		finishSession(channel, 1, err)
+		return
+	}
+	go process.awaitLeader()
+	inputDone := make(chan struct{})
+	go func() { defer close(inputDone); process.relayInput(channel) }()
+	outputDone := make(chan struct{})
+	go func() { defer close(outputDone); process.relayOutputs() }()
+	process.supervise(channel, state, outputDone)
+	_ = channel.Close()
+	process.closeStreams()
+	<-outputDone
+	<-process.exited
+	_ = process.command.Wait()
+	<-inputDone
+}
+
+func startProcess(channel charmssh.Session, state *windowState, request RunRequest) (*directProcess, error) {
 	ctx := channel.Context()
 	command, err := prepareProcess(ctx, state, request)
 	if err != nil {
-		return 1, err
+		return nil, err
 	}
-	input, writer, err := os.Pipe()
-	if err != nil {
-		return 1, fmt.Errorf("prepare SSH input: %w", err)
-	}
-	defer input.Close()  //nolint:errcheck // process result owns the exit status
-	defer writer.Close() //nolint:errcheck // release relay on every exit
 	if err := ctx.Err(); err != nil {
-		return 1, fmt.Errorf("SSH launch canceled: %w", err)
+		return nil, fmt.Errorf("SSH launch canceled: %w", err)
 	}
-	var master *os.File
-	if state != nil {
-		size := state.size()
-		master, err = startProcessTerminal(command, &pty.Winsize{Cols: uint16(size.Cols), Rows: uint16(size.Rows)}) //nolint:gosec // dimensions were checked at the SSH boundary
-	} else {
-		raw := channel.Context().Value(channelKey{}).(gossh.Channel)
-		command.Stdin, command.Stdout, command.Stderr = input, raw, raw.Stderr()
-		err = command.Start()
+	raw := ctx.Value(channelKey{}).(gossh.Channel)
+	process := &directProcess{command: command, exited: make(chan struct{})}
+	if state == nil {
+		return process, process.startPiped(raw)
 	}
+	size := state.size()
+	master, err := startProcessTerminal(command, &pty.Winsize{Cols: uint16(size.Cols), Rows: uint16(size.Rows)}) //nolint:gosec // dimensions were checked at the SSH boundary
 	if err != nil {
-		return 1, fmt.Errorf("start SSH command: %w", err)
+		return nil, fmt.Errorf("start SSH command: %w", err)
 	}
-	if master != nil {
-		defer func() { _ = master.Close() }()
+	process.master, process.input, process.outputs = master, master, []processOutput{{master, raw}}
+	return process, nil
+}
+
+func (p *directProcess) startPiped(channel gossh.Channel) error {
+	input, inputErr := p.command.StdinPipe()
+	stdout, stdoutErr := p.command.StdoutPipe()
+	stderr, stderrErr := p.command.StderrPipe()
+	// Start returns Err without launching, and then closes the pipes it holds.
+	p.command.Err = errors.Join(p.command.Err, inputErr, stdoutErr, stderrErr)
+	if err := p.command.Start(); err != nil {
+		return fmt.Errorf("start SSH command: %w", err)
 	}
-	inputRelayDone := make(chan struct{})
-	inputDone = inputRelayDone
-	go func() { defer close(inputRelayDone); relayProcessInput(channel, writer, master) }()
-	outputDone := make(chan struct{})
-	if master != nil {
-		go func() {
-			defer close(outputDone)
-			_, _ = io.Copy(channel.Context().Value(channelKey{}).(gossh.Channel), master)
-		}()
-	} else {
-		close(outputDone)
-	}
-	finished := make(chan struct{})
-	signals := make(chan charmssh.Signal, 16)
-	channel.Signals(signals)
-	defer channel.Signals(nil)
-	completed := make(chan struct{})
-	go watchProcess(ctx, channel, command, master, state, signals, completed, finished)
-	err = command.Wait()
-	close(completed)
-	<-finished
-	_ = writer.Close()
-	select {
-	case <-outputDone:
-	case <-ctx.Done():
-		_ = channel.Close()
-		if master != nil {
-			_ = master.Close()
-		}
-		<-outputDone
-	}
-	return processResult(err)
+	p.input, p.outputs = input, []processOutput{{stdout, channel}, {stderr, channel.Stderr()}}
+	return nil
 }
 
 func startProcessTerminal(command *exec.Cmd, size *pty.Winsize) (master *os.File, err error) {
@@ -165,21 +170,6 @@ func startProcessTerminal(command *exec.Cmd, size *pty.Winsize) (master *os.File
 		return nil, fmt.Errorf("start SSH terminal process: %w", err)
 	}
 	return master, nil
-}
-
-func processResult(err error) (int, error) {
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		status := exit.ExitCode()
-		if status < 0 {
-			status = 128 + int(exit.Sys().(syscall.WaitStatus).Signal())
-		}
-		return status, nil
-	}
-	if err != nil {
-		return 1, fmt.Errorf("wait for SSH command: %w", err)
-	}
-	return 0, nil
 }
 
 func prepareProcess(ctx context.Context, state *windowState, request RunRequest) (*exec.Cmd, error) {
@@ -221,42 +211,87 @@ func prepareProcess(ctx context.Context, state *windowState, request RunRequest)
 	return command, nil
 }
 
-func relayProcessInput(channel charmssh.Session, writer, master *os.File) {
-	if master != nil {
-		_, _ = io.Copy(master, channel)
+func (p *directProcess) awaitLeader() {
+	defer close(p.exited)
+	pid := p.command.Process.Pid
+	if err := worker.ObserveChildExit(pid); err != nil {
+		p.exitErr = fmt.Errorf("wait for SSH command: %w", err)
 		return
 	}
-	_, _ = io.Copy(writer, channel)
-	_ = writer.Close()
+	p.status, p.exitErr = exitedStatus(pid)
 }
 
-func watchProcess(ctx context.Context, channel charmssh.Session, command *exec.Cmd, master *os.File, state *windowState, signals <-chan charmssh.Signal, completed <-chan struct{}, done chan<- struct{}) {
-	defer close(done)
-	for {
+func signalStatus(signal syscall.Signal) int { return 128 + int(signal) }
+
+func (p *directProcess) relayInput(channel charmssh.Session) {
+	_, _ = io.Copy(p.input, channel)
+	if p.master == nil {
+		_ = p.input.Close()
+	}
+}
+
+// relayOutputs returns once every writer has closed the output. A caller that
+// leaves first loses the rest, but the command can still write it.
+func (p *directProcess) relayOutputs() {
+	var relays sync.WaitGroup
+	for _, output := range p.outputs {
+		relays.Go(func() {
+			_, _ = io.Copy(output.to, output.from)
+			_, _ = io.Copy(io.Discard, output.from)
+		})
+	}
+	relays.Wait()
+}
+
+func (p *directProcess) closeStreams() {
+	_ = p.input.Close()
+	for _, output := range p.outputs {
+		_ = output.from.Close()
+	}
+}
+
+// supervise returns when the leader has exited and the output has ended, or
+// when the caller has left and the group got its signals. The caller gets the
+// exit status as soon as the leader exits, as OpenSSH sends it.
+func (p *directProcess) supervise(channel charmssh.Session, state *windowState, outputDone <-chan struct{}) {
+	signals := make(chan charmssh.Signal, 16)
+	channel.Signals(signals)
+	defer channel.Signals(nil)
+	running := p.exited
+	for running != nil || outputDone != nil {
 		select {
-		case <-completed:
-			return
-		default:
-		}
-		select {
-		case <-completed:
-			return
-		case <-ctx.Done():
+		case <-channel.Context().Done():
 			_ = channel.Close()
-			hangupProcess(command.Process, master, completed)
+			p.hangup()
 			return
+		case <-running:
+			running = nil
+			if p.exitErr != nil {
+				finishSession(channel, 1, p.exitErr)
+				p.hangup()
+				return
+			}
+			sendExitStatus(channel, p.status)
+		case <-outputDone:
+			outputDone = nil
 		case sig := <-signals:
-			if value, ok := processSignals[sig]; ok && command.Process.Signal(syscall.Signal(0)) == nil {
-				signalProcess(command.Process.Pid, master, value)
+			if value, ok := processSignals[sig]; ok {
+				signalGroup(p.foregroundGroup(), value)
 			}
 		case _, open := <-windowChanges(state):
 			if !open {
 				state = nil
 				continue
 			}
-			resizeProcess(master, state)
+			resizeProcess(p.master, state)
 		}
 	}
+}
+
+// sendExitStatus leaves the channel open, unlike Session.Exit.
+func sendExitStatus(channel charmssh.Session, status int) {
+	payload := struct{ Status uint32 }{uint32(status)} //nolint:gosec // an exit status fits in one byte
+	_, _ = channel.SendRequest("exit-status", false, gossh.Marshal(&payload))
 }
 
 func resizeProcess(master *os.File, state *windowState) {
@@ -285,51 +320,55 @@ var processSignals = map[charmssh.Signal]syscall.Signal{
 	"TERM": syscall.SIGTERM, "KILL": syscall.SIGKILL, "USR1": syscall.SIGUSR1, "USR2": syscall.SIGUSR2,
 }
 
+// hangupGrace is how long a group has between SIGHUP and SIGKILL.
+const hangupGrace = 500 * time.Millisecond
+
 // signalGroup is a variable so tests can see which groups a hangup signals.
 var signalGroup = func(group int, signal syscall.Signal) { _ = syscall.Kill(-group, signal) }
 
-func signalProcess(pid int, master *os.File, signal syscall.Signal) {
-	signalGroup(foregroundGroup(pid, master), signal)
-}
-
-func foregroundGroup(pid int, master *os.File) int {
-	if master == nil {
-		return pid
+// foregroundGroup is the terminal's foreground group while the leader runs.
+// The terminal forgets it when the leader exits, and only the leader's own
+// group ID stays reserved until the reap.
+func (p *directProcess) foregroundGroup() int {
+	leader := p.command.Process.Pid
+	if p.master == nil || p.leaderExited() {
+		return leader
 	}
-	raw, err := master.SyscallConn()
+	raw, err := p.master.SyscallConn()
 	if err != nil {
-		return pid
+		return leader
 	}
 	var foreground int
 	var ioctlErr error
 	err = raw.Control(func(fd uintptr) { foreground, ioctlErr = unix.IoctlGetInt(int(fd), unix.TIOCGPGRP) })
 	if err != nil || ioctlErr != nil || foreground <= 1 {
-		return pid
+		return leader
 	}
 	return foreground
 }
 
-// A dropped connection hangs up the terminal: one SIGHUP per process group.
-// Bash exits without hanging up its background jobs when a second SIGHUP
-// arrives while it handles the first. Closing the master here would add the
-// kernel's own SIGHUP to the shell, so runProcess closes it after the exit.
-func hangupProcess(process *os.Process, master *os.File, completed <-chan struct{}) {
-	if process.Signal(syscall.Signal(0)) == nil {
-		group := foregroundGroup(process.Pid, master)
-		signalGroup(group, syscall.SIGHUP)
-		if group != process.Pid {
-			signalGroup(process.Pid, syscall.SIGHUP)
-		}
-	}
-	timer := time.NewTimer(500 * time.Millisecond)
-	defer timer.Stop()
+func (p *directProcess) leaderExited() bool {
 	select {
-	case <-completed:
-		return
-	case <-timer.C:
-		if process.Signal(syscall.Signal(0)) == nil {
-			signalGroup(process.Pid, syscall.SIGKILL)
-			_ = process.Kill()
-		}
+	case <-p.exited:
+		return true
+	default:
+		return false
 	}
+}
+
+// hangup ends the command's group after the caller left: one SIGHUP per process
+// group, then SIGKILL for whatever is left of the leader's group. An exited
+// leader or closed output says nothing about the other members, so they always
+// get the whole grace period. Bash exits without hanging up its background jobs
+// when a second SIGHUP arrives while it handles the first. Closing the master
+// here would add the kernel's own SIGHUP, so runProcess closes it afterwards.
+func (p *directProcess) hangup() {
+	leader := p.command.Process.Pid
+	group := p.foregroundGroup()
+	signalGroup(group, syscall.SIGHUP)
+	if group != leader {
+		signalGroup(leader, syscall.SIGHUP)
+	}
+	time.Sleep(hangupGrace)
+	signalGroup(leader, syscall.SIGKILL)
 }

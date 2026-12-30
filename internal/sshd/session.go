@@ -229,7 +229,7 @@ func handleSession(channel charmssh.Session, application SessionHandler, health 
 			finishSession(channel, 2, err)
 			return
 		}
-		_, _ = runProcess(channel, state, request)
+		runProcess(channel, state, request)
 		return
 	}
 	command, err := parseCommand(raw, state != nil, application != nil)
