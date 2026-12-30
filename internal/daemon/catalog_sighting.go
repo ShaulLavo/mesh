@@ -98,8 +98,7 @@ func (c *Catalog) readRecord(name string) (sighting, bool) {
 		return seen, found
 	}
 	seen := sighting{session: current, command: meta.CommandProcess()}
-	currentBoot := c.bootID()
-	seen.otherBoot = meta.BootID != "" && currentBoot != "" && meta.BootID != currentBoot
+	seen.otherBoot = meta.BootID != "" && c.currentBoot != "" && meta.BootID != c.currentBoot
 	if !live {
 		seen.exitedAt = *meta.ExitedAt
 	}

@@ -202,6 +202,18 @@ func (f *livingFixture) requireKept(t *testing.T) {
 	}
 }
 
+// requireRetired checks that a session whose recorded exit is older than the
+// history kept is cleaned up by itself once its worker is gone.
+func (f *livingFixture) requireRetired(t *testing.T) {
+	t.Helper()
+	if err := f.catalog.Reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expired session directory: %v", err)
+	}
+}
+
 func (f *livingFixture) requireRemovable(t *testing.T) {
 	t.Helper()
 	if state := f.state(t); state != storage.StateInterrupted && state != storage.StateExited {
@@ -250,10 +262,13 @@ func TestCatalogNeverEndsASessionWhoseWorkerRuns(t *testing.T) {
 				f.write(t)
 				f.requireKept(t)
 				living.kill()
-				if socket == "answering" {
-					return
+				switch {
+				case socket == "answering":
+				case f.meta.ExitedAt != nil:
+					f.requireRetired(t)
+				default:
+					f.requireRemovable(t)
 				}
-				f.requireRemovable(t)
 			})
 		}
 	}

@@ -482,15 +482,10 @@ func testCatalogQuarantinesContradiction(t *testing.T, contradict func(*worker.M
 		SessionsDir: sessionsDir,
 		Host:        catalogTestHost(catalogTestTime),
 		Store:       store,
-		Probe: probeFunc(func(_ context.Context, socket string) error {
-			if filepath.Base(filepath.Dir(socket)) == "BR0K" {
-				return syscall.ECONNREFUSED
-			}
-			return nil
-		}),
-		BootID:   func() string { return "boot-a" },
-		Now:      func() time.Time { return now },
-		OnChange: func(diff SessionDiff) { changed += len(diff.Added) + len(diff.Changed) },
+		Probe:       refusingProbe("BR0K"),
+		BootID:      func() string { return "boot-a" },
+		Now:         func() time.Time { return now },
+		OnChange:    func(diff SessionDiff) { changed += len(diff.Added) + len(diff.Changed) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -594,6 +589,16 @@ func (s *catalogStoreStub) ListHostSessions(context.Context, storage.HostID) ([]
 func (s *catalogStoreStub) GetSession(_ context.Context, hostID storage.HostID, sessionID storage.SessionID) (storage.Session, error) {
 	s.getCalls++
 	return storage.Session{HostID: hostID, ID: sessionID}, nil
+}
+
+// refusingProbe is a host on which every worker answers but the one of id.
+func refusingProbe(id string) probeFunc {
+	return func(_ context.Context, socket string) error {
+		if filepath.Base(filepath.Dir(socket)) == id {
+			return syscall.ECONNREFUSED
+		}
+		return nil
+	}
 }
 
 type fixedWorkerTable struct {
@@ -857,7 +862,7 @@ func TestCatalogQuarantinesTornMetadataInsteadOfFailingStartup(t *testing.T) {
 	writeCatalogMeta(t, sessionsDir, "H3TY", catalogTestMeta("H3TY", worker.StateRunning, "boot-a"))
 
 	store := &catalogStoreStub{}
-	catalog := newCatalogForTest(t, sessionsDir, store, probeFunc(func(context.Context, string) error { return nil }), func() string { return "boot-a" })
+	catalog := newCatalogForTest(t, sessionsDir, store, refusingProbe("BR0K"), func() string { return "boot-a" })
 	if err := catalog.Reconcile(context.Background()); err != nil {
 		t.Fatalf("Reconcile() error = %v; one torn record must not stop the daemon", err)
 	}

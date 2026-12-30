@@ -134,3 +134,12 @@ func TestReservationShowsWhetherAnythingWasLaunched(t *testing.T) {
 		t.Fatalf("released reservation: %v", err)
 	}
 }
+
+// The daemon looks at every process once after a session ends.
+func BenchmarkObserveWorkers(b *testing.B) {
+	for b.Loop() {
+		if table := ObserveWorkers(); table.err != nil {
+			b.Fatal(table.err)
+		}
+	}
+}

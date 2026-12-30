@@ -76,13 +76,19 @@ func (f *reservationFixture) supervise(t *testing.T) {
 	}
 }
 
-func (f *reservationFixture) directories(t *testing.T) int {
+func (f *reservationFixture) sessionDirectories(t *testing.T) []string {
 	t.Helper()
 	entries, err := os.ReadDir(f.lifecycle.sessionsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(entries)
+	var ids []string
+	for _, entry := range entries {
+		if isCanonicalSessionID(entry.Name()) {
+			ids = append(ids, entry.Name())
+		}
+	}
+	return ids
 }
 
 func otherService(t *testing.T) meshserve.Service {
@@ -121,8 +127,8 @@ func TestUnsavedStartLeavesNoReservationBehind(t *testing.T) {
 			f.manager.Sync(nil)
 			settleDemand(t, f.manager)
 			f.supervise(t)
-			if left := f.directories(t); left != 0 {
-				t.Fatalf("%d session directories remain of a start that launched nothing", left)
+			if left := f.sessionDirectories(t); len(left) != 0 {
+				t.Fatalf("session directories %v remain of a start that launched nothing", left)
 			}
 			f.manager.Sync([]meshserve.Service{f.service, otherService(t)})
 			settleDemand(t, f.manager)

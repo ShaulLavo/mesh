@@ -35,6 +35,8 @@ type Catalog struct {
 	onObservation    func(error)
 	executionJournal func() (*execution.Journal, error)
 
+	// currentBoot is the host's boot as the latest scan read it.
+	currentBoot     string
 	metadata        map[storage.SessionID]directoryRevision
 	scannedMetadata map[storage.SessionID]directoryRevision
 	// scannedExitedAt is each exited session's validated exit time, from the
@@ -190,6 +192,7 @@ func (c *Catalog) scan(ctx context.Context) ([]storage.Session, error) {
 		return nil, fmt.Errorf("daemon: read session directory %s: %w", c.sessionsDir, err)
 	}
 
+	c.currentBoot = c.bootID()
 	c.scannedMetadata = make(map[storage.SessionID]directoryRevision)
 	c.scannedExitedAt = make(map[storage.SessionID]time.Time)
 	c.scannedProblems = make(map[string]string)
