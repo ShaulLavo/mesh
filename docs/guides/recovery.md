@@ -54,6 +54,10 @@ mesh recover 7K3D --command
 If the worker still runs, recovery uses it. An attached worker requires an
 explicit takeover through the picker or `mesh recover 7K3D --takeover`.
 
+If the worker is gone but its command is still ending, recovery waits up to two
+seconds for it. A command that keeps running, for example under `nohup`, blocks
+recovery. The error names its process, and Mesh does not end it for you.
+
 ## Save an explicit restart command
 
 Save arguments as a command array:

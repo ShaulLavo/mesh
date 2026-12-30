@@ -26,6 +26,7 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/sshd"
 	"github.com/shaul/mesh/internal/storage"
+	"github.com/shaul/mesh/internal/testenv"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -346,7 +347,7 @@ func appSSHFixture(t *testing.T, handler sshd.SessionHandler) *ssh.Client {
 		var serveErr error
 		select {
 		case serveErr = <-done:
-		case <-time.After(time.Second):
+		case <-time.After(testenv.HangTimeout):
 			t.Error("owned SSH server did not stop")
 		}
 		if serveErr != nil {
@@ -361,8 +362,8 @@ func appSSHFixture(t *testing.T, handler sshd.SessionHandler) *ssh.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := &ssh.ClientConfig{User: "mesh", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(hostSigner.PublicKey()), Timeout: time.Second}
-	deadline := time.Now().Add(3 * time.Second)
+	config := &ssh.ClientConfig{User: "mesh", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)}, HostKeyCallback: ssh.FixedHostKey(hostSigner.PublicKey()), Timeout: testenv.HangTimeout}
+	deadline := time.Now().Add(testenv.HangTimeout)
 	var client *ssh.Client
 	for time.Now().Before(deadline) {
 		client, err = ssh.Dial("tcp", address, config)
@@ -391,7 +392,7 @@ func TestAppSSHChunkBurstBacksOffAdmission(t *testing.T) {
 		}
 		return 0, json.NewEncoder(session.Out).Encode(appSSHReply{})
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangTimeout)
 	defer cancel()
 	for index := range 32 {
 		_, err := remoteAppRequest(ctx, client, appspkg.Request{Action: "upload.chunk", UploadID: strings.Repeat("a", 43), Offset: int64(index), Data: []byte{1}})
@@ -410,7 +411,7 @@ func TestAppSSHAdmissionRetriesAreFinite(t *testing.T) {
 		calls.Add(1)
 		return sshFixtureExit(session.Err, 1, sshd.RateLimitMessage)
 	})
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangTimeout)
 	defer cancel()
 	_, err := remoteAppRequest(ctx, client, appspkg.Request{Action: "list"})
 	if !errors.Is(err, errAppSSHRateLimited) || calls.Load() != int64(appSSHAdmissionAttempts) {

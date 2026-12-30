@@ -197,6 +197,26 @@ func TestReservationWithoutALaunchIsSettledByTheNextDaemon(t *testing.T) {
 	f.requireStartsAfterRestart(t)
 }
 
+// A daemon can also die while it gives a reservation back, after the last file
+// and before the directory.
+func TestHalfReleasedReservationIsSettledByTheNextDaemon(t *testing.T) {
+	f := newReservationFixture(t)
+	dir := f.savedStart(t)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.requireStartsAfterRestart(t)
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty session directory: %v, want it removed", err)
+	}
+}
+
 // savedStart leaves what a daemon that died before launching leaves.
 func (f *reservationFixture) savedStart(t *testing.T) string {
 	t.Helper()
@@ -227,6 +247,12 @@ func TestAmbiguousLaunchIsNotStartedTwice(t *testing.T) {
 		"worker in a removed directory": func(t *testing.T, dir string) {
 			startLivingWorker(t, dir)
 			if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"worker in an emptied directory": func(t *testing.T, dir string) {
+			startLivingWorker(t, dir)
+			if err := errors.Join(os.RemoveAll(dir), os.Mkdir(dir, 0o700)); err != nil {
 				t.Fatal(err)
 			}
 		},

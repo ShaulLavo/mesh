@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -104,7 +105,7 @@ func TestListRemoteHostUsesWebSocketAndVerifiesIdentity(t *testing.T) {
 	defer server.Close()
 
 	host := HostRecord{MachineName: "pc", ID: hostID, MeshIdentity: hostID, Endpoint: "ws" + strings.TrimPrefix(server.URL, "http")}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangTimeout)
 	defer cancel()
 	got, err := listRemoteHost(ctx, host, dialHost, HostQueryBudget{Setup: remoteConnectTimeout, Reply: remoteConnectTimeout})
 	if err != nil {

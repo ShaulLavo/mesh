@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func TestAttachNeverMakesSharedOutputNonblocking(t *testing.T) {
@@ -46,7 +47,7 @@ func TestAttachNeverMakesSharedOutputNonblocking(t *testing.T) {
 			}()
 			select {
 			case <-conn.ready:
-			case <-time.After(time.Second):
+			case <-time.After(testenv.HangTimeout):
 				t.Fatal("attachment did not acknowledge")
 			}
 			assertOutputBlocking(t, output, "during attachment")
@@ -63,7 +64,7 @@ func TestAttachNeverMakesSharedOutputNonblocking(t *testing.T) {
 				if !cancelAttachment && err != nil {
 					t.Errorf("completed attachment = %v", err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(testenv.HangTimeout):
 				t.Fatal("attachment did not return")
 			}
 			assertOutputBlocking(t, output, "after attachment")
@@ -109,7 +110,7 @@ func exerciseConcurrentPipeWriter(t *testing.T, peerSize func(*os.File) int) int
 	}()
 	select {
 	case <-conn.ready:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("attachment did not acknowledge")
 	}
 	assertOutputBlocking(t, output, "during concurrent attachment")
@@ -145,7 +146,7 @@ func exerciseConcurrentPipeWriter(t *testing.T, peerSize func(*os.File) int) int
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("cancelled pipe attachment = %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		_ = reader.Close()
 		<-done
 		t.Error("cancelled attachment did not return")

@@ -22,7 +22,7 @@ const (
 // NeverLaunched reports that ref started no worker. The reservation itself is
 // the durable evidence, so it also holds for a daemon that did not make it. A
 // launch creates the worker's log before it starts anything, and a session
-// directory is only ever removed once nothing can run in it.
+// directory is only ever emptied and removed once nothing can run in it.
 func NeverLaunched(root string, ref session.Reservation) bool {
 	names, err := allocationFiles(root, ref.ID)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -30,6 +30,9 @@ func NeverLaunched(root string, ref session.Reservation) bool {
 	}
 	if err != nil || slices.ContainsFunc(names, func(name string) bool { return !unusedFile(name) }) {
 		return false
+	}
+	if len(names) == 0 {
+		return true
 	}
 	saved, reserved := ReservedAllocation(filepath.Join(root, ref.ID))
 	return reserved && saved == ref

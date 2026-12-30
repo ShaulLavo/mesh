@@ -19,6 +19,8 @@ var (
 	linux string
 	//go:embed darwin.sh
 	darwin string
+	//go:embed login.sh
+	guiLogin string
 	//go:embed assets/launchd.sh
 	launchdActivation string
 	//go:embed assets/mesh.service
@@ -40,10 +42,30 @@ func Script(goos string) (string, bool) {
 	case "linux":
 		return linux, true
 	case "darwin":
-		return launchdActivation + darwin, true
+		return guiLogin + launchdActivation + darwin, true
 	default:
 		return "", false
 	}
+}
+
+const loginProblemPrefix = "MESH_LOGIN_PROBLEM="
+
+// LoginCheck returns the script for /bin/sh that finds out whether a Mac can run
+// Mesh for this user. LoginProblem reads its output. Run it before the first step
+// that changes the Mac.
+func LoginCheck() string {
+	return guiLogin + "if gui_login_missing; then printf '" + loginProblemPrefix + "%s\\n' \"$login_problem\"; fi\n"
+}
+
+// LoginProblem returns why Mesh cannot run, or "" when LoginCheck found no
+// problem or got no clear answer.
+func LoginProblem(output []byte) string {
+	for line := range strings.Lines(string(output)) {
+		if problem, found := strings.CutPrefix(line, loginProblemPrefix); found {
+			return strings.TrimSpace(problem)
+		}
+	}
+	return ""
 }
 
 // Command returns the command that runs an installer script for a Go

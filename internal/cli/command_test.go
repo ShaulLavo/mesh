@@ -21,6 +21,7 @@ import (
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/session"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 	"github.com/spf13/cobra"
@@ -1394,7 +1395,7 @@ func TestKillDoesNotRefuseOnAMissedLivenessProbe(t *testing.T) {
 		if request.Type != protocol.TypeKill {
 			t.Fatalf("request = %+v", request)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("kill never reached worker")
 	}
 	writeLocalSessionDir(t, "3X1T", worker.StateExited)

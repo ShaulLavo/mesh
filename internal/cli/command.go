@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -242,6 +243,7 @@ type Dependencies struct {
 	Containment ContainmentFunc
 	OpenURL     func(context.Context, string) error
 	Now         func() time.Time
+	GOOS        string // the system that mesh daemon install installs for
 	Stdin       *os.File
 	Stdout      *os.File
 	Stderr      *os.File
@@ -270,6 +272,9 @@ func NewCommand(dependencies Dependencies) *Command {
 	}
 	if dependencies.OpenURL == nil {
 		dependencies.OpenURL = openPickerURL
+	}
+	if dependencies.GOOS == "" {
+		dependencies.GOOS = runtime.GOOS
 	}
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now
@@ -363,6 +368,9 @@ func NewCommand(dependencies Dependencies) *Command {
 			app.privacy = nil
 		}
 
+		if err := app.checkAttachKeys(cmd); err != nil {
+			return err
+		}
 		return activateClientConfig(cmd)
 	}
 
@@ -831,9 +839,6 @@ func (a *application) runHostWithContainment(
 	raw bool,
 	containment ContainmentFunc,
 ) error {
-	if _, err := a.attachmentOptions(cmd, detachKey, raw); err != nil {
-		return err
-	}
 	if resume {
 		ctx, cancel := context.WithTimeout(cmd.Context(), wakeIntentTimeout)
 		rows, err := listRemoteHost(ctx, host, a.intentDialer(cmd.ErrOrStderr()), HostQueryBudget{Setup: wakeIntentTimeout, Reply: remoteConnectTimeout})

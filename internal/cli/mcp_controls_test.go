@@ -20,6 +20,7 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	meshmcp "github.com/shaul/mesh/internal/mcp"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -102,7 +103,7 @@ func TestMCPHostPoolReuseConcurrencyAndIdleExpiry(t *testing.T) {
 	}
 
 	// Wait for idle sweeper to close pooled connections.
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(testenv.HangTimeout)
 	for closed.Load() < dials.Load() && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}

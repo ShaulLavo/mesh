@@ -13,6 +13,7 @@ import (
 	"github.com/shaul/mesh/internal/hostmetrics"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/release"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -154,7 +155,7 @@ func TestWatchVerifiedControlBuildReprobeAndCancellation(t *testing.T) {
 		t.Fatal("build was not reprobed")
 	}
 	wrong.Store(true)
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	err := watcher.watchOnce(ctx, host, request, &StateView{}, func(StateView) { t.Fatal("wrong identity published") })
 	if err == nil {

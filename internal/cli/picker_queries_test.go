@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -54,7 +55,7 @@ func TestPickerReturnCancelsAndDrainsAnInFlightSessionAction(t *testing.T) {
 			}()
 			select {
 			case <-started:
-			case <-time.After(time.Second):
+			case <-time.After(testenv.HangTimeout):
 				t.Fatal("session action did not reach the dialer")
 			}
 			return PickerSelection{}, nil
@@ -65,7 +66,7 @@ func TestPickerReturnCancelsAndDrainsAnInFlightSessionAction(t *testing.T) {
 	}
 	select {
 	case <-finished:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("picker returned before the action was canceled and drained")
 	}
 	if actionErr := <-actionResult; actionErr == nil {

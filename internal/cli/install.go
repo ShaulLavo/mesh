@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -20,6 +19,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/shaul/mesh/internal/bootstrap"
+	"github.com/shaul/mesh/internal/domainpolicy"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/tailnet"
@@ -52,11 +52,18 @@ func (a *application) daemonInstallCommand() *cobra.Command {
 }
 
 func (a *application) installLocalDaemon(cmd *cobra.Command, yes bool, daemonPort, sshPort uint16, webSocketPath string) error {
-	script, ok := installscript.Script(runtime.GOOS)
-	if !ok {
-		return fmt.Errorf("mesh has no installer for %s", runtime.GOOS)
+	goos := a.dependencies.GOOS
+	if err := checkLogin(cmd.Context(), goos); err != nil {
+		return err
 	}
-	service, err := installscript.RenderService(runtime.GOOS, installscript.ServiceOptions{
+	if err := prepareDaemonFiles(cmd.Context()); err != nil {
+		return err
+	}
+	script, ok := installscript.Script(goos)
+	if !ok {
+		return fmt.Errorf("mesh has no installer for %s", goos)
+	}
+	service, err := installscript.RenderService(goos, installscript.ServiceOptions{
 		DaemonPort:    daemonPort,
 		SSHPort:       sshPort,
 		WebSocketPath: webSocketPath,
@@ -112,6 +119,49 @@ func (a *application) installLocalDaemon(cmd *cobra.Command, yes bool, daemonPor
 	return err
 }
 
+// installsDaemon tells mesh daemon install from the daemon itself.
+func installsDaemon(command *cobra.Command) bool {
+	return command.CommandPath() == "mesh daemon install"
+}
+
+// InstallsDaemon reports whether args run mesh daemon install.
+func (c *Command) InstallsDaemon(args []string) bool {
+	command, _, err := c.Find(args)
+	return err == nil && installsDaemon(command)
+}
+
+// prepareDaemonFiles does what the daemon does when it starts. A daemon that
+// cannot do this exits, so its installer must find out before it replaces one
+// that works.
+func prepareDaemonFiles(ctx context.Context) error {
+	path, err := ConfigPath()
+	if err != nil {
+		return fmt.Errorf("deployment configuration: %w", err)
+	}
+	stateDir, err := paths.StateDirPath()
+	if err != nil {
+		return fmt.Errorf("deployment state: %w", err)
+	}
+	if err := domainpolicy.InitializeDaemonDeployment(filepath.Join(filepath.Dir(path), "domains.json"), stateDir, false); err != nil { //nolint:contextcheck // the daemon's startup takes no context
+		return fmt.Errorf("initialize deployment policy: %w", err)
+	}
+	return retireClientAliases(ctx)
+}
+
+// checkLogin refuses a Mac on which launchd cannot run Mesh for this user.
+func checkLogin(ctx context.Context, goos string) error {
+	if goos != "darwin" {
+		return nil
+	}
+	check := exec.CommandContext(ctx, "/bin/sh", "-s")
+	check.Stdin = strings.NewReader(installscript.LoginCheck())
+	output, _ := check.Output() // without a clear answer the installer decides
+	if problem := installscript.LoginProblem(output); problem != "" {
+		return errors.New(problem)
+	}
+	return nil
+}
+
 // stageOwnBinary copies this executable somewhere disposable. The installer
 // removes the file it is given, which is right for a binary uploaded over SSH
 // and would delete the installed Mesh if it were handed the real path.
@@ -153,7 +203,7 @@ func (a *application) confirmInstall(cmd *cobra.Command, daemonPort, sshPort uin
 		return false, errors.New("installing needs an interactive terminal, or pass --yes")
 	}
 	where := "a systemd user service"
-	if runtime.GOOS == "darwin" {
+	if a.dependencies.GOOS == "darwin" {
 		where = "a launchd agent"
 	}
 	stateDir, _ := paths.StateDir()
