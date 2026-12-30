@@ -93,7 +93,7 @@ func (c sessionChannel) Accept() (gossh.Channel, <-chan *gossh.Request, error) {
 	return channel, requests, err //nolint:wrapcheck // preserve the channel acceptance result
 }
 
-func configureSessions(server *charmssh.Server, application SessionHandler, health charmssh.Handler, files *sshfs.Filesystem) {
+func configureSessions(server *charmssh.Server, application SessionHandler, health charmssh.Handler, files *sshfs.Filesystem, commands *commandGroup) {
 	server.ChannelHandlers = maps.Clone(server.ChannelHandlers)
 	if server.ChannelHandlers == nil {
 		server.ChannelHandlers = make(map[string]charmssh.ChannelHandler)
@@ -108,7 +108,7 @@ func configureSessions(server *charmssh.Server, application SessionHandler, heal
 		return prepareTerminal(ctx, session, pty, emulate)
 	}
 	handler := charmssh.Handler(func(session charmssh.Session) {
-		handleSession(session, application, health)
+		handleSession(session, application, health, commands)
 	})
 	if files != nil {
 		handler = files.Middleware(handler)
@@ -213,7 +213,7 @@ func validTerminalName(name string) bool {
 	return true
 }
 
-func handleSession(channel charmssh.Session, application SessionHandler, health charmssh.Handler) {
+func handleSession(channel charmssh.Session, application SessionHandler, health charmssh.Handler, commands *commandGroup) {
 	state, _ := channel.Context().Value(windowStateKey{}).(*windowState)
 	defer waitForWindows(state)
 	defer channel.Close() //nolint:errcheck // also release the channel after a handler panic
@@ -229,6 +229,11 @@ func handleSession(channel charmssh.Session, application SessionHandler, health 
 			finishSession(channel, 2, err)
 			return
 		}
+		if !commands.begin() {
+			finishSession(channel, 1, errServerStopping)
+			return
+		}
+		defer commands.done()
 		runProcess(channel, state, request)
 		return
 	}

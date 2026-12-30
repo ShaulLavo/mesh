@@ -1,15 +1,17 @@
 package sshd
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
-	"io"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	gossh "golang.org/x/crypto/ssh"
@@ -37,7 +39,7 @@ func TestServeHelper(_ *testing.T) {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
 	err := Serve(ctx, Config{HostKey: ed25519.NewKeyFromSeed(config.Seed), AuthorizedKeys: config.AuthorizedKeys,
-		Addr: config.Addr, ScopeMembership: fixtureNoScopes,
+		Addr: config.Addr, ScopeMembership: fixtureNoScopes, Ready: func() { fmt.Println("ready") },
 		Handler: func(context.Context, Session) (int, error) { return 0, nil }})
 	if err != nil {
 		os.Exit(3)
@@ -85,7 +87,10 @@ func startServeHelper(t *testing.T) (*exec.Cmd, *gossh.Client) {
 	}
 	server := exec.Command(os.Args[0], "-test.run=^TestServeHelper$") //nolint:gosec // test helper in the current executable
 	server.Env = append(os.Environ(), serveHelperVariable+"="+string(raw))
-	server.Stdout, server.Stderr = io.Discard, io.Discard
+	output, err := server.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +100,9 @@ func startServeHelper(t *testing.T) (*exec.Cmd, *gossh.Client) {
 			_ = server.Wait()
 		}
 	})
+	if line, err := bufio.NewReader(output).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("server start: %q, %v", line, err)
+	}
 	conn := waitForListener(t, config.Addr)
 	expected, err := gossh.NewPublicKey(host.Public())
 	if err != nil {
@@ -110,4 +118,25 @@ func startServeHelper(t *testing.T) (*exec.Cmd, *gossh.Client) {
 	client := gossh.NewClient(transport, channels, requests)
 	t.Cleanup(func() { _ = client.Close() })
 	return server, client
+}
+
+func TestCommandGroupStopIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		group := &commandGroup{}
+		if !group.begin() || !group.begin() {
+			t.Fatal("a running server refused a command")
+		}
+		started := time.Now()
+		if group.stop(time.Second) || time.Since(started) != time.Second {
+			t.Fatalf("stop with running commands took %s", time.Since(started))
+		}
+		if group.begin() {
+			t.Fatal("a stopped server started a command")
+		}
+		group.done()
+		group.done()
+		if !group.stop(time.Second) {
+			t.Fatal("stop did not see that every command ended")
+		}
+	})
 }

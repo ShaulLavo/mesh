@@ -82,7 +82,10 @@ and device grant revocation apply to both modes.
 
 Replacing the local Mesh binary or restarting the local daemon leaves a
 running outbound command connected. Restarting the destination daemon closes
-the SSH connection and cancels the remote command. If the connection ends
+the SSH connection and cancels the remote command: its process group gets
+SIGHUP, and SIGKILL half a second later, before the daemon exits. A shell opened
+with `mesh ssh` ends the same way. Your call reports that the SSH connection
+ended. Saved sessions keep running. If the connection ends
 before the result arrives, the command may already have made changes.
 Check the destination before running it again.
 
