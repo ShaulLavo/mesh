@@ -55,6 +55,8 @@ On-demand routes are private, like every Mesh service.
   `serve /dev` (or `serve :5173`). `mesh ls` shows the label in the TITLE column,
   and `mesh ID` attaches to the session's output. Connections wait until every
   upstream port accepts.
+- **Slow answers.** A request waits for as long as the program works on it. It
+  ends when the client goes away or the program ends.
 - **Idle.** Every open connection through Mesh counts: keep-alives, WebSockets,
   and requests on the tailnet path. A client that connects to the upstream port
   directly does not count, and cannot start a stopped route. When the count

@@ -42,9 +42,16 @@ func Hibernation(row protocol.SessionInfo) *recovery.Hibernation {
 // wire so older clients keep listing its host.
 const stateHibernated = "hibernated"
 
+// stateUnknown is the STATE cell of a session Mesh can call neither running
+// nor over. Like a hibernated one, it keeps an ordinary state on the wire.
+const stateUnknown = "unknown"
+
 func displayState(row protocol.SessionInfo) string {
 	if Hibernation(row) != nil {
 		return stateHibernated
+	}
+	if row.UnknownReason != "" {
+		return stateUnknown
 	}
 	return row.State
 }

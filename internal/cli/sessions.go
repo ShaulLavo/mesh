@@ -36,6 +36,9 @@ type Session struct {
 	worker.Meta
 	Dir      string
 	Liveness Liveness
+	// UnknownReason says why a session with unknown liveness can be called
+	// neither running nor over.
+	UnknownReason string
 }
 
 // State returns the state to display, reconciling what the worker last wrote
@@ -74,11 +77,12 @@ func List() ([]Session, error) {
 
 	rows := make([]sessionListingRow, len(entries))
 	jobs := make(chan int)
+	workers := sync.OnceValue(worker.ObserveWorkers)
 	var probes sync.WaitGroup
 	for range min(8, len(entries)) {
 		probes.Go(func() {
 			for i := range jobs {
-				rows[i] = readSessionListingRow(filepath.Join(root, entries[i].Name()))
+				rows[i] = readSessionListingRow(filepath.Join(root, entries[i].Name()), workers)
 			}
 		})
 	}
@@ -119,8 +123,8 @@ type sessionListingRow struct {
 	activeAt time.Time
 }
 
-func readSessionListingRow(dir string) sessionListingRow {
-	current, ok := readLocalSession(dir)
+func readSessionListingRow(dir string, workers func() worker.WorkerTable) sessionListingRow {
+	current, ok := readLocalSession(dir, workers)
 	if !ok {
 		return sessionListingRow{}
 	}
@@ -131,7 +135,7 @@ func readSessionListingRow(dir string) sessionListingRow {
 	return sessionListingRow{current: current, activeAt: activity.LastActiveAt()}
 }
 
-func readLocalSession(dir string) (Session, bool) {
+func readLocalSession(dir string, workers func() worker.WorkerTable) (Session, bool) {
 	if _, err := os.Lstat(paths.Forgotten(dir)); err == nil {
 		return Session{}, false
 	}
@@ -143,8 +147,8 @@ func readLocalSession(dir string) (Session, bool) {
 	if err != nil || !meta.HasTerminal() {
 		return Session{}, false
 	}
-	liveness := probeLiveness(dir, &meta)
-	return Session{Meta: meta, Dir: dir, Liveness: liveness}, true
+	liveness, reason := probeLiveness(dir, &meta, workers)
+	return Session{Meta: meta, Dir: dir, Liveness: liveness, UnknownReason: reason}, true
 }
 
 // ErrNoLocalSession reports that an ID names no session on this host. It is
@@ -168,7 +172,7 @@ func Find(id string) (Session, error) {
 		return Session{}, fmt.Errorf("read session %s directory: %w", id, err)
 	}
 	if err == nil && entry.IsDir() {
-		if current, ok := readLocalSession(dir); ok && current.ID == id {
+		if current, ok := readLocalSession(dir, worker.ObserveWorkers); ok && current.ID == id {
 			return current, nil
 		}
 	}
@@ -198,26 +202,39 @@ var probeWorker = func(socket string) error {
 	return nil
 }
 
-func probeLiveness(dir string, meta *worker.Meta) Liveness {
+func probeLiveness(dir string, meta *worker.Meta, workers func() worker.WorkerTable) (Liveness, string) {
+	return socketLiveness(dir, meta, workers, func() error { return probeWorker(paths.Socket(dir)) })
+}
+
+// socketLiveness asks a session's worker, and the host's processes when it
+// does not answer. A refused socket alone proves nothing: macOS also refuses
+// when a living worker's queue is full.
+func socketLiveness(dir string, meta *worker.Meta, workers func() worker.WorkerTable, probe func() error) (Liveness, string) {
 	bootID := worker.BootID()
-	if meta.BootID != "" && bootID != "" && meta.BootID != bootID {
-		return LivenessGone
+	if meta.BootID == "" || bootID == "" || meta.BootID == bootID {
+		err := probe()
+		if err == nil {
+			return LivenessAlive, ""
+		}
+		if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED) {
+			return LivenessUnknown, ""
+		}
 	}
-	err := probeWorker(paths.Socket(dir))
-	if err == nil {
-		return LivenessAlive
+	life, reason := workers().Session(dir, meta.CommandProcess())
+	if life == worker.LifeRunning && meta.State == worker.StateExited {
+		return LivenessAlive, ""
 	}
-	if !errors.Is(err, syscall.ENOENT) && !errors.Is(err, syscall.ECONNREFUSED) {
-		return LivenessUnknown
+	if life != worker.LifeGone {
+		return LivenessUnknown, reason
 	}
 	// The worker writes its exit before removing the socket. A failed dial
 	// can therefore make the metadata read before the probe stale.
 	refreshed, err := worker.ReadMeta(dir)
 	if err != nil {
-		return LivenessUnknown
+		return LivenessUnknown, ""
 	}
 	*meta = refreshed
-	return LivenessGone
+	return LivenessGone, ""
 }
 
 // Spawn starts a detached worker for command and returns the new session once

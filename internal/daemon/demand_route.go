@@ -10,6 +10,7 @@ import (
 
 	"github.com/shaul/mesh/internal/protocol"
 	meshserve "github.com/shaul/mesh/internal/serve"
+	"github.com/shaul/mesh/internal/session"
 )
 
 const (
@@ -92,8 +93,11 @@ type demandRouteState struct {
 	blocked error
 	// waiting is the shared answer while a kept route is held or waiting to
 	// restart. It is logged outside the route lock, once per such state.
-	waiting     *demandWaitingAnswer
-	sessionID   string
+	waiting   *demandWaitingAnswer
+	sessionID string
+	// unlaunched is an attempt that may stay in the saved record although no
+	// process was ever made for it, until settleUnlaunched gives it back.
+	unlaunched  session.Reservation
 	failure     string
 	connections int
 	idleTimer   *time.Timer

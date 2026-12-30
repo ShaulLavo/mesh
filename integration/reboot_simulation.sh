@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/isolate.sh" || exit 1
-# A running record from another boot is historical evidence, not a process the
-# new daemon may resurrect.
+# A reboot ends every process, so a running record from another boot is
+# historical evidence that the new daemon must not resurrect. The boot in the
+# record alone proves nothing: while the worker still runs, the session stays.
 set -uo pipefail
 source "$(dirname -- "${BASH_SOURCE[0]}")/helpers/daemon_ready.sh" || exit 1
 
@@ -115,18 +116,29 @@ PY
 "$MESH" daemon >"$T/daemon2.log" 2>&1 &
 DAEMON2=$!
 wait_for_fixture_daemon "$DAEMON2" || fail "replacement daemon did not start: $(cat "$T/daemon2.log")"
+# The daemon answers only after its first scan.
+[ "$(database_state)" = detached ] || fail "session with a living worker was recorded as '$(database_state)'"
+kill -0 "$WORKER_PID" 2>/dev/null || fail "boot mismatch test worker died before classification"
+kill -0 "$SESSION_PID" 2>/dev/null || fail "boot mismatch test session died before classification"
+if "$MESH" rm "$SID" >"$T/remove.out" 2>&1; then
+  fail "session $SID was removed while its worker runs"
+fi
+grep -q "session $SID is detached; kill it before removing it" "$T/remove.out" || fail "removal was refused for another reason: $(cat "$T/remove.out")"
+[ -S "$MESH_STATE_DIR/s/$SID/sock" ] || fail "refused removal deleted the session's socket"
+
+# The worker goes first, or it would record a normal exit.
+kill -9 "$WORKER_PID" || fail "could not end the worker"
+kill -9 "$SESSION_PID" 2>/dev/null
 deadline=$((SECONDS + 30))
 while (( SECONDS < deadline )); do
   [ "$(database_state)" = interrupted ] && break
   sleep 0.05
 done
 [ "$(database_state)" = interrupted ] || fail "old-boot session was not recorded as interrupted"
-kill -0 "$WORKER_PID" 2>/dev/null || fail "boot mismatch test worker died before classification"
-kill -0 "$SESSION_PID" 2>/dev/null || fail "boot mismatch test session died before classification"
 "$MESH" ls --daemon --all | grep -q "$SID.*interrupted" || fail "daemon did not report $SID as interrupted"
 if timeout --kill-after=1s 30s "$MESH" attach --daemon "$SID" </dev/null >"$T/resurrect.out" 2>&1; then
   fail "daemon attached to interrupted session $SID"
 fi
 grep -q interrupted "$T/resurrect.out" || fail "daemon rejected interrupted session without explaining its state"
 
-echo "PASS: simulated reboot classified reachable session $SID as interrupted and refused resurrection"
+echo "PASS: simulated reboot kept session $SID while its worker ran, then recorded it as interrupted and refused resurrection"

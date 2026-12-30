@@ -68,6 +68,8 @@ type session struct {
 	previousAttempt        bool
 	// hibernation marks an exited agent session that resumes on selection.
 	hibernation *recovery.Hibernation
+	// uncertain marks a session its host can call neither running nor over.
+	uncertain bool
 }
 
 type selection interface{ pickerSelection() }
@@ -904,6 +906,9 @@ func sessionStateLabel(current session) string {
 	if current.hibernation != nil {
 		return "hibernated · " + safeText(string(current.hibernation.Provider))
 	}
+	if current.uncertain {
+		return unknownValue
+	}
 	return catalogSessionState(current.state)
 }
 
@@ -1058,6 +1063,9 @@ func (styles pickerStyles) stateText(state string) string {
 }
 
 const forgetLabel = "forget"
+
+// unknownValue is what the picker shows for something it cannot tell.
+const unknownValue = "unknown"
 
 // hint is one footer entry. An empty key renders a plain status phrase.
 type hint struct{ key, label string }

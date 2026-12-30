@@ -87,6 +87,7 @@ func (c *scopedCatalog) Remove(context.Context, storage.SessionID) error {
 	c.mutations.Add(1)
 	return nil
 }
+func (c *scopedCatalog) Doubt(storage.SessionID) string { return "" }
 func (c *scopedCatalog) PruneLabelled(context.Context, string, storage.SessionID) ([]storage.SessionID, error) {
 	c.mutations.Add(1)
 	return nil, nil
