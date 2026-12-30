@@ -58,15 +58,15 @@ func wakeTarget(host HostRecord) wakeclient.Target {
 	return wakeclient.Target{ID: host.ID, Name: host.MachineName, Endpoint: host.Endpoint}
 }
 
+// wakeHost wakes the machine whose identity is stored for the host. A name has
+// to belong to that machine alone among all known ones, this one included. A
+// sleeping machine can't confirm it, so a caller that got here by name checks
+// it on the first answer, before it does anything else there.
 func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, wakeConnectTimeout)
 	defer cancel()
-	if host.targetName != "" {
-		conn, _, err := openVerifiedHostInfo(ctx, host, a.dependencies.DialControl)
-		if err != nil {
-			return err
-		}
-		_ = conn.Close()
+	if err := confirmSleepingTarget(ctx, host); err != nil {
+		return err
 	}
 	if a.dependencies.Wake != nil {
 		return a.dependencies.Wake(ctx, host)
@@ -79,12 +79,42 @@ func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.W
 	if err != nil {
 		return fmt.Errorf("wake host %s: %w", HostLabel(host), err)
 	}
+	if err := acceptWokenTarget(ctx, host, result.Host); err != nil {
+		return err
+	}
 	if result.AlreadyOnline {
 		_, err = fmt.Fprintf(output, "%s is already online\n", a.privacy.Value("host", HostLabel(host)))
 		return err
 	}
 	_, err = fmt.Fprintf(output, "wake packet for %s sent by %s\n", a.privacy.Value("host", HostLabel(host)), a.privacy.Value("host", result.Sender))
 	return err
+}
+
+// confirmSleepingTarget checks a name with what this machine knows by itself.
+func confirmSleepingTarget(ctx context.Context, host HostRecord) error {
+	if host.targetName == "" {
+		return nil
+	}
+	stateDir, err := paths.StateDir()
+	if err != nil {
+		return fmt.Errorf("locate own naming state: %w", err)
+	}
+	owner, err := localNameRecord(ctx, stateDir)
+	if err != nil {
+		return err
+	}
+	return confirmTargetName(host, owner)
+}
+
+// acceptWokenTarget keeps the name from the first answer and checks it.
+func acceptWokenTarget(ctx context.Context, host HostRecord, info protocol.HostInfo) error {
+	if host.targetName == "" {
+		return nil
+	}
+	if err := rememberHostName(ctx, host, info); err != nil {
+		return err
+	}
+	return verifyNamedTarget(ctx, host, info)
 }
 
 func (a *application) intentDialer(output io.Writer) HostDialer {
