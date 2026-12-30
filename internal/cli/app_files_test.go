@@ -64,7 +64,7 @@ func testAppFileUpload(t *testing.T, operation, image string) {
 		t.Fatalf("changed URL: %s", out)
 	}
 	files := appFileArchive(t, archive)
-	if !strings.Contains(files["index.html"], `<img src="0-image.png"`) || files["0-image.png"] != "image" {
+	if !strings.Contains(files["index.html"], `<img src="image.png"`) || files["image.png"] != "image" {
 		t.Fatalf("uploaded page missing selected image: %v", files)
 	}
 	entries, err := os.ReadDir(staging)

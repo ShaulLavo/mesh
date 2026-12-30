@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -56,12 +57,12 @@ func TestPreparePageGalleryPreservesAssetsAndEscapesNames(t *testing.T) {
 	pageFile(t, site, "image.png", "nested image")
 	directory := preparedPage(t, image, video, page, report, site)
 	content := pageContent(t, directory, "index.html")
-	for _, fragment := range []string{"shot &amp; photo.png", `src="0-shot%20&amp;%20photo.png"`, `<video src="1-clip.webm" controls>`, `href="2-mock.html"`, `href="3-report.md"`, `href="4-interactive/index.html"`} {
+	for _, fragment := range []string{"shot &amp; photo.png", `src="shot%20&amp;%20photo.png"`, `<video src="clip.webm" controls>`, `href="mock.html"`, `href="report.md"`, `href="interactive/index.html"`} {
 		if !strings.Contains(content, fragment) {
 			t.Fatalf("gallery missing %q: %s", fragment, content)
 		}
 	}
-	if pageContent(t, directory, "4-interactive/image.png") != "nested image" || pageContent(t, directory, "0-shot & photo.png") != "image" {
+	if pageContent(t, directory, "interactive/image.png") != "nested image" || pageContent(t, directory, "shot & photo.png") != "image" {
 		t.Fatal("asset contents changed")
 	}
 }
@@ -82,6 +83,91 @@ func TestPreparePageHTMLAndRelativeAssets(t *testing.T) {
 	}
 }
 
+func TestPreparePageFollowsAssetsOfAssets(t *testing.T) {
+	const page = `<link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script>`
+	files := map[string]string{
+		"style.css": "body{background:url(bg.png)}",
+		"bg.png":    "background",
+		"app.js":    `import "./part.mjs"`,
+		"part.mjs":  "export {}",
+	}
+	root := t.TempDir()
+	sources := []string{pageFile(t, root, "bg.png", files["bg.png"]), pageFile(t, root, "mock.html", page)}
+	for _, name := range []string{"style.css", "app.js", "part.mjs"} {
+		sources = append(sources, pageFile(t, root, name, files[name]))
+	}
+	directory := preparedPage(t, sources...)
+	if content := pageContent(t, directory, "index.html"); content != page {
+		t.Fatalf("index is not the selected page: %s", content)
+	}
+	for name, content := range files {
+		if pageContent(t, directory, name) != content {
+			t.Fatalf("%s changed", name)
+		}
+	}
+}
+
+func TestPreparePageRecognizesEncodedAssetNames(t *testing.T) {
+	for _, test := range []struct{ name, reference string }{
+		{"Screen Shot (1).png", "Screen%20Shot%20(1).png"},
+		{"red & blue.png", "red &amp; blue.png"},
+		{"red & green.png", "red%20&amp;%20green.png"},
+		{"größe.png", "gr%C3%B6%C3%9Fe.png"},
+		{"50% off.png", "50%25%20off.png"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			html := `<style>img{width:100%}</style><img src="` + test.reference + `">`
+			page := pageFile(t, root, "mock.html", html)
+			image := pageFile(t, root, test.name, "image")
+			directory := preparedPage(t, page, image)
+			if content := pageContent(t, directory, "index.html"); content != html {
+				t.Fatalf("index is not the selected page: %s", content)
+			}
+			if pageContent(t, directory, test.name) != "image" {
+				t.Fatal("asset changed")
+			}
+		})
+	}
+}
+
+func TestPreparePageGalleryKeepsPagesWorking(t *testing.T) {
+	const html = `<link rel="stylesheet" href="style.css">`
+	root := t.TempDir()
+	style := pageFile(t, root, "style.css", "body{color:red}")
+	notes := pageFile(t, root, "notes.txt", "notes")
+	mock := pageFile(t, root, "mock.html", html)
+	other := pageFile(t, root, "other.html", html)
+	index := pageFile(t, root, "index.html", html)
+	for _, test := range []struct {
+		name  string
+		pages []string
+		want  []string
+	}{
+		{"unused extra file", []string{mock}, []string{"mock.html"}},
+		{"two pages", []string{mock, other}, []string{"mock.html", "other.html"}},
+		{"page named like the gallery", []string{index}, []string{"0-index.html"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := preparedPage(t, append(slices.Clone(test.pages), style, notes)...)
+			gallery := pageContent(t, directory, "index.html")
+			for _, name := range append(slices.Clone(test.want), "style.css", "notes.txt") {
+				if !strings.Contains(gallery, `href="`+name+`"`) {
+					t.Fatalf("gallery does not link %s: %s", name, gallery)
+				}
+			}
+			for _, name := range test.want {
+				if pageContent(t, directory, name) != html {
+					t.Fatalf("%s changed", name)
+				}
+			}
+			if pageContent(t, directory, "style.css") != "body{color:red}" {
+				t.Fatal("stylesheet changed")
+			}
+		})
+	}
+}
+
 func TestPreparePageDuplicateNamesRemainSeparate(t *testing.T) {
 	root := t.TempDir()
 	first := pageFile(t, root, "first/image.png", "first")
@@ -89,6 +175,14 @@ func TestPreparePageDuplicateNamesRemainSeparate(t *testing.T) {
 	directory := preparedPage(t, first, second)
 	if pageContent(t, directory, "0-image.png") != "first" || pageContent(t, directory, "1-image.png") != "second" {
 		t.Fatal("duplicate names overwrote each other")
+	}
+	numbered := pageFile(t, root, "0-image.png", "numbered")
+	directory = preparedPage(t, first, second, numbered)
+	gallery := pageContent(t, directory, "index.html")
+	for name, content := range map[string]string{"0-0-image.png": "first", "1-image.png": "second", "0-image.png": "numbered"} {
+		if pageContent(t, directory, name) != content || !strings.Contains(gallery, `src="`+name+`"`) {
+			t.Fatalf("%s is missing or holds another file", name)
+		}
 	}
 }
 
