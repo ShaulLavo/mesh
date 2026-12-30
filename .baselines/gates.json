@@ -6381,39 +6381,6 @@
       "source": "from terminal_window import run_outside_containing_session, Fixture, Terminal, PROMPT, eventually, require"
     },
     {
-      "key": "[\"ruff\",\"integration/helpers/recovery_transactions.py\",\"E402\",\"Module level import not at top of file\",\"\",\"from mesh_control import round_trip\"]",
-      "allowance": 1,
-      "reason": "Pre-wave fixture initialization precedes imports. Phase 4 must preserve helper import paths when moving setup.",
-      "gate": "ruff",
-      "file": "integration/helpers/recovery_transactions.py",
-      "rule": "E402",
-      "text": "Module level import not at top of file",
-      "function": "",
-      "source": "from mesh_control import round_trip"
-    },
-    {
-      "key": "[\"ruff\",\"integration/helpers/recovery_transactions.py\",\"E402\",\"Module level import not at top of file\",\"\",\"from ssh_sessions import SSHFixture\"]",
-      "allowance": 1,
-      "reason": "Pre-wave fixture initialization precedes imports. Phase 4 must preserve helper import paths when moving setup.",
-      "gate": "ruff",
-      "file": "integration/helpers/recovery_transactions.py",
-      "rule": "E402",
-      "text": "Module level import not at top of file",
-      "function": "",
-      "source": "from ssh_sessions import SSHFixture"
-    },
-    {
-      "key": "[\"ruff\",\"integration/helpers/recovery_transactions.py\",\"E402\",\"Module level import not at top of file\",\"\",\"from terminal_window import Fixture, Terminal, PROMPT, eventually, require, run_outside_containing_session\"]",
-      "allowance": 1,
-      "reason": "Pre-wave fixture initialization precedes imports. Phase 4 must preserve helper import paths when moving setup.",
-      "gate": "ruff",
-      "file": "integration/helpers/recovery_transactions.py",
-      "rule": "E402",
-      "text": "Module level import not at top of file",
-      "function": "",
-      "source": "from terminal_window import Fixture, Terminal, PROMPT, eventually, require, run_outside_containing_session"
-    },
-    {
       "key": "[\"ruff\",\"integration/helpers/shell_recovery.py\",\"E402\",\"Module level import not at top of file\",\"\",\"from terminal_window import run_outside_containing_session, Fixture, Terminal, eventually, require\"]",
       "allowance": 1,
       "reason": "Pre-wave fixture initialization precedes imports. Phase 4 must preserve helper import paths when moving setup.",

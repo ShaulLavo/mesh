@@ -233,6 +233,8 @@ First bounded follow-up:
 
 4. On recurrence, read the retained child-start errno and path first. Distinguish child launch failure from a worker that remains alive but cannot publish metadata or a socket. Use the owned process and resource receipts to assess load, process limits, and path effects. Attribute a pre-exec syscall only with a retained syscall trace. Neither the source path nor the load is a demonstrated cause yet.
 
+Update, 2026-12-30: `integration/window_entry.sh` failed once in 48 runs with the same `launch worker …: readiness` prefix. The worker had joined its systemd scope and the fixture ended about 1.2 seconds later, so the worker ended early instead of using up the 30-second wait. The rest of the message was lost, so it is not established that this is the same failure. Both fixtures start `window_shell.sh`. Another 60 starts, four side by side with two busy loops on one core, all passed. Step 1 is partly done: a failing recovery fixture now prints every worker log, including an empty one, and names each session that never published. On recurrence, read the errno there: `ETXTBSY` points at the command's file, `EPERM` or `EIO` at the controlling terminal and `EAGAIN` at a process limit. An empty log means that the worker ended without reporting an error, for example because it was killed.
+
 Keep this item open until a bounded reproduction establishes the cause and a focused regression proves its repair. Preserve readiness and recovery assertions and their deadlines. No new issue or broad reproduction campaign is required for this recorded follow-up.
 
 ## Local verification follow-up, 2026-10-10
