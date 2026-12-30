@@ -1072,7 +1072,7 @@ func TestForgottenSessionRetirementRetriesDatabaseFailureAndInterruptedCleanup(t
 	meta := catalogTestMeta("7K3D", worker.StateRunning, "previous-boot")
 	writeCatalogMeta(t, root, meta.ID, meta)
 	failingStore := &retirementFailureStore{CatalogStore: store}
-	catalog := newCatalogForTest(t, root, failingStore, probeFunc(func(context.Context, string) error { return nil }), func() string { return "boot-a" })
+	catalog := newCatalogForTest(t, root, failingStore, refusingProbe(meta.ID), func() string { return "boot-a" })
 	if err := catalog.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/shaul/mesh/internal/sockdiag"
 )
 
-// A process that is still between two programs after these reads leaves the
+// A process whose arguments are still refused after these reads leaves the
 // answer open.
 const (
 	argumentReads     = 100
@@ -32,34 +32,28 @@ func hostProcesses() ([]int, error) {
 // another user, neither of which is one of this user's workers. It reads the
 // exact vector from the kernel: ps separates arguments with spaces, which a
 // directory name may contain.
+//
+// The kernel refuses the vector of a process that is starting, ending or
+// replacing its program. That is over within a moment, and until then nobody
+// can say whether the process is a worker, so it is read again.
 func processArguments(pid int) ([]string, error) {
-	raw, readErr := readSettledArguments(pid)
-	if readErr == nil {
-		return parseProcessArguments(raw)
-	}
-	info, alive, err := sockdiag.DarwinProcessBirth(pid)
-	if err != nil {
-		return nil, errors.Join(readErr, err)
-	}
-	if !alive || int(info.UID) != os.Geteuid() {
-		return nil, nil
-	}
-	return nil, readErr
-}
-
-// readSettledArguments reads one argument vector. The kernel answers EIO while
-// a process ends or replaces its program, because its memory is then neither
-// the old nor the new one. That is over within a moment, and until then
-// nobody can say whether the process is a worker.
-func readSettledArguments(pid int) ([]byte, error) {
-	for range argumentReads - 1 {
+	var refused error
+	for range argumentReads {
 		raw, err := unix.SysctlRaw("kern.procargs2", pid)
-		if !errors.Is(err, unix.EIO) {
-			return raw, err //nolint:wrapcheck // ObserveWorkers names the process
+		if err == nil {
+			return parseProcessArguments(raw)
 		}
+		info, alive, birthErr := sockdiag.DarwinProcessBirth(pid)
+		if birthErr != nil {
+			return nil, errors.Join(err, birthErr)
+		}
+		if !alive || int(info.UID) != os.Geteuid() {
+			return nil, nil
+		}
+		refused = err
 		time.Sleep(argumentReadPause)
 	}
-	return unix.SysctlRaw("kern.procargs2", pid) //nolint:wrapcheck // ObserveWorkers names the process
+	return nil, refused
 }
 
 // parseProcessArguments reads the argument count, the executable's path and

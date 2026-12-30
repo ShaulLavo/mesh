@@ -74,6 +74,19 @@ func TestSessionLifeTellsAFinishingWorkerFromARunningOne(t *testing.T) {
 	}
 }
 
+// A worker's child carries the worker's arguments until it runs the command,
+// so two processes can answer to one session.
+func TestSessionLifeAsksTheWorkerAndNotItsNewChild(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "7K3D")
+	const childless, busy = "echo\nread line\n", "sleep 600 &\necho\nwait\n"
+	startArguments(t, "7K3D", dir, childless)
+	startArguments(t, "7K3D", dir, busy)
+	startArguments(t, "7K3D", dir, childless)
+	if life, _ := ObserveWorkers().Session(dir, session.CommandProcess{}); life != LifeRunning {
+		t.Fatalf("worker beside childless processes = %d, want running", life)
+	}
+}
+
 func TestSessionLifeNeedsAReadableProcessTableToEndASession(t *testing.T) {
 	table := WorkerTable{workers: map[string][]runningWorker{}, err: errors.New("process list is unavailable")}
 	life, doubt := table.Session(filepath.Join(t.TempDir(), "7K3D"), session.CommandProcess{})

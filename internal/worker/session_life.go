@@ -77,14 +77,20 @@ func (t WorkerTable) add(pid int, args []string) {
 // The reason says what is in the way when neither an end nor a working worker
 // can be shown.
 func (t WorkerTable) Session(dir string, command session.CommandProcess) (SessionLife, string) {
+	finishing := false
 	for _, worker := range t.workers[filepath.Base(dir)] {
 		if !sameSessionDir(worker.dir, dir) {
 			continue
 		}
-		if commandEnded(worker.pid) {
-			return LifeFinishing, ""
+		if !commandEnded(worker.pid) {
+			return LifeRunning, ""
 		}
-		return LifeRunning, ""
+		// This may also be the worker's own child, which carries the worker's
+		// arguments until it runs the command. The worker itself decides.
+		finishing = true
+	}
+	if finishing {
+		return LifeFinishing, ""
 	}
 	if t.err != nil {
 		return LifeUnknown, fmt.Sprintf("the processes of this host could not be read (%v). Try again in a moment", t.err)
