@@ -72,6 +72,10 @@ Folder-access approvals can need renewing after an update for the same reason. [
 
 `mesh kill` ends a running session. This one has already ended. `mesh ls` hides ended sessions and prints `N ended session hidden; mesh ls --all lists them`. Run `mesh ls --all` to see them, and `mesh rm ID` to forget one.
 
+## A session shows `unknown`
+
+Mesh can call the session neither running nor over, so `mesh rm` keeps it. `mesh rm ID` says why. The usual reason is a worker that was killed while its command went on: end the process it names, then run `mesh rm ID` again.
+
 ## After a reboot a session shows `interrupted`
 
 A reboot kills every process on the host, and Mesh does not pretend otherwise. The session keeps its directory, shell history and last screen so you can relaunch. See [Recover a workspace](guides/recovery.md).

@@ -71,9 +71,11 @@ A second client that attaches to an attached session takes it over. The first cl
 
 The daemon is a coordinator. If it owned every PTY, updating it would kill live work, so workers own them instead. After a restart the daemon scans the session directories and reconnects.
 
-A reboot kills every process, and Mesh does not hide that. Each `meta.json` records the kernel boot ID. A session whose boot ID differs from the current one is `interrupted`. The session states are `running`, `detached`, `exited` and `interrupted`. [Recover a workspace](../guides/recovery.md) describes what you get back for an interrupted session.
+A reboot kills every process, and Mesh does not hide that. Each `meta.json` records the kernel boot ID, so a session from an earlier boot is not asked for an answer. It is `interrupted`. The session states are `running`, `detached`, `exited` and `interrupted`. [Recover a workspace](../guides/recovery.md) describes what you get back for an interrupted session.
 
-State is derived, not stored. A worker whose socket answers is running. A socket that is gone with no recorded exit means `interrupted`, and so does a `meta.json` that is damaged or contradicts itself. A worker that neither answers nor refuses keeps its recorded state. SQLite caches what the workers already say.
+State is derived, not stored. A worker whose socket answers is running. If it does not answer, the host's process list decides: a worker's arguments name its session and directory. A session is over only when neither its worker nor its command is in that list. It is then `exited` if the worker recorded an exit, and `interrupted` otherwise. SQLite caches the result.
+
+Nothing else ends a session. A `meta.json` can be damaged or contradict itself while its worker is in good health, and macOS refuses a connection both when a worker is gone and when its queue is full. When Mesh cannot tell, for example because the command outlived its worker, `mesh ls` shows `unknown`, and `mesh rm` keeps the session and says what to do.
 
 ## How clients reach a host
 

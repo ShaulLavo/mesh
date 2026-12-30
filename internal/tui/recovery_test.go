@@ -265,6 +265,15 @@ func TestHibernatedSessionReadsAsHibernatedAndEnterResumesItsConversation(t *tes
 	}
 }
 
+func TestSessionThatIsNeitherRunningNorOverReadsAsUnknown(t *testing.T) {
+	row := savedPickerSession()
+	row.State, row.UnknownReason = "detached", "its worker is gone"
+	view := ansi.Strip(recoveryPicker(row).View().Content)
+	if !strings.Contains(view, "unknown") {
+		t.Fatalf("uncertain session view:\n%s", view)
+	}
+}
+
 func TestResumedHibernationReadsAsAnOrdinaryExit(t *testing.T) {
 	row := savedPickerSession()
 	row.State = "exited"

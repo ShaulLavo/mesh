@@ -18,6 +18,6 @@ Each session runs in its own detached `mesh session-worker` process that owns on
 
 ## Consequences
 
-The daemon can crash, restart or update with sessions untouched. A session's fate lives in files the worker writes, so it is known while the daemon is down. State is derived: a worker whose socket answers is `running`, and a missing socket with no recorded exit is `interrupted`. A boot ID mismatch means the machine rebooted under it.
+The daemon can crash, restart or update with sessions untouched. A session's fate lives in files the worker writes, so it is known while the daemon is down. State is derived: a worker whose socket answers is `running`, and a worker that is no longer in the host's process list and recorded no exit is `interrupted`. A boot ID mismatch means the machine rebooted under it.
 
 The cost is one process per session and a directory layout that has to stay compatible across versions, because a new daemon must read workers an old one started.
