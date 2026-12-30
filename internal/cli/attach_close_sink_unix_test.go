@@ -60,7 +60,7 @@ func checkAttachmentCloseScreen(t *testing.T, cause error, redirect bool) {
 	}
 	checkCloseSinkError(t, cause, err)
 	_, _ = io.WriteString(screen, after)
-	want := before + `{"ok":true}` + restoreTerminalState + after
+	want := before + `{"ok":true}` + terminal.NewModeTracker().Restore() + after
 	got := make([]byte, len(want))
 	if _, err := io.ReadFull(master, got); err != nil {
 		t.Fatal(err)

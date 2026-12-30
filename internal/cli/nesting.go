@@ -185,22 +185,23 @@ func (keys *attachmentKeys) update(message protocol.Control) error {
 	return nil
 }
 
-func (keys *attachmentKeys) detachIndex(input []byte) int {
+// claimed returns the control bytes that detach this client at the moment. Every
+// other key belongs to the session or to a client nested in it.
+func (keys *attachmentKeys) claimed() []byte {
 	keys.mu.Lock()
 	defer keys.mu.Unlock()
 	if keys.raw {
-		return -1
+		return nil
 	}
-	for index, value := range input {
-		if value == keys.detachKey && (keys.explicit || !keys.dynamic || !keys.nested) {
-			return index
-		}
-		// A legacy inner client cannot register and still owns ctrl+^ at
-		// depth one. Claim leave-all only while registration proves that an
-		// inner client understands the new key ownership.
-		if value == keys.leaveKey && keys.outermost && keys.supported && keys.nested && !keys.leaveOff {
-			return index
-		}
+	var claimed []byte
+	if keys.explicit || !keys.dynamic || !keys.nested {
+		claimed = append(claimed, keys.detachKey)
 	}
-	return -1
+	// A legacy inner client cannot register and still owns ctrl+^ at
+	// depth one. Claim leave-all only while registration proves that an
+	// inner client understands the new key ownership.
+	if keys.outermost && keys.supported && keys.nested && !keys.leaveOff {
+		claimed = append(claimed, keys.leaveKey)
+	}
+	return claimed
 }
