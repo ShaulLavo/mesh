@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -221,15 +222,10 @@ func holdJournalLock(t *testing.T, state string) func() {
 	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX); err != nil {
 		t.Fatal(err)
 	}
-	released := false
-	release := func() {
-		if released {
-			return
-		}
-		released = true
+	release := sync.OnceFunc(func() {
 		_ = unix.Flock(int(file.Fd()), unix.LOCK_UN)
 		_ = file.Close()
-	}
+	})
 	t.Cleanup(release)
 	return release
 }
