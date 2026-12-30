@@ -54,6 +54,9 @@ mark_activation_pending() {
 		activation_required=1
 	fi
 }
+clear_activation_pending() {
+	rm -f "$activation_pending" || fail service_install "cannot clear the service activation marker"
+}
 if [ -z "$source_binary" ]; then
 	[ -x "$binary_path" ] ||
 		fail service_install "the upload was skipped but $binary_path is missing"
@@ -119,7 +122,6 @@ activate_launchd_service "$remote_uid" "$plist_path" "$reload_required"
 if [ "$activation_changed" -eq 1 ]; then
 	changed=1
 fi
-rm -f "$activation_pending" || fail service_install "cannot clear the service activation marker"
 
 if [ "$changed" -eq 1 ]; then
 	printf 'MESH_INSTALL_RESULT=configured\n'

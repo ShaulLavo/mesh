@@ -259,14 +259,14 @@ func rawArchive(t *testing.T, entries []archiveTestEntry) (*os.File, Info) {
 
 func assertNoTransferTemporaries(t *testing.T, directory string) {
 	t.Helper()
-	entries, err := os.ReadDir(directory)
+	err := filepath.WalkDir(directory, func(path string, _ fs.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(filepath.Base(path), ".mesh-copy-") {
+			t.Errorf("transfer temporary remains: %s", path)
+		}
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".mesh-copy-") {
-			t.Fatalf("transfer temporary remains: %s", entry.Name())
-		}
 	}
 }
 
@@ -356,7 +356,6 @@ func TestInterruptedDirectoryMergeKeepsFileModes(t *testing.T) {
 		assertFile(t, filepath.Join(target, name), want, files[name])
 	}
 	assertNoTransferTemporaries(t, destination)
-	assertNoTransferTemporaries(t, target)
 }
 
 // Some filesystems list a name in another form than the archive had it, so the
@@ -380,6 +379,28 @@ func TestMergeKeepsFileWithoutListedModeUsable(t *testing.T) {
 // A temporary file has its final mode before the rename. In a private
 // directory it must not appear where others can open it.
 func TestMergeKeepsTemporaryFileInTargetDirectory(t *testing.T) {
+	destination, watch, err := mergePrivateFile(t, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(watch.seen) != 1 || !watch.seen["private"] {
+		t.Fatalf("temporary files appeared in %v, want only private", watch.seen)
+	}
+	assertNoTransferTemporaries(t, destination)
+}
+
+func TestInterruptedMergeRemovesTemporaryFileInSubdirectory(t *testing.T) {
+	destination, watch, err := mergePrivateFile(t, context.Canceled)
+	if !errors.Is(err, context.Canceled) || !watch.seen["private"] {
+		t.Fatalf("merge = %v with temporary files in %v, want a cancel with one in private", err, watch.seen)
+	}
+	assertNoTransferTemporaries(t, destination)
+}
+
+// mergePrivateFile merges a tree with the file private/file into an existing
+// one. The merge gets interrupt as its context error once a temporary file exists.
+func mergePrivateFile(t *testing.T, interrupt error) (string, *temporaryWatch, error) {
+	t.Helper()
 	source := filepath.Join(t.TempDir(), "tree")
 	if err := os.MkdirAll(filepath.Join(source, "private"), 0700); err != nil {
 		t.Fatal(err)
@@ -391,24 +412,20 @@ func TestMergeKeepsTemporaryFileInTargetDirectory(t *testing.T) {
 	defer func() { _ = archive.Close() }()
 	destination := t.TempDir()
 	target := filepath.Join(destination, "tree")
-	if err := os.Mkdir(target, 0755); err != nil { //nolint:gosec // the public parent is the point of this test
+	if err := os.Mkdir(target, 0755); err != nil { //nolint:gosec // the public parent is the point of these tests
 		t.Fatal(err)
 	}
-	ctx := &temporaryWatch{Context: context.Background(), target: target, seen: make(map[string]bool)}
-	if err := Receive(ctx, archive, info, destination); err != nil {
-		t.Fatal(err)
-	}
-	if len(ctx.seen) != 1 || !ctx.seen["private"] {
-		t.Fatalf("temporary files appeared in %v, want only private", ctx.seen)
-	}
+	watch := &temporaryWatch{Context: context.Background(), target: target, seen: make(map[string]bool), interrupt: interrupt}
+	return destination, watch, Receive(watch, archive, info, destination)
 }
 
 // temporaryWatch records the directories that hold a temporary file while the
 // merge copies.
 type temporaryWatch struct {
 	context.Context
-	target string
-	seen   map[string]bool
+	target    string
+	seen      map[string]bool
+	interrupt error
 }
 
 func (c *temporaryWatch) Err() error {
@@ -417,6 +434,9 @@ func (c *temporaryWatch) Err() error {
 		if len(found) > 0 {
 			c.seen[directory] = true
 		}
+	}
+	if len(c.seen) > 0 {
+		return c.interrupt
 	}
 	return nil
 }
