@@ -262,6 +262,10 @@ func TestPreparePageFromLinkedDirectory(t *testing.T) {
 		{"parent directory", []string{"..", "../shot.png"}, map[string]string{"real/index.html": "real", "real/site/index.html": "site", "shot.png": "real"}},
 		{"directory beside the directory", []string{"../other", "../shot.png"}, map[string]string{"other/index.html": "real", "shot.png": "real"}},
 		{"single page", []string{"../index.html"}, map[string]string{"index.html": "real"}},
+		{"file beside a link's target", []string{"../../links/current/../shot.png", "../only.png"}, map[string]string{"shot.png": "real", "only.png": "real"}},
+		{"parent of a link's target", []string{"../../links/current/..", "../only.png"}, map[string]string{"real/index.html": "real", "real/site/index.html": "site", "only.png": "real"}},
+		{"directory beside a link's target", []string{"../../links/current/../other", "../only.png"}, map[string]string{"other/index.html": "real", "only.png": "real"}},
+		{"single page beside a link's target", []string{"../../links/current/../index.html"}, map[string]string{"index.html": "real"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			linkedDirectory(t)
