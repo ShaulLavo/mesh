@@ -182,6 +182,68 @@ func TestClientResponseTimeoutClosesTransportWithoutChannelHandshake(t *testing.
 	}
 }
 
+func TestFileWriteWaitsWhileClientDrainsItsWindow(t *testing.T) {
+	const (
+		headerLimit = 2 * time.Second
+		drainFor    = 3 * time.Second
+		steps       = 12
+	)
+	// The whole file fits the client's channel window, so the server has sent
+	// every byte long before the client has taken them.
+	contents := bytes.Repeat([]byte("contents"), 128*1024)
+	completed := make(chan error, 1)
+	server := &ssh.Server{Handler: func(s ssh.Session) {
+		writer := &clientWriter{Session: s, responses: bufio.NewReader(s),
+			connection: s.Context().Value(ssh.ContextKeyConn).(io.Closer), timeout: headerLimit}
+		file := &FileEntry{Name: "file", Filepath: "file", Mode: 0600,
+			Size: int64(len(contents)), Reader: bytes.NewReader(contents)}
+		completed <- file.Write(writer)
+	}}
+	session := testsession.New(t, server, nil)
+	input, err := session.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	output, err := session.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Start("scp -f file"); err != nil {
+		t.Fatal(err)
+	}
+	reader := bufio.NewReader(output)
+	if _, err := reader.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := input.Write(NULL); err != nil {
+		t.Fatal(err)
+	}
+	received := make([]byte, 0, len(contents)+1)
+	chunk := make([]byte, (len(contents)+steps)/steps)
+	for len(received) < len(contents)+1 {
+		time.Sleep(drainFor / steps)
+		size, err := io.ReadFull(reader, chunk[:min(len(chunk), len(contents)+1-len(received))])
+		received = append(received, chunk[:size]...)
+		if err != nil {
+			t.Fatalf("connection ended after the client took %d of %d bytes: %v", len(received), len(contents)+1, err)
+		}
+	}
+	if !bytes.Equal(received, append(contents, 0)) {
+		t.Fatal("file contents changed")
+	}
+	if _, err := input.Write(NULL); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-completed:
+		if err != nil {
+			t.Fatalf("slow but steady client failed the transfer: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("sender did not finish after the final acknowledgement")
+	}
+}
+
 func newDroppingPeer(t *testing.T, server *ssh.Server) (*gossh.Session, *droppingConn) {
 	t.Helper()
 	address := testsession.Listen(t, server)
