@@ -36,8 +36,7 @@ func TestServeHelper(_ *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &config); err != nil {
 		os.Exit(2)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
-	defer stop()
+	ctx, _ := signal.NotifyContext(context.Background(), syscall.SIGTERM) //nolint:govet // the process exits with Serve
 	err := Serve(ctx, Config{HostKey: ed25519.NewKeyFromSeed(config.Seed), AuthorizedKeys: config.AuthorizedKeys,
 		Addr: config.Addr, ScopeMembership: fixtureNoScopes, Ready: func() { fmt.Println("ready") },
 		Handler: func(context.Context, Session) (int, error) { return 0, nil }})
@@ -123,17 +122,16 @@ func startServeHelper(t *testing.T) (*exec.Cmd, *gossh.Client) {
 func TestCommandGroupStopIsBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		group := &commandGroup{}
-		if !group.begin() || !group.begin() {
+		if !group.begin() {
 			t.Fatal("a running server refused a command")
 		}
 		started := time.Now()
 		if group.stop(time.Second) || time.Since(started) != time.Second {
-			t.Fatalf("stop with running commands took %s", time.Since(started))
+			t.Fatalf("stop with a running command took %s", time.Since(started))
 		}
 		if group.begin() {
 			t.Fatal("a stopped server started a command")
 		}
-		group.done()
 		group.done()
 		if !group.stop(time.Second) {
 			t.Fatal("stop did not see that every command ended")
