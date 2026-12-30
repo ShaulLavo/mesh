@@ -91,8 +91,9 @@ Check the destination before running it again.
 
 The same happens to an installer that restarts the daemon it runs under, such as
 `mesh daemon install` or `scripts/install.sh`. The new daemon still starts, but
-your call ends before it can show the result. Run the installer in a saved
-session to see it.
+your call ends before it can show the result. The new daemon can take about 15
+seconds to answer. Run the installer in a saved session to see the result. On a
+Mac, a failed start is also recorded in `~/.local/state/mesh/daemon.err.log`.
 
 For a long build, use a [keyed detached command](agent-execution.md).
 Save the request key before starting. The job keeps running if either daemon
