@@ -231,6 +231,50 @@ func TestPreparePageNamesDirectoriesByTheirRealName(t *testing.T) {
 	}
 }
 
+// linkedDirectory enters real/site through links/current. The files beside the
+// link have the names of the files beside the directory, but other contents.
+func linkedDirectory(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	pageFile(t, root, "real/site/index.html", "site")
+	pageFile(t, root, "real/index.html", "real")
+	pageFile(t, root, "real/shot.png", "real")
+	pageFile(t, root, "real/only.png", "real")
+	pageFile(t, root, "real/other/index.html", "real")
+	for _, name := range []string{"index.html", "shot.png", "other/index.html"} {
+		pageFile(t, root, "links/"+name, "beside the link")
+	}
+	current := filepath.Join(root, "links", "current")
+	if err := os.Symlink(filepath.Join(root, "real", "site"), current); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(current)
+}
+
+func TestPreparePageFromLinkedDirectory(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		sources []string
+		want    map[string]string
+	}{
+		{"file beside the directory", []string{"../shot.png", "../only.png"}, map[string]string{"shot.png": "real", "only.png": "real"}},
+		{"current directory", []string{".", "../shot.png"}, map[string]string{"site/index.html": "site", "shot.png": "real"}},
+		{"parent directory", []string{"..", "../shot.png"}, map[string]string{"real/index.html": "real", "real/site/index.html": "site", "shot.png": "real"}},
+		{"directory beside the directory", []string{"../other", "../shot.png"}, map[string]string{"other/index.html": "real", "shot.png": "real"}},
+		{"single page", []string{"../index.html"}, map[string]string{"index.html": "real"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			linkedDirectory(t)
+			directory := preparedPage(t, test.sources...)
+			for name, content := range test.want {
+				if got := pageContent(t, directory, name); got != content {
+					t.Fatalf("%s = %q, want %q", name, got, content)
+				}
+			}
+		})
+	}
+}
+
 func TestPreparePageGalleryLinksNamesWithColons(t *testing.T) {
 	root := t.TempDir()
 	image := pageFile(t, root, `shot-14:05 "a&b".png`, "image")
