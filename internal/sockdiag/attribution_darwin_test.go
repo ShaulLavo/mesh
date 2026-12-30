@@ -144,3 +144,81 @@ func TestDarwinLibprocDetectsSocketReplacementOnSamePort(t *testing.T) {
 		t.Fatalf("socket replacement did not change kernel identity: first=%d second=%d", first.Identity, second.Identity)
 	}
 }
+
+func freeDarwinPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+func onlyThisProcess() ([]int, error) { return []int{os.Getpid()}, nil }
+
+func verifyWithObserver(obs darwinObserver, port int) (AttributedListener, error) {
+	sockets, err := obs.attribute(context.Background(), port, onlyThisProcess)
+	if err != nil {
+		return AttributedListener{}, err
+	}
+	return VerifyAttributedListeners(port, sockets)
+}
+
+func TestDarwinRefusesPortHeldByAnotherUser(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
+		t.Run(address, func(t *testing.T) { refusesUnreadableListener(t, address) })
+	}
+}
+
+// The sockets of another user's process can't be read, but they accept.
+func refusesUnreadableListener(t *testing.T, address string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	obs := defaultDarwinObserver()
+	obs.processSocks = func(int) ([]DarwinSocket, bool, error) { return nil, true, nil }
+
+	_, err = verifyWithObserver(obs, ln.Addr().(*net.TCPAddr).Port)
+	var fault ListenerFault
+	if !errors.As(err, &fault) {
+		t.Fatalf("unreadable holder = %v, want ListenerFault", err)
+	}
+}
+
+func TestDarwinFreePortHasNoListener(t *testing.T) {
+	if _, err := verifyWithObserver(defaultDarwinObserver(), freeDarwinPort(t)); !errors.Is(err, ErrNoListener) {
+		t.Fatalf("free port = %v, want ErrNoListener", err)
+	}
+}
+
+func TestDarwinUnansweredCheckIsIncomplete(t *testing.T) {
+	obs := defaultDarwinObserver()
+	obs.accepts = func(context.Context, netip.AddrPort) (bool, error) { return false, os.ErrDeadlineExceeded }
+	if _, err := verifyWithObserver(obs, freeDarwinPort(t)); !errors.Is(err, ErrIncompleteObservation) {
+		t.Fatalf("unanswered check = %v, want ErrIncompleteObservation", err)
+	}
+}
+
+func TestDarwinServerThatStartsDuringTheCheckIsOwned(t *testing.T) {
+	obs := defaultDarwinObserver()
+	port := freeDarwinPort(t)
+	started := false
+	obs.accepts = func(context.Context, netip.AddrPort) (bool, error) {
+		started = true
+		return true, nil
+	}
+	obs.processSocks = func(pid int) ([]DarwinSocket, bool, error) {
+		if !started || pid != os.Getpid() {
+			return nil, true, nil
+		}
+		return []DarwinSocket{{PID: pid, FD: 5, Address: netip.AddrPortFrom(netip.IPv6Loopback(), uint16(port)), GenCnt: 7}}, true, nil
+	}
+	listener, err := verifyWithObserver(obs, port)
+	if err != nil || !listener.Own || listener.Identity != 7 {
+		t.Fatalf("server started during the check = %+v, %v", listener, err)
+	}
+}
