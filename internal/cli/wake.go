@@ -79,7 +79,7 @@ func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.W
 	if err != nil {
 		return fmt.Errorf("wake host %s: %w", HostLabel(host), err)
 	}
-	if err := acceptWokenTarget(ctx, host, result.Host); err != nil {
+	if err := acceptWokenTarget(ctx, host, result.Reply); err != nil {
 		return err
 	}
 	if result.AlreadyOnline {
@@ -107,14 +107,17 @@ func confirmSleepingTarget(ctx context.Context, host HostRecord) error {
 }
 
 // acceptWokenTarget keeps the name from the first answer and checks it.
-func acceptWokenTarget(ctx context.Context, host HostRecord, info protocol.HostInfo) error {
+func acceptWokenTarget(ctx context.Context, host HostRecord, reply protocol.Control) error {
 	if host.targetName == "" {
 		return nil
 	}
-	if err := rememberHostName(ctx, host, info); err != nil {
+	if err := validateNameEnvelope(reply); err != nil {
 		return err
 	}
-	return verifyNamedTarget(ctx, host, info)
+	if err := rememberHostName(ctx, host, *reply.Host); err != nil {
+		return err
+	}
+	return verifyNamedTarget(ctx, host, *reply.Host)
 }
 
 func (a *application) intentDialer(output io.Writer) HostDialer {

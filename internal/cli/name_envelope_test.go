@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,65 +148,52 @@ func (c *reviewerCountConn) WriteFrame(frame protocol.Frame) error {
 }
 
 func TestReviewerMixedHostInfoEnvelopeCannotAdmitName(t *testing.T) {
-	f := namedDestination(t)
-	original := f.info()
-	conn, _, err := openVerifiedHostInfo(t.Context(), f.host, dialControlHost)
-	if err != nil {
-		t.Fatal(err)
+	for name, ask := range map[string]func(*testing.T, HostRecord) error{
+		"connection": func(t *testing.T, host HostRecord) error {
+			conn, _, err := openVerifiedHostInfo(t.Context(), host, dialControlHost)
+			if conn != nil {
+				_ = conn.Close()
+			}
+			return err
+		},
+		"first answer to a wake": func(t *testing.T, _ HostRecord) error {
+			_, _, err := executeCommand(t, Dependencies{DialControl: func(context.Context, HostRecord) (transport.Conn, error) {
+				return nil, errors.New("no second connection")
+			}}, "wake", "destination")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := namedDestination(t)
+			if err := SaveHost(f.host); err != nil {
+				t.Fatal(err)
+			}
+			original := f.info()
+			conn, _, err := openVerifiedHostInfo(t.Context(), f.host, dialControlHost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = conn.Close()
+			if _, _, err := f.names.Rename(t.Context(), f.host.ID, "renamed", 1); err != nil {
+				t.Fatal(err)
+			}
+			f.extra.Store(&protocol.StateEvent{Seq: 99, Kind: "host.changed", Payload: protocol.StatePayload{Host: &protocol.HostInfo{ID: "foreign-owner", MachineName: "forged", NameRevision: 99}}})
+			if err := ask(t, f.host); err == nil || !strings.Contains(err.Error(), "unexpected members") {
+				t.Errorf("mixed authenticated host-info envelope = %v, want a refusal", err)
+			}
+			path, err := ConfigPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cached, err := readNameCacheFixtureClaim(filepath.Dir(path), f.host.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cached != declaredName(original) {
+				t.Errorf("mixed host-info envelope changed the cached name to %q", cached.MachineName)
+			}
+		})
 	}
-	_ = conn.Close()
-	if _, _, err := f.names.Rename(t.Context(), f.host.ID, "renamed", 1); err != nil {
-		t.Fatal(err)
-	}
-	dial := func(ctx context.Context, host HostRecord) (transport.Conn, error) {
-		conn, err := dialControlHost(ctx, host)
-		if err != nil {
-			return nil, err
-		}
-		return &reviewerMixedHostConn{Conn: conn}, nil
-	}
-	conn, _, err = openVerifiedHostInfo(t.Context(), f.host, dial)
-	if err == nil {
-		t.Error("accepted mixed authenticated host-info envelope")
-	}
-	if conn != nil {
-		_ = conn.Close()
-	}
-	path, err := ConfigPath()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cached, err := readNameCacheFixtureClaim(filepath.Dir(path), f.host.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cached != declaredName(original) {
-		t.Error("mixed host-info envelope changed cached name")
-	}
-}
-
-type reviewerMixedHostConn struct{ transport.Conn }
-
-func (c *reviewerMixedHostConn) ReadFrame() (protocol.Frame, error) {
-	frame, err := c.Conn.ReadFrame()
-	if err != nil {
-		return frame, fmt.Errorf("read fixture frame: %w", err)
-	}
-	if frame.Kind != protocol.KindControl {
-		return frame, nil
-	}
-	message, err := protocol.DecodeControl(frame.Payload)
-	if err != nil {
-		return protocol.Frame{}, fmt.Errorf("decode fixture frame: %w", err)
-	}
-	if message.Type == protocol.TypeHostInfoResult {
-		message.StateEvent = &protocol.StateEvent{Seq: 99, Kind: "host.changed", Payload: protocol.StatePayload{Host: &protocol.HostInfo{ID: "foreign-owner", MachineName: "forged", NameRevision: 99}}}
-		frame.Payload, err = message.Encode()
-	}
-	if err != nil {
-		return frame, fmt.Errorf("encode fixture frame: %w", err)
-	}
-	return frame, nil
 }
 
 func TestNamingEnvelopeAcceptsEventAndMatchingCurrent(t *testing.T) {

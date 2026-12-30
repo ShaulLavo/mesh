@@ -156,3 +156,33 @@ func TestRemoteRenameRefusesActualOwnNameBeforeRenameEffect(t *testing.T) {
 	}
 	awaitDaemonServer(t, done)
 }
+
+// Without its daemon this machine's name is only in its own naming state. It
+// counts there too, and a record that can't be read doesn't count as no name.
+func TestRemoteRenameRefusesStoredOwnNameWhileOwnDaemonIsDown(t *testing.T) {
+	for want, damage := range map[string]func(*testing.T){
+		"already claimed": func(*testing.T) {},
+		"machine name state": func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(os.Getenv("MESH_STATE_DIR"), "machine-name.json"), []byte("{"), 0o600); err != nil { //nolint:gosec // the fixture's own state directory
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(want, func(t *testing.T) {
+			remote := namedDestination(t)
+			if err := SaveHost(remote.host); err != nil {
+				t.Fatal(err)
+			}
+			storeLocalName(t, "local-own")
+			damage(t)
+			before := remote.names.Current()
+			_, _, err := executeCommand(t, Dependencies{}, "rename", remote.host.ID, "local-own")
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("rename to this machine's own name = %v, want %q", err, want)
+			}
+			if remote.names.Current() != before {
+				t.Errorf("refused rename changed the destination to %q", remote.names.Current().MachineName)
+			}
+		})
+	}
+}

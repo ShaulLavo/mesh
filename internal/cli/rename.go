@@ -61,6 +61,10 @@ func RenameHost(ctx context.Context, host HostRecord, value string, dial HostDia
 	if err != nil {
 		return machinename.Claim{}, err
 	}
+	owner, err = withStoredName(owner)
+	if err != nil {
+		return machinename.Claim{}, fmt.Errorf("check that %q isn't this machine's own name: %w", name, err)
+	}
 	hosts = withOwnerClaim(hosts, owner)
 	for _, other := range hosts {
 		if other.ID != host.ID && other.MachineName == name {
