@@ -57,20 +57,25 @@ func verifyNamedTarget(ctx context.Context, host HostRecord, info protocol.HostI
 	if info.MachineName != host.targetName {
 		return fmt.Errorf("machine name %q changed on the destination; use its exact host ID %s", host.targetName, host.ID)
 	}
-	hosts, err := LoadHosts()
-	if err != nil {
-		return err
-	}
 	owner, err := targetOwnerClaim(ctx, host, info)
 	if err != nil {
 		return err
 	}
-	return confirmTargetName(host, withOwnerClaim(hosts, owner))
+	return confirmTargetName(host, owner)
 }
 
-// confirmTargetName requires that the name still belongs to this host alone.
-func confirmTargetName(host HostRecord, hosts []HostRecord) error {
-	target, err := ResolveArgument(host.targetName, hosts)
+// confirmTargetName requires that the name still belongs to this host alone
+// among all known ones and owner, which is this machine.
+func confirmTargetName(host, owner HostRecord) error {
+	hosts, err := LoadHosts()
+	if err != nil {
+		return err
+	}
+	owner, err = withStoredName(owner)
+	if err != nil {
+		return fmt.Errorf("machine name %q may also be this machine's own; use the exact host ID %s: %w", host.targetName, host.ID, err)
+	}
+	target, err := ResolveArgument(host.targetName, withOwnerClaim(hosts, owner))
 	if err != nil {
 		return err
 	}
@@ -78,6 +83,24 @@ func confirmTargetName(host HostRecord, hosts []HostRecord) error {
 		return fmt.Errorf("machine name %q changed targets; use the exact host ID %s", host.targetName, host.ID)
 	}
 	return nil
+}
+
+// withStoredName fills in the name this machine declared when its daemon isn't
+// there to tell it.
+func withStoredName(owner HostRecord) (HostRecord, error) {
+	if owner.ID == "" || owner.MachineName != "" {
+		return owner, nil
+	}
+	stateDir, err := paths.StateDir()
+	if err != nil {
+		return HostRecord{}, fmt.Errorf("locate own naming state: %w", err)
+	}
+	claim, err := machinename.ReadClaim(stateDir, owner.ID)
+	if err != nil {
+		return HostRecord{}, fmt.Errorf("read own machine name: %w", err)
+	}
+	owner.MachineName, owner.NameRevision = claim.MachineName, claim.Revision
+	return owner, nil
 }
 
 func applyVerifiedState(ctx context.Context, host HostRecord, view *StateView, response protocol.Control, received time.Time, transit time.Duration) error {

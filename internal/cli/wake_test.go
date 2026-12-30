@@ -14,6 +14,7 @@ import (
 
 	meshdaemon "github.com/shaul/mesh/internal/daemon"
 	"github.com/shaul/mesh/internal/identity"
+	"github.com/shaul/mesh/internal/machinename"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/wake"
@@ -330,26 +331,129 @@ func declareLocalName(t *testing.T, name string) string {
 	return owner.ID
 }
 
-// This machine's own name lives in its daemon and not in the host book. A name
-// it shares with a sleeping host is ambiguous before anything is sent.
+// storeLocalName leaves only the stored name: this machine's daemon is down.
+func storeLocalName(t *testing.T, name string) string {
+	t.Helper()
+	stateDir := compactSocketTempDir(t)
+	t.Setenv("MESH_STATE_DIR", stateDir)
+	owner, _, err := identity.LoadOrCreate(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := machinename.Open(t.Context(), stateDir, owner.ID, name); err != nil {
+		t.Fatal(err)
+	}
+	return owner.ID
+}
+
+var namedIntents = [][]string{
+	{"wake", "pc"}, {"pc", "--", "/bin/true"}, {"pc", "-r"},
+	{"--host", "pc", "--", "/bin/true"}, {"--host", "pc", "-r"},
+}
+
+func requireSharedNameRefusal(t *testing.T, err error, host *commandTestHost, owner string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "is shared by hosts") || !strings.Contains(err.Error(), owner) || !strings.Contains(err.Error(), host.host.ID) {
+		t.Fatalf("error = %v, want a refusal that names both hosts", err)
+	}
+	for _, event := range host.recorded() {
+		if event != protocol.TypeHostInfo {
+			t.Fatalf("event %q reached a host with an ambiguous name", event)
+		}
+	}
+}
+
+// This machine's own name isn't in the host book. A name it shares with a
+// sleeping host is ambiguous before anything is sent.
 func TestNameSharedWithThisMachineWakesNothing(t *testing.T) {
-	for _, args := range [][]string{{"wake", "pc"}, {"pc", "--", "/bin/true"}, {"pc", "-r"}} {
+	for source, declare := range map[string]func(*testing.T, string) string{"daemon": declareLocalName, "stored": storeLocalName} {
+		for _, args := range namedIntents {
+			t.Run(source+" "+strings.Join(args, " "), func(t *testing.T) {
+				host := setupCommandTestHost(t)
+				owner := declare(t, "pc")
+				dependencies, wakes := sleepingHost(host, "pc")
+				_, _, err := executeCommand(t, dependencies, args...)
+				requireSharedNameRefusal(t, err, host, owner)
+				if *wakes != 0 {
+					t.Fatalf("an ambiguous name woke the host %d times", *wakes)
+				}
+				_, _, err = executeCommand(t, dependencies, "wake", host.host.ID)
+				if err != nil || *wakes != 1 {
+					t.Fatalf("exact host ID = %v, wake calls=%d; want one wake", err, *wakes)
+				}
+			})
+		}
+	}
+}
+
+// The check after the wake sees the stored name too.
+func TestNameTakenByThisMachineDuringTheWakeIsRefused(t *testing.T) {
+	for _, args := range namedIntents {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			host := setupCommandTestHost(t)
-			owner := declareLocalName(t, "pc")
+			dependencies, wakes := sleepingHost(host, "pc")
+			send, owner := dependencies.Wake, ""
+			dependencies.Wake = func(ctx context.Context, target HostRecord) error {
+				owner = storeLocalName(t, "pc")
+				return send(ctx, target)
+			}
+			_, _, err := executeCommand(t, dependencies, args...)
+			requireSharedNameRefusal(t, err, host, owner)
+			if *wakes != 1 {
+				t.Fatalf("wake calls=%d, want 1", *wakes)
+			}
+		})
+	}
+}
+
+func TestUnreadableLocalNameStopsNamesButNotExactIDs(t *testing.T) {
+	for _, args := range namedIntents {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			host := setupCommandTestHost(t)
+			storeLocalName(t, "study")
+			if err := os.WriteFile(filepath.Join(os.Getenv("MESH_STATE_DIR"), "machine-name.json"), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			dependencies, wakes := sleepingHost(host, "pc")
 			_, _, err := executeCommand(t, dependencies, args...)
-			if err == nil || !strings.Contains(err.Error(), "is shared by hosts") || !strings.Contains(err.Error(), owner) || !strings.Contains(err.Error(), host.host.ID) {
-				t.Fatalf("error = %v, want a refusal that names both hosts", err)
+			if err == nil || !strings.Contains(err.Error(), "machine name state") || !strings.Contains(err.Error(), host.host.ID) {
+				t.Fatalf("error = %v, want the read failure and the exact host ID", err)
 			}
-			if *wakes != 0 {
-				t.Fatalf("an ambiguous name woke the host %d times", *wakes)
+			if *wakes != 0 || len(host.recorded()) != 0 {
+				t.Fatalf("wake calls=%d, events=%v; want none", *wakes, host.recorded())
 			}
 			_, _, err = executeCommand(t, dependencies, "wake", host.host.ID)
 			if err != nil || *wakes != 1 {
 				t.Fatalf("exact host ID = %v, wake calls=%d; want one wake", err, *wakes)
 			}
 		})
+	}
+}
+
+// The first answer already carries the name. It is checked and kept even when
+// no second connection succeeds.
+func TestWakeChecksTheNameInTheFirstAnswer(t *testing.T) {
+	f := namedDestination(t)
+	if err := SaveHost(f.host); err != nil {
+		t.Fatal(err)
+	}
+	conn, _, err := openVerifiedHostInfo(t.Context(), f.host, dialControlHost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if _, _, err := f.names.Rename(t.Context(), f.host.ID, "renamed", 1); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = executeCommand(t, Dependencies{DialControl: func(context.Context, HostRecord) (transport.Conn, error) {
+		return nil, errors.New("no second connection")
+	}}, "wake", "destination")
+	if err == nil || !strings.Contains(err.Error(), "changed on the destination") || !strings.Contains(err.Error(), f.host.ID) {
+		t.Fatalf("wake = %v, want a refusal that names the exact host ID", err)
+	}
+	hosts, err := LoadHosts()
+	if err != nil || len(hosts) != 1 || hosts[0].MachineName != "renamed" {
+		t.Fatalf("known hosts = %+v, %v; want the new name", hosts, err)
 	}
 }
 
@@ -371,7 +475,7 @@ func TestMachineNameWakesItsStoredHost(t *testing.T) {
 // The name a sleeping host was stored under may be outdated. Nothing beyond the
 // wake itself happens on a host that answers with another one.
 func TestWokenHostWithAnotherNameIsRefusedBeforeAnythingElse(t *testing.T) {
-	for _, args := range [][]string{{"wake", "pc"}, {"pc", "--", "/bin/true"}, {"pc", "-r"}} {
+	for _, args := range namedIntents {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			host := setupCommandTestHost(t)
 			dependencies, wakes := sleepingHost(host, "study")

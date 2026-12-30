@@ -66,11 +66,15 @@ func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.W
 	ctx, cancel := context.WithTimeout(ctx, wakeConnectTimeout)
 	defer cancel()
 	if host.targetName != "" {
-		hosts, err := machineTargetHosts(ctx)
+		stateDir, err := paths.StateDir()
+		if err != nil {
+			return fmt.Errorf("locate own naming state: %w", err)
+		}
+		owner, err := localNameRecord(ctx, stateDir)
 		if err != nil {
 			return err
 		}
-		if err := confirmTargetName(host, hosts); err != nil {
+		if err := confirmTargetName(host, owner); err != nil {
 			return err
 		}
 	}
@@ -84,6 +88,14 @@ func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.W
 	result, err := client.Wake(ctx, wakeTarget(host))
 	if err != nil {
 		return fmt.Errorf("wake host %s: %w", HostLabel(host), err)
+	}
+	if host.targetName != "" {
+		if err := rememberHostName(ctx, host, result.Host); err != nil {
+			return err
+		}
+		if err := verifyNamedTarget(ctx, host, result.Host); err != nil {
+			return err
+		}
 	}
 	if result.AlreadyOnline {
 		_, err = fmt.Fprintf(output, "%s is already online\n", a.privacy.Value("host", HostLabel(host)))

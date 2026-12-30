@@ -38,6 +38,8 @@ and can select offline update members.
 Waking comes before that reply, because a sleeping machine cannot give one.
 `mesh wake NAME` and `mesh NAME` wake the machine whose identity is stored for
 the name. A name shared by two known machines, this one included, wakes neither.
+If the daemon on this machine is not running, Mesh uses the name it stored. If it
+cannot read that name, it wakes nothing by name; an exact ID still works.
 Mesh checks the name again when the machine answers. If the machine has been
 renamed, the command stops there: it starts no session and attaches to none.
 
