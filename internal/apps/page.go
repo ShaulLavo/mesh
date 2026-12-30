@@ -66,14 +66,7 @@ func showSources(files []string) ([]showSource, error) {
 }
 
 func inspectShowSource(file string) (showSource, error) {
-	path, err := filepath.Abs(file)
-	if err != nil {
-		return showSource{}, fmt.Errorf("app: locate selected file: %w", err)
-	}
-	source := showSource{path: path, name: filepath.Base(path)}
-	if !filepath.IsLocal(source.name) {
-		return source, fmt.Errorf("app: selected directory has no name: %s", file)
-	}
+	source := showSource{path: filepath.Clean(file)}
 	info, err := os.Lstat(source.path)
 	if err != nil {
 		return source, fmt.Errorf("app: read selected file: %w", err)
@@ -81,6 +74,14 @@ func inspectShowSource(file string) (showSource, error) {
 	source.dir = info.IsDir()
 	if !source.dir && !info.Mode().IsRegular() {
 		return source, fmt.Errorf("app: select a regular file or HTML directory: %s", file)
+	}
+	named, err := realPath(source.path)
+	if err != nil {
+		return source, fmt.Errorf("app: name selected file: %w", err)
+	}
+	source.name = filepath.Base(named)
+	if !filepath.IsLocal(source.name) {
+		return source, fmt.Errorf("app: selected directory has no name: %s", file)
 	}
 	if excluded(source.name) || secretName(source.name) {
 		return source, fmt.Errorf("app: environment, credential or generated source is excluded: %s", file)
