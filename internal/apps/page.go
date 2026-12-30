@@ -208,12 +208,12 @@ func showText(name string) bool {
 	}
 }
 
-// pageText is a text file as written and with its HTML and URL escapes decoded.
-type pageText struct{ raw, decoded string }
+// assetText is a text file as written and with its HTML and URL escapes decoded.
+type assetText struct{ raw, decoded string }
 
 var urlEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 
-func newPageText(content []byte) pageText {
+func newAssetText(content []byte) assetText {
 	decoded := urlEscape.ReplaceAllStringFunc(html.UnescapeString(string(content)), func(escape string) string {
 		value, err := url.PathUnescape(escape)
 		if err != nil {
@@ -221,27 +221,27 @@ func newPageText(content []byte) pageText {
 		}
 		return value
 	})
-	return pageText{raw: string(content), decoded: decoded}
+	return assetText{raw: string(content), decoded: decoded}
 }
 
-func (t pageText) mentions(name string) bool {
+func (t assetText) mentions(name string) bool {
 	return strings.Contains(t.raw, name) || strings.Contains(t.decoded, name)
 }
 
-func readShowText(file string, limit SizeLimit) (pageText, error) {
+func readShowText(file string, limit SizeLimit) (assetText, error) {
 	f, err := os.Open(file) //nolint:gosec // Read the explicitly selected text file; size is bounded before staging.
 	if err != nil {
-		return pageText{}, fmt.Errorf("app: open selected text file: %w", err)
+		return assetText{}, fmt.Errorf("app: open selected text file: %w", err)
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(limit.Reader(f))
 	if err != nil {
-		return pageText{}, fmt.Errorf("app: read selected text file: %w", err)
+		return assetText{}, fmt.Errorf("app: read selected text file: %w", err)
 	}
 	if limit.Exceeded(int64(len(data))) {
-		return pageText{}, errSourceTooLarge
+		return assetText{}, errSourceTooLarge
 	}
-	return newPageText(data), nil
+	return newAssetText(data), nil
 }
 
 func (c *showCopy) site(ctx context.Context, directory string, sources []showSource, page int) error {
