@@ -21,6 +21,7 @@ func TestDarwinInstallerLaunchdActivation(t *testing.T) {
 			t.Skipf("Darwin shell installer fixture requires %s: %v", tool, err)
 		}
 	}
+	script, _ := Script("darwin")
 	newBinary, adopterID, authorizedKey := darwinFixtureBinary(t)
 	tests := []struct {
 		name, mode, problem                           string
@@ -89,7 +90,7 @@ func TestDarwinInstallerLaunchdActivation(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "sh", "-s", "--", source, "7337", "2222", "/mesh", base64.StdEncoding.EncodeToString([]byte(authorizedKey)), base64.StdEncoding.EncodeToString([]byte(service))) //nolint:gosec // embedded installer, fixture-only arguments, and an external launchctl stub
 			cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "LAUNCHCTL_FIXTURE="+home, "LAUNCHCTL_MODE="+tt.mode)
-			cmd.Stdin = strings.NewReader(darwin)
+			cmd.Stdin = strings.NewReader(script)
 			output, runErr := cmd.CombinedOutput()
 			if ctx.Err() != nil {
 				t.Fatalf("installer exceeded fixture deadline: %v\n%s", ctx.Err(), output)

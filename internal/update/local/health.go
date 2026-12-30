@@ -12,10 +12,15 @@ import (
 func checkTrialHealth(state string, r trialRecord, timing trialTiming) string {
 	var soakSince time.Time
 	var ready int
-	for time.Now().Before(r.Deadline) {
+	for {
 		pid, healthy := sampleHealth(state, r.To.Digest)
 		if ready != 0 && pid != 0 && pid != ready {
 			return "daemon_restarted"
+		}
+		// Only an unhealthy sample refuses the version. A daemon that is
+		// healthy at the deadline gets to finish its soak.
+		if !healthy && r.expired() {
+			return "readiness_timeout"
 		}
 		if !healthy {
 			soakSince = time.Time{}
@@ -23,15 +28,14 @@ func checkTrialHealth(state string, r trialRecord, timing trialTiming) string {
 		if healthy {
 			ready = pid
 			if soakSince.IsZero() {
-				soakSince = time.Now()
+				soakSince = awakeNow()
 			}
-			if time.Since(soakSince) >= timing.soak && time.Now().Before(r.Deadline) {
+			if awakeNow().Sub(soakSince) >= timing.soak {
 				return ""
 			}
 		}
 		time.Sleep(timing.sample)
 	}
-	return "readiness_timeout"
 }
 
 func readyPID(state, digest string) int {

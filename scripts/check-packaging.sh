@@ -188,7 +188,7 @@ check_source_contract() {
     fail 'packaging contains a placeholder URL or repository'
   fi
 
-  sh -n scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh
+  sh -n scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh scripts/install/assets/launchd.sh
   bash -n scripts/check-packaging.sh scripts/render-demos.sh integration/*.sh
 }
 

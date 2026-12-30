@@ -31,7 +31,9 @@ type trialRecord struct {
 	From       trialImage `json:"from"`
 	To         trialImage `json:"to"`
 	WatcherPID int        `json:"watcherPid,omitempty"`
-	Deadline   time.Time  `json:"deadline"`
+	// Deadline is a reading of the awake clock of Boot, not a date.
+	Deadline time.Time `json:"deadline"`
+	Boot     string    `json:"boot,omitempty"`
 }
 
 type trialImage struct {
