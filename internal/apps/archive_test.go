@@ -124,7 +124,7 @@ func TestPackLeavesSourcePristineAndDropsGeneratedOrSecretInputs(t *testing.T) {
 }
 
 func TestPackFromLinkedDirectory(t *testing.T) {
-	for source, want := range map[string]string{".": "site", "..": "real", "../other": "real", "../site/..": "real"} {
+	for source, want := range map[string]string{".": "site", "..": "real", "../other": "real", "../site/..": "real", "../../links/current/..": "real"} {
 		t.Run(source, func(t *testing.T) {
 			linkedDirectory(t)
 			var archive bytes.Buffer
