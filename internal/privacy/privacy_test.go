@@ -241,6 +241,8 @@ func TestTextMasksValuesAfterAColonLabel(t *testing.T) {
 		{"addr:192.0.2.1:443", "addr:" + m.Value("ip", "192.0.2.1") + ":443"},
 		{"addr:fe80::1", "addr:" + m.Value("ip", "fe80::1")},
 		{"addr:::1", "addr:" + m.Value("ip", "::1")},
+		{"addr:::ffff:192.0.2.1", "addr:" + m.Value("ip", "::ffff:192.0.2.1")},
+		{"route 2001:db8:: is up", "route " + m.Value("ip", "2001:db8::") + " is up"},
 		{"id:2001:db8:0:0:0:0:0:1", "id:" + m.Value("ip", "2001:db8:0:0:0:0:0:1")},
 		{"addr:0:0:0:0:0:ffff:192.0.2.1", "addr:" + m.Value("ip", "0:0:0:0:0:ffff:192.0.2.1")},
 		{"dial 2001:db8::1: refused", "dial " + m.Value("ip", "2001:db8::1") + ": refused"},

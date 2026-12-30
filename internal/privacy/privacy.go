@@ -38,8 +38,9 @@ const (
 	ipv4Pattern  = `(?:[0-9]{1,3}\.){3}[0-9]{1,3}`
 	hexGroup     = `[0-9a-f]{1,4}`
 	// An address starts with a whole group or with "::", so the colon after a
-	// label such as addr: is not part of it.
-	ipv6Pattern = `(?:(?:\b` + hexGroup + `(?::` + hexGroup + `)*)?::(?:(?:` + hexGroup + `:)*(?:` + ipv4Pattern + `|` + hexGroup + `))?` +
+	// label such as addr: is not part of it. "::" alone names no machine.
+	ipv6Tail    = `(?:(?:` + hexGroup + `:)*(?:` + ipv4Pattern + `|` + hexGroup + `))`
+	ipv6Pattern = `(?:\b` + hexGroup + `(?::` + hexGroup + `)*::` + ipv6Tail + `?|::` + ipv6Tail +
 		`|\b(?:` + hexGroup + `:){6}(?:` + ipv4Pattern + `|` + hexGroup + `:` + hexGroup + `))(?:%[a-z0-9_.-]+)?`
 	ipPattern         = `\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]|` + ipv6Pattern + `|` + ipv4Pattern
 	accountPattern    = `[a-z0-9.!#$%&'*+=?^_` + "`" + `{|}~-]+@(?:\[[0-9a-f:.]+(?:%[a-z0-9_.-]+)?\]|[0-9a-f]*:[0-9a-f:.]+(?:%[a-z0-9_.-]+)?|[a-z0-9_][a-z0-9_.-]*)`
