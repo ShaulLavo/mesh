@@ -85,7 +85,9 @@ func startServeHelper(t *testing.T) (*exec.Cmd, *gossh.Client) {
 		t.Fatal(err)
 	}
 	server := exec.Command(os.Args[0], "-test.run=^TestServeHelper$") //nolint:gosec // test helper in the current executable
-	server.Env = append(os.Environ(), serveHelperVariable+"="+string(raw))
+	// The race detector sleeps for a second at exit, long enough for a handler
+	// that nobody waited for to finish its work.
+	server.Env = append(os.Environ(), serveHelperVariable+"="+string(raw), "GORACE=atexit_sleep_ms=0")
 	output, err := server.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
