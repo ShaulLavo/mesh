@@ -72,8 +72,6 @@ systemctl --user start mesh.service
 ```
 
 On macOS, use `launchctl kickstart -k gui/$(id -u)/dev.shaulavo.mesh`.
-Use `user/$(id -u)` in place of `gui/$(id -u)` if the service is loaded in the
-user domain.
 
 If the digest does not match, or the record says `after_migration`, install
 a compatible release with `mesh daemon install` from that release's command.

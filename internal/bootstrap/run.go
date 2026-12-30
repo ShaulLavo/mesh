@@ -20,6 +20,7 @@ import (
 	"github.com/shaul/mesh/internal/tailnet"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/wake"
+	installscript "github.com/shaul/mesh/scripts/install"
 )
 
 const (
@@ -193,6 +194,13 @@ func run(ctx context.Context, opts Options, deps dependencies) (result Result, r
 	platform, err := parsePlatform(stdout)
 	if err != nil {
 		return Result{}, err
+	}
+	if platform.OS == Darwin {
+		// Without a clear answer the installer decides.
+		stdout, _, _ := remote.Run(ctx, "/bin/sh -s", strings.NewReader(installscript.LoginCheck()))
+		if problem := installscript.LoginProblem(stdout); problem != "" {
+			return Result{}, diagnostic(DiagnosticNoGUILogin, errors.New(problem))
+		}
 	}
 
 	normalized.progress(Event{Step: StepDiscover, Detail: "Tailscale status and address"})
