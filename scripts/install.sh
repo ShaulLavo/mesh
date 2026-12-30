@@ -312,7 +312,6 @@ install_launchd_service() {
 		mv -f "$plist_tmp" "$plist_path"
 	fi
 	activate_launchd_service "$uid" "$plist_path" "$reload_required"
-	clear_activation_pending
 }
 
 activation_required=0

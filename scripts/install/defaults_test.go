@@ -2,21 +2,31 @@ package install
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+// installFixture stands in for the released binary.
+func installFixture(goos string) string {
+	command := Command(goos, `"$script"`)
+	return strings.ReplaceAll(installFixtureBinary, "@COMMAND@", strings.Join(command, " "))
+}
 
 const installFixtureBinary = `#!/bin/sh
 set -eu
 case "$*" in
-  'install-locked '*) shift 4; exec /bin/sh -s -- "$@" ;;
+  'install-locked '*) shift 4; script=$(cat); exec @COMMAND@ "$@" ;;
   'device approve '*) printf '{"changed":false}\n' ;;
   'daemon prepare-updates '*|'daemon installation-check '*)
     printf 'retired helper command: %s\n' "$*" >> "$INSTALL_LOG"
@@ -80,13 +90,28 @@ func (f installerDefaultsFixture) run(t *testing.T, failActivation bool) (string
 		t.Fatal(err)
 	}
 	source := filepath.Join(filepath.Dir(f.home), "upload")
-	f.write(t, source, installFixtureBinary)
+	f.write(t, source, installFixture(f.goos))
 	script, _ := Script(f.goos)
-	run := exec.CommandContext(t.Context(), "/bin/sh", "-s", "--", source, "8444", "2223", "/custom", base64.StdEncoding.EncodeToString([]byte("fixture-key")), base64.StdEncoding.EncodeToString([]byte(service))) //nolint:gosec // embedded installer and isolated test arguments
-	run.Stdin = strings.NewReader(script)
+	command := Command(f.goos, script, source, "8444", "2223", "/custom", base64.StdEncoding.EncodeToString([]byte("fixture-key")), base64.StdEncoding.EncodeToString([]byte(service)))
+	run := exec.CommandContext(t.Context(), command[0], command[1:]...) //nolint:gosec // embedded installer and isolated test arguments
 	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)))
-	output, err := run.CombinedOutput()
-	return string(output), err
+	return f.output(run)
+}
+
+// output runs an installer in its own process group, as a mesh ssh command has
+// one, and stores the group's ID where a launchctl stand-in can read it.
+func (f installerDefaultsFixture) output(run *exec.Cmd) (string, error) {
+	var output bytes.Buffer
+	run.Stdout, run.Stderr = &output, &output
+	run.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	group := filepath.Join(filepath.Dir(f.home), "installer-group")
+	run.Env = append(run.Env, "INSTALLER_GROUP="+group)
+	if err := run.Start(); err != nil {
+		return "", fmt.Errorf("start installer: %w", err)
+	}
+	writeErr := os.WriteFile(group, []byte(strconv.Itoa(run.Process.Pid)), 0600)
+	err := run.Wait()
+	return output.String(), errors.Join(err, writeErr)
 }
 
 func TestInstallersStartDaemonWithoutHelper(t *testing.T) {
@@ -160,10 +185,10 @@ func (f installerDefaultsFixture) rootRelease(t *testing.T) string {
 	}
 	compressed := gzip.NewWriter(file)
 	archive := tar.NewWriter(compressed)
-	if err := archive.WriteHeader(&tar.Header{Name: "mesh", Size: int64(len(installFixtureBinary)), Mode: 0700}); err != nil {
+	if err := archive.WriteHeader(&tar.Header{Name: "mesh", Size: int64(len(installFixture(f.goos))), Mode: 0700}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := archive.Write([]byte(installFixtureBinary)); err != nil {
+	if _, err := archive.Write([]byte(installFixture(f.goos))); err != nil {
 		t.Fatal(err)
 	}
 	for _, close := range []func() error{archive.Close, compressed.Close, file.Close} {
@@ -193,8 +218,7 @@ func (f installerDefaultsFixture) runRoot(t *testing.T, failActivation bool, cli
 	}
 	run := exec.CommandContext(t.Context(), "/bin/sh", "../install.sh")
 	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, "MESH_INSTALL_YES=1", "MESH_VERSION=v0.1.400", "MESH_RELEASE_DIR="+release, "MESH_SERVICE_ASSET_DIR="+assets, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)), fmt.Sprintf("MESH_SKIP_SERVICE=%d", boolToInstallInt(clientOnly)))
-	output, err := run.CombinedOutput()
-	return string(output), err
+	return f.output(run)
 }
 
 func boolToInstallInt(value bool) int {

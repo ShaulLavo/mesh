@@ -30,7 +30,7 @@ func fixtureTrial(t *testing.T, u *Updater, phase string) trialRecord {
 func TestActiveTrialBlocksAllInstallersEvenIfWatcherLost(t *testing.T) {
 	f := newUpdateFixture(t)
 	fixtureTrial(t, f.u, armed)
-	if err := InstallLocked(f.u.executable, f.u.stateDir, f.u.build.Digest, nil); !errors.Is(err, errUpdateBusy) {
+	if err := InstallLocked(f.u.executable, f.u.stateDir, f.u.build.Digest, nil, nil); !errors.Is(err, errUpdateBusy) {
 		t.Fatalf("skipped-upload installer should refuse the active trial, got %v", err)
 	}
 	if installed, err := f.u.Check(t.Context()); installed || err != nil || len(f.paths()) != 0 {
@@ -49,7 +49,7 @@ func TestInstallerAndUpdaterShareLockThroughDirectorySymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lock.Close() //nolint:errcheck // fixture
-	if err := InstallLocked(filepath.Join(link, "mesh"), f.u.stateDir, "", nil); !errors.Is(err, errUpdateBusy) {
+	if err := InstallLocked(filepath.Join(link, "mesh"), f.u.stateDir, "", nil, nil); !errors.Is(err, errUpdateBusy) {
 		t.Fatalf("installer via symlink did not contend on updater lock: %v", err)
 	}
 }

@@ -89,6 +89,11 @@ ended. Saved sessions keep running. If the connection ends
 before the result arrives, the command may already have made changes.
 Check the destination before running it again.
 
+The same happens to an installer that restarts the daemon it runs under, such as
+`mesh daemon install` or `scripts/install.sh`. The new daemon still starts, but
+your call ends before it can show the result. Run the installer in a saved
+session to see it.
+
 For a long build, use a [keyed detached command](agent-execution.md).
 Save the request key before starting. The job keeps running if either daemon
 restarts. You can read stdout and stderr as it runs, send input, and get its
