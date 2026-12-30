@@ -28,10 +28,9 @@ type attachmentInputRelay struct {
 
 	// scanMu keeps input in order between the reader, which holds the pipeline
 	// while it blocks, and the timer that ends the wait for a key sequence.
-	scanMu   sync.Mutex
-	scanner  inputScanner
-	waiting  *time.Timer
-	waitEnds time.Time
+	scanMu  sync.Mutex
+	scanner inputScanner
+	waiting *time.Timer
 }
 
 func (r *attachmentInputRelay) reset() error {
@@ -123,19 +122,19 @@ func (r *attachmentInputRelay) forward(input []byte, last bool) bool {
 }
 
 func (r *attachmentInputRelay) startWaiting() {
-	r.waitEnds = time.Now().Add(keySequenceWait)
+	left := time.Until(r.scanner.heldAt.Add(keySequenceWait))
 	if r.waiting == nil {
-		r.waiting = time.AfterFunc(keySequenceWait, r.endWaiting)
+		r.waiting = time.AfterFunc(left, r.endWaiting)
 		return
 	}
-	r.waiting.Reset(keySequenceWait)
+	r.waiting.Reset(left)
 }
 
 func (r *attachmentInputRelay) endWaiting() {
 	r.scanMu.Lock()
 	defer r.scanMu.Unlock()
 	// More input may have arrived first and begun a wait of its own.
-	if time.Now().Before(r.waitEnds) || r.pendingReset() != nil {
+	if time.Since(r.scanner.heldAt) < keySequenceWait || r.pendingReset() != nil {
 		return
 	}
 	r.sendInput(r.scanner.release())

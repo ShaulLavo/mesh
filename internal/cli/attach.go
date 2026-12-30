@@ -477,11 +477,21 @@ func (s *attachmentOutput) data(frame protocol.Frame) error {
 	if s.pendingSnapshot {
 		return fmt.Errorf("session %s: received live output before announced snapshot", s.opts.SessionID)
 	}
-	s.modes.Observe(frame.Payload)
-	if _, err := s.terminal.Output.Write(frame.Payload); err != nil {
+	if err := s.write(frame.Payload); err != nil {
 		return err
 	}
 	s.result.LastSeq = frame.Seq + uint64(len(frame.Payload))
+	return nil
+}
+
+// write tracks what the terminal received, which is less than the payload when
+// the attachment ends in the middle of it.
+func (s *attachmentOutput) write(payload []byte) error {
+	n, err := s.terminal.Output.Write(payload)
+	s.modes.Observe(payload[:n])
+	if err != nil {
+		return fmt.Errorf("session %s output: %w", s.opts.SessionID, err)
+	}
 	return nil
 }
 
@@ -489,8 +499,7 @@ func (s *attachmentOutput) snapshot(frame protocol.Frame) error {
 	if !s.pendingSnapshot {
 		return fmt.Errorf("session %s: received an unannounced snapshot", s.opts.SessionID)
 	}
-	s.modes.Observe(frame.Payload)
-	if _, err := s.terminal.Output.Write(frame.Payload); err != nil {
+	if err := s.write(frame.Payload); err != nil {
 		return err
 	}
 	s.result.LastSeq = s.snapshotSeq

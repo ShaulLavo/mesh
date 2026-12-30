@@ -11,10 +11,14 @@ import (
 )
 
 const (
-	// keySequenceWait is how long an unfinished key sequence waits for the rest.
-	// A terminal writes a sequence at once, so only an Escape or alt+[ pressed by
-	// hand takes this long, and nobody notices it.
+	// keySequenceWait is how long the first byte of an unfinished key sequence
+	// waits for the rest. A terminal writes a sequence at once, so only an Escape
+	// or alt+[ pressed by hand takes this long, and nobody notices it.
 	keySequenceWait = 10 * time.Millisecond
+	// abandonedPasteWait is how long a paste must be silent before the detach key
+	// alone ends it. A client that replaced the one sending the paste never sends
+	// the rest, and without this the key would stay part of the paste for ever.
+	abandonedPasteWait = 2 * time.Second
 	// maxKeySequence is longer than any key sequence a terminal sends.
 	maxKeySequence = 64
 )
@@ -26,13 +30,40 @@ const (
 type inputScanner struct {
 	decoder uv.EventDecoder
 	pasting bool
+	// pastedAt is when the paste last brought anything but the detach key.
+	pastedAt time.Time
 	// tail is the end of the last input when a sequence may continue in the next.
 	// During a paste it was already forwarded; otherwise it is held back.
 	tail []byte
+	// heldAt is when the first byte of a held tail arrived.
+	heldAt time.Time
 }
 
 // scan returns the bytes for the session and whether a claimed key follows them.
 func (s *inputScanner) scan(claimed, input []byte) ([]byte, bool) {
+	keyAlone := s.pasting && s.isClaimedKey(claimed, input)
+	if keyAlone && time.Since(s.pastedAt) >= abandonedPasteWait {
+		return nil, true
+	}
+	payload, taken := s.cut(claimed, input)
+	if s.pasting && !keyAlone {
+		s.pastedAt = time.Now()
+	}
+	return payload, taken
+}
+
+// isClaimedKey reports whether the input is one claimed key and nothing else.
+func (s *inputScanner) isClaimedKey(claimed, input []byte) bool {
+	if len(input) == 0 {
+		return false
+	}
+	length, taken := s.next(claimed, input)
+	return taken && length == len(input)
+}
+
+// cut finds where a claimed key begins, or where input may continue later.
+func (s *inputScanner) cut(claimed, input []byte) ([]byte, bool) {
+	waiting := s.holding()
 	buf := slices.Concat(s.tail, input)
 	forwarded := 0
 	if s.pasting {
@@ -46,6 +77,9 @@ func (s *inputScanner) scan(claimed, input []byte) ([]byte, bool) {
 		}
 		if unfinishedKey(buf[at:]) && !claimsEscape(claimed, buf[at:]) {
 			s.tail = buf[at:]
+			if !waiting || at > 0 {
+				s.heldAt = time.Now()
+			}
 			return buf[forwarded:at], false
 		}
 		length, taken := s.next(claimed, buf[at:])
@@ -67,8 +101,9 @@ func (s *inputScanner) next(claimed, buf []byte) (int, bool) {
 	case uv.PasteStartEvent:
 		s.pasting = true
 	case uv.KeyPressEvent:
+		// A key held down may have been pressed for a client that is gone by now.
 		key, ok := controlByte(uv.Key(event))
-		return length, ok && slices.Contains(claimed, key)
+		return length, ok && !event.IsRepeat && slices.Contains(claimed, key)
 	}
 	return length, false
 }

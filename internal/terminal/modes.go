@@ -74,6 +74,8 @@ type ModeTracker struct {
 type changedModes struct {
 	// modes holds the shellModes that are not in their normal state.
 	modes map[ansi.Mode]struct{}
+	// saved holds the modes the program told the terminal to remember.
+	saved map[ansi.Mode]ansi.ModeSetting
 	// altScreen is the mode that entered the alternate screen, or nil. Leaving
 	// it moves the cursor, so a session that never entered must not be pulled out.
 	altScreen       ansi.Mode
@@ -101,7 +103,7 @@ func NewModeTracker() *ModeTracker {
 }
 
 func (t *ModeTracker) reset() {
-	t.state = changedModes{modes: make(map[ansi.Mode]struct{})}
+	t.state = changedModes{modes: make(map[ansi.Mode]struct{}), saved: make(map[ansi.Mode]ansi.ModeSetting)}
 }
 
 // Observe folds one chunk of output into the tracker. Chunks may end anywhere,
@@ -159,6 +161,13 @@ func (m shellMode) restore() string {
 	return ansi.ResetMode(m.mode)
 }
 
+func (m shellMode) changed() ansi.ModeSetting {
+	if m.normal == ansi.ModeSet {
+		return ansi.ModeReset
+	}
+	return ansi.ModeSet
+}
+
 func (k keyboardStack) restore() string {
 	var out string
 	if k.pushed > 0 {
@@ -190,6 +199,10 @@ func (t *ModeTracker) handleCSI(cmd ansi.Cmd, params ansi.Params) {
 		t.setModes(cmd, params, ansi.ModeSet)
 	case ansi.Cmd(ansi.Command(0, 0, 'l')), ansi.Cmd(ansi.Command('?', 0, 'l')):
 		t.setModes(cmd, params, ansi.ModeReset)
+	case ansi.Cmd(ansi.Command('?', 0, 's')):
+		t.saveModes(params)
+	case ansi.Cmd(ansi.Command('?', 0, 'r')):
+		t.restoreModes(params)
 	case ansi.Cmd(ansi.Command('>', 0, 'u')):
 		t.keyboard().pushed++
 	case ansi.Cmd(ansi.Command('<', 0, 'u')):
@@ -219,6 +232,47 @@ func (t *ModeTracker) setModes(cmd ansi.Cmd, params ansi.Params, setting ansi.Mo
 		}
 		t.setMode(ansi.ANSIMode(param.Param(0)), setting)
 	}
+}
+
+func (t *ModeTracker) saveModes(params ansi.Params) {
+	for _, param := range params {
+		mode := ansi.DECMode(param.Param(0))
+		if setting, known := t.setting(mode); known {
+			t.state.saved[mode] = setting
+		}
+	}
+}
+
+// restoreModes leaves a mode alone that the session never saved. Undoing it once
+// too often does no harm.
+func (t *ModeTracker) restoreModes(params ansi.Params) {
+	for _, param := range params {
+		mode := ansi.DECMode(param.Param(0))
+		if setting, saved := t.state.saved[mode]; saved {
+			t.setMode(mode, setting)
+		}
+	}
+}
+
+// setting returns the present state of a mode the tracker follows.
+func (t *ModeTracker) setting(mode ansi.Mode) (ansi.ModeSetting, bool) {
+	switch mode {
+	case modeAltScreenLegacy, ansi.ModeAltScreen, ansi.ModeAltScreenSaveCursor:
+		if t.state.altScreen == mode {
+			return ansi.ModeSet, true
+		}
+		return ansi.ModeReset, true
+	}
+	for _, known := range shellModes {
+		if known.mode != mode {
+			continue
+		}
+		if _, changed := t.state.modes[mode]; changed {
+			return known.changed(), true
+		}
+		return known.normal, true
+	}
+	return ansi.ModeNotRecognized, false
 }
 
 func (t *ModeTracker) setMode(mode ansi.Mode, setting ansi.ModeSetting) {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -252,3 +253,35 @@ func (c *terminalAttachment) assertInputStopped() {
 		c.t.Fatalf("input canceled %d times, want 1", count)
 	}
 }
+
+// A write can fail after part of the frame. The terminal then has the modes of
+// that part, whatever the rest of the frame would have changed.
+func TestAttachUndoesOnlyTheOutputTheTerminalReceived(t *testing.T) {
+	const received = "\x1b[?25l"
+	frame := protocol.Frame{Payload: []byte(received + "\x1b[?25h\x1b[>1u")}
+	for name, write := range map[string]func(*attachmentOutput) error{
+		"live output": func(s *attachmentOutput) error { return s.data(frame) },
+		"snapshot": func(s *attachmentOutput) error {
+			s.pendingSnapshot = true
+			return s.snapshot(frame)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			output := attachmentOutput{modes: terminal.NewModeTracker(), terminal: AttachTerminal{Output: partialWriter(len(received))}}
+			if err := write(&output); !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("partial write = %v", err)
+			}
+			if output.result.LastSeq != 0 {
+				t.Errorf("a partly written frame counts as received up to %d", output.result.LastSeq)
+			}
+			if got := output.modes.Restore(); !strings.HasPrefix(got, "\x1b[?25h") {
+				t.Errorf("Restore() = %q, want it to show the cursor and pop no keyboard flags", got)
+			}
+		})
+	}
+}
+
+// partialWriter accepts that many bytes and then fails.
+type partialWriter int
+
+func (n partialWriter) Write([]byte) (int, error) { return int(n), io.ErrClosedPipe }

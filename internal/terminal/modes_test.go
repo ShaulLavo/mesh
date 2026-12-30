@@ -44,6 +44,15 @@ func TestModeTrackerUndoesWhatTheSessionChanged(t *testing.T) {
 		{"kitty on both screens", "\x1b[>1u\x1b[?1049h\x1b[>3u\x1b[>7u", "\x1b[<2u\x1b[?1049l\x1b[<1u"},
 		{"kitty on the screen that was left", "\x1b[?1049h\x1b[>3u\x1b[?1049l", ""},
 
+		{"mode saved, closed and restored", "\x1b[?1004h\x1b[?1004s\x1b[?1004l\x1b[?1004r", "\x1b[?1004l"},
+		{"normal mode saved and restored", "\x1b[?1004s\x1b[?1004h\x1b[?1004r", ""},
+		{"modes saved together", "\x1b[?1000;25;66l\x1b[?1000;25;66s\x1b[?1000;25;66h\x1b[?1000;25;66r", "\x1b[?25h"},
+		{"mode restored twice", "\x1b[?1004h\x1b[?1004s\x1b[?1004r\x1b[?1004l\x1b[?1004r", "\x1b[?1004l"},
+		{"mode restored that was never saved", "\x1b[?1004h\x1b[?1004r", "\x1b[?1004l"},
+		{"alternate screen saved and restored", "\x1b[?1049h\x1b[?1049s\x1b[?1049l\x1b[?1049r", "\x1b[?1049l"},
+		{"main screen saved and restored", "\x1b[?1049s\x1b[?1049h\x1b[?1049r", ""},
+		{"saved mode forgotten by a full reset", "\x1b[?1004h\x1b[?1004s\x1bc\x1b[?1004r", ""},
+
 		{"full reset", "\x1b[?1049h\x1b[>1u\x1b[?1004h\x1b[6 q\x1bc", ""},
 		{"a title that looks like a mode", "\x1b]0;[?1004h\x07", ""},
 	} {
@@ -67,7 +76,7 @@ func TestModeTrackerRestoreLeavesNothingToUndo(t *testing.T) {
 	tracker := NewModeTracker()
 	var changes strings.Builder
 	for _, known := range shellModes {
-		opposite := shellMode{known.mode, 3 - known.normal}
+		opposite := shellMode{known.mode, known.changed()}
 		changes.WriteString(opposite.restore())
 	}
 	changes.WriteString("\x1b=\x1b[?1049h\x1b[>1u\x1b[=3u\x1b[>4;2m\x1b[2;5r\x1b[2 q")

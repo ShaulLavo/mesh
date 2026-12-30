@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -46,6 +47,21 @@ func TestAttachForwardsAnotherClientsKeyUnchanged(t *testing.T) {
 	})
 	client.forward([]byte("\x1b[93;5u"))
 	client.stop()
+}
+
+// The press belonged to the inner client. Holding the key a moment longer must
+// not detach this one as well.
+func TestAttachIgnoresAKeyHeldWhileTheInnerClientLeaves(t *testing.T) {
+	client := startNestingAttachment(t, AttachOptions{})
+	client.update(protocol.Control{
+		Type: protocol.TypeAttached, NestingSupported: true,
+		Nested: []protocol.SessionIdentity{{HostID: "host-b", SessionID: "BBBB"}},
+	})
+	client.forward([]byte("\x1b[93;5u"))
+	client.update(protocol.Control{Type: protocol.TypeNesting, NestingSupported: true})
+	client.forward([]byte("\x1b[93;5:2u"))
+	client.forward([]byte("\x1b[93;5:3u"))
+	client.detach([]byte("\x1b[93;5u")...)
 }
 
 func TestAttachForwardsAnEscapePressedByHand(t *testing.T) {
@@ -109,6 +125,7 @@ func TestInputScannerLeavesOtherInputAlone(t *testing.T) {
 		"\x1b[93;7u",             // ctrl+alt+]
 		"\x1b[93;6u",             // ctrl+shift+]
 		"\x1b[93;13u",            // ctrl+super+]
+		"\x1b[93;5:2u",           // held down since an earlier press
 		"\x1b[93;5:3u",           // the release of an earlier press
 		"\x1b[97;6u",             // ctrl+shift+a
 		"\x1b[27;5;91~",          // ctrl+[
@@ -203,6 +220,89 @@ func TestInputRelayWaitsForTheRestOfASequence(t *testing.T) {
 		}
 		sent.expect(t, "\x1b[93;5u")
 	})
+}
+
+func TestInputRelayHoldsNoByteLongerThanTheWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		relay, sent := scannerRelay()
+		relay.forward([]byte("\x1b"), false)
+		time.Sleep(keySequenceWait - time.Millisecond)
+		relay.forward([]byte("["), false)
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		sent.expect(t, "\x1b[")
+
+		// A sequence that starts later has a wait of its own.
+		relay, sent = scannerRelay()
+		relay.forward([]byte("\x1b"), false)
+		time.Sleep(keySequenceWait - time.Millisecond)
+		relay.forward([]byte("[A\x1b[93"), false)
+		time.Sleep(keySequenceWait - time.Millisecond)
+		synctest.Wait()
+		sent.expect(t, "\x1b[A")
+		if !relay.forward([]byte(";5u"), false) {
+			t.Fatal("the wait of an earlier sequence cut off the detach key")
+		}
+	})
+}
+
+// A takeover of the outer session replaces only the client that was forwarding
+// the paste. The inner client keeps running and never sees the end of it.
+func TestInputRelayDetachesAfterATakeoverCutOffAPaste(t *testing.T) {
+	for _, key := range []string{"\x1d", "\x1b[93;5u"} {
+		synctest.Test(t, func(t *testing.T) {
+			inner, sent := scannerRelay()
+			detached := false
+			outer := func() *attachmentInputRelay {
+				relay, _ := scannerRelay()
+				relay.keys.nested, relay.keys.supported = true, true
+				relay.send = func(frame protocol.Frame) error {
+					detached = inner.forward(frame.Payload, false)
+					return nil
+				}
+				return relay
+			}
+			before := outer()
+			before.forward([]byte("\x1b[200~first"), false)
+			before.forward([]byte("second"), false)
+
+			after := outer()
+			// Pressing the key again and again must not keep the paste alive.
+			for range 3 {
+				time.Sleep(abandonedPasteWait/2 - time.Millisecond)
+				if detached {
+					t.Fatalf("%q detached while the paste could still go on", key)
+				}
+				after.forward([]byte(key), false)
+			}
+			if !detached {
+				t.Fatalf("%q never detached the inner client", key)
+			}
+			sent.expect(t, "\x1b[200~firstsecond"+key+key)
+		})
+	}
+}
+
+func TestInputRelayKeepsASlowPasteWhole(t *testing.T) {
+	for _, chunks := range [][]string{
+		{"\x1b[200~first", "\x1d second", "third \x1b[93;5u", "\x1d\x1d", "\x1b[93;5u\x1b[201~"},
+		{"\x1b[200~first\x1b[2", "01~"},
+		{"\x1b[200~first\x1b", "[93;5u", "\x1b[93;5", "u\x1b[201", "~"},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			relay, sent := scannerRelay()
+			for _, chunk := range chunks {
+				if relay.forward([]byte(chunk), false) {
+					t.Fatalf("%q of the paste %q detached", chunk, chunks)
+				}
+				time.Sleep(2 * abandonedPasteWait)
+			}
+			sent.expect(t, strings.Join(chunks, ""))
+			if !relay.forward([]byte{DefaultDetachKey}, false) {
+				t.Fatalf("the detach key stayed off after the paste %q", chunks)
+			}
+		})
+	}
 }
 
 func TestInputRelaySendsHeldInputWhenTheInputEnds(t *testing.T) {
