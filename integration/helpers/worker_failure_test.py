@@ -89,7 +89,21 @@ class RealWindowWorkerFailureTest(unittest.TestCase):
         output = io.StringIO()
         with redirect_stderr(output):
             print_diagnostics(fixture)
+        self.assertRegex(output.getvalue(), r"local/s/\w+: never published, metadata False\n")
         self.assertRegex(output.getvalue(), r"local/s/\w+/worker\.log: .*child-start path=.*missing-interpreter.* errno=2 ")
+
+    def test_worker_that_ended_without_an_error_is_still_reported(self):
+        with tempfile.TemporaryDirectory(prefix="m-wdiag-unit-") as temporary:
+            fixture = Fixture("/bin/true", temporary)
+            session = fixture.local / "s/TEST"
+            session.mkdir(parents=True)
+            for name in (".launching", "worker.log"):
+                (session / name).touch()
+            output = io.StringIO()
+            with redirect_stderr(output):
+                print_diagnostics(fixture)
+        self.assertEqual(output.getvalue(), "local/s/TEST: never published, metadata False\n"
+                         "local/s/TEST/worker.log: (empty)\n")
 
     def test_real_kill_timeout_dumps_the_connected_worker_and_keeps_failure(self):
         fixture = self.fixture()

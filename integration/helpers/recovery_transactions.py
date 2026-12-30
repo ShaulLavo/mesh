@@ -13,7 +13,9 @@ import threading
 
 sys.dont_write_bytecode = True
 from mesh_control import round_trip
-from terminal_window import Fixture, Terminal, PROMPT, eventually, require, run_outside_containing_session
+from terminal_window import (
+    Fixture, Terminal, PROMPT, eventually, print_diagnostics, require, run_outside_containing_session,
+)
 from ssh_sessions import SSHFixture
 
 
@@ -236,11 +238,7 @@ def main():
             else:
                 remote_survival(fixture)
         except Exception:
-            for terminal in fixture.terminals:
-                print(terminal.drain().decode(errors="replace"), file=sys.stderr)
-            if fixture.daemon_log is not None:
-                fixture.daemon_log.flush()
-                print((fixture.root / "daemon.log").read_text(), file=sys.stderr)
+            print_diagnostics(fixture)
             raise
         finally:
             fixture.close()
