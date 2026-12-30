@@ -4921,16 +4921,6 @@
       "function": ""
     },
     {
-      "key": "[\"golangci\",\"internal/tui/inspector.go\",\"goconst\",\"string `unknown`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/tui/inspector.go",
-      "rule": "goconst",
-      "text": "string `unknown`",
-      "function": ""
-    },
-    {
       "key": "[\"golangci\",\"internal/tui/inspector.go\",\"gocritic\",\"ifElseChain: rewrite if-else to switch statement\",\"model.detailsFor\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave suspicious or redundant construct. Phase 4 must audit the named diagnostic before simplifying.",

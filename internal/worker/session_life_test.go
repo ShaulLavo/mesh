@@ -15,9 +15,9 @@ import (
 	"github.com/shaul/mesh/internal/session"
 )
 
-// startArguments runs a process with a worker's arguments. Closing the
-// returned pipe ends it.
-func startArguments(t *testing.T, id, dir, script string) io.Closer {
+// startArguments runs a process with a worker's arguments until the
+// test ends.
+func startArguments(t *testing.T, id, dir, script string) {
 	t.Helper()
 	scripts := t.TempDir()
 	if err := os.WriteFile(filepath.Join(scripts, "session-worker"), []byte(script), 0o600); err != nil {
@@ -25,8 +25,8 @@ func startArguments(t *testing.T, id, dir, script string) io.Closer {
 	}
 	process := &exec.Cmd{Path: "/bin/sh", Dir: scripts, Args: []string{"mesh", "session-worker", "--id", id, "--dir", dir, "--", "sh"},
 		SysProcAttr: &syscall.SysProcAttr{Setpgid: true}}
-	input, err := process.StdinPipe()
-	if err != nil {
+	// The script reads from this pipe, so it stays open.
+	if _, err := process.StdinPipe(); err != nil {
 		t.Fatal(err)
 	}
 	output, err := process.StdoutPipe()
@@ -43,7 +43,6 @@ func startArguments(t *testing.T, id, dir, script string) io.Closer {
 	if _, err := io.ReadFull(output, make([]byte, 1)); err != nil {
 		t.Fatal(err)
 	}
-	return input
 }
 
 func TestObserveWorkersFindsAWorkerByItsArguments(t *testing.T) {

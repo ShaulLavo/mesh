@@ -907,7 +907,7 @@ func sessionStateLabel(current session) string {
 		return "hibernated · " + safeText(string(current.hibernation.Provider))
 	}
 	if current.uncertain {
-		return "unknown"
+		return unknownValue
 	}
 	return catalogSessionState(current.state)
 }
@@ -1063,6 +1063,9 @@ func (styles pickerStyles) stateText(state string) string {
 }
 
 const forgetLabel = "forget"
+
+// unknownValue is what the picker shows for something it cannot tell.
+const unknownValue = "unknown"
 
 // hint is one footer entry. An empty key renders a plain status phrase.
 type hint struct{ key, label string }

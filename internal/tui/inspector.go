@@ -359,7 +359,7 @@ type inspectionDetails struct {
 func (m model) detailsFor(current session, previewRows int) (result inspectionDetails) {
 	defer func() {
 		if m.privacy != nil {
-			if result.directory != "unknown" {
+			if result.directory != unknownValue {
 				result.directory = m.privacy.Value("path", result.directory)
 			}
 			result.foreground = safeText(m.privacyForeground(current, result.foreground))
@@ -386,7 +386,7 @@ func (m model) detailsFor(current session, previewRows int) (result inspectionDe
 		preview:        []string{"Loading current screen…"},
 	}
 	if details.directory == "" {
-		details.directory = "unknown"
+		details.directory = unknownValue
 	}
 
 	switch m.inspection.kind {
@@ -420,11 +420,11 @@ func (m model) detailsFor(current session, previewRows int) (result inspectionDe
 		}
 		details.foreground = safeText(value.ForegroundCommand)
 		if details.foreground == "" {
-			details.foreground = "unknown"
+			details.foreground = unknownValue
 		}
 		details.title = safeText(value.TerminalTitle)
 		if details.title == "" {
-			details.title = "unknown"
+			details.title = unknownValue
 		}
 		if m.inspection.beforePicker {
 			if current.state == "running" {
@@ -479,7 +479,7 @@ func (m model) detailPanel(previewRows int) []string {
 	}
 	launched := safeText(strings.Join(m.privacy.Command(current.command), " "))
 	if launched == "" {
-		launched = "unknown"
+		launched = unknownValue
 	}
 	facts := []detailFact{
 		{details.directoryLabel, directory},
@@ -507,7 +507,7 @@ func (m model) detailPanel(previewRows int) []string {
 // factValue keeps placeholder words quiet so real facts stand out in the panel.
 func (m model) factValue(value string) string {
 	switch value {
-	case "loading", "unavailable", "unknown":
+	case "loading", "unavailable", unknownValue:
 		return m.styles.muted.Render(value)
 	default:
 		return value

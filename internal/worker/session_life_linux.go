@@ -59,8 +59,8 @@ func readProcessArguments(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err //nolint:wrapcheck // ObserveWorkers names the process
 	}
-	defer file.Close() //nolint:errcheck // read-only
-	return io.ReadAll(io.LimitReader(file, workerArgumentsLimit))
+	defer file.Close()                                            //nolint:errcheck // read-only
+	return io.ReadAll(io.LimitReader(file, workerArgumentsLimit)) //nolint:wrapcheck // ObserveWorkers names the process
 }
 
 func ownedByAnother(dir string) bool {
