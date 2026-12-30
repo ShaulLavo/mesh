@@ -235,6 +235,10 @@ func (a *application) checkAttachKeys(cmd *cobra.Command) error {
 	if detachKey == nil {
 		return nil
 	}
+	// back --forget drops the binding and returns without attaching.
+	if forget := cmd.Flags().Lookup("forget"); forget != nil && forget.Value.String() == "true" {
+		return nil
+	}
 	raw, err := cmd.Flags().GetBool("raw")
 	if err != nil {
 		return fmt.Errorf("read the raw flag: %w", err)

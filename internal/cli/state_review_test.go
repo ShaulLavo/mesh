@@ -312,7 +312,19 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 	for _, screen := range []string{"localhost", "overview"} {
 		t.Run(screen, func(t *testing.T) {
 			fixture := setupCommandTestHost(t)
-			var watch atomic.Pointer[dashboardCountedConn]
+			var mu sync.Mutex
+			var watches []*dashboardCountedConn
+			openWatches := func() int {
+				mu.Lock()
+				defer mu.Unlock()
+				open := 0
+				for _, watch := range watches {
+					if watch.closed.Load() == 0 {
+						open++
+					}
+				}
+				return open
+			}
 			dial := func(ctx context.Context, host HostRecord) (transport.Conn, error) {
 				a, b := net.Pipe()
 				client, err := transport.NewStreamConn(a)
@@ -343,7 +355,9 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 						case protocol.TypeStateWatch:
 							response = *reviewSnapshot(host)
 							response.RequestID = r.RequestID
-							watch.Store(counted)
+							mu.Lock()
+							watches = append(watches, counted)
+							mu.Unlock()
 						case protocol.TypeServiceList:
 							response.Type = protocol.TypeServiceListed
 						case protocol.TypeList:
@@ -372,8 +386,8 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if visible := watch.Load(); visible == nil || visible.closed.Load() != 0 {
-					t.Fatal("the visible remote screen has no open watch")
+				if open := openWatches(); open != 1 {
+					t.Fatalf("the visible remote screen has %d open watches, want 1", open)
 				}
 				if screen == "localhost" {
 					_, err = input.Refresh(ctx, localHostID())
@@ -383,8 +397,8 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if watch.Load().closed.Load() == 0 {
-					t.Error("hidden remote screen retained its watch demand")
+				if open := openWatches(); open != 0 {
+					t.Errorf("hidden remote screen retained %d watches", open)
 				}
 				return PickerSelection{}, nil
 			}})
