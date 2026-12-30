@@ -78,10 +78,7 @@ type changedModes struct {
 	saved map[ansi.Mode]ansi.ModeSetting
 	// altScreen is the mode that entered the alternate screen, or nil. Leaving
 	// it moves the cursor, so a session that never entered must not be pulled out.
-	altScreen ansi.Mode
-	// screenUnsure follows a restored altScreen mode. Not every terminal restores
-	// it (kitty does not), so the session can be on either screen.
-	screenUnsure    bool
+	altScreen       ansi.Mode
 	keyboards       [2]keyboardStack
 	modifyOtherKeys bool
 	margins         bool
@@ -131,11 +128,8 @@ func (t *ModeTracker) Observe(chunk []byte) {
 func (t *ModeTracker) Restore() string {
 	var out strings.Builder
 	if t.state.altScreen != nil {
-		// This screen's keyboard flags are out of reach once it is left. On the
-		// main screen the same sequence would remove flags the session never set.
-		if !t.state.screenUnsure {
-			out.WriteString(t.state.keyboards[1].restore())
-		}
+		// This screen's keyboard flags are out of reach once it is left.
+		out.WriteString(t.state.keyboards[1].restore())
 		out.WriteString(ansi.ResetMode(t.state.altScreen))
 	}
 	out.WriteString(t.state.keyboards[0].restore())
@@ -214,9 +208,6 @@ func (t *ModeTracker) handleCSI(cmd ansi.Cmd, params ansi.Params) {
 	case ansi.Cmd(ansi.Command('<', 0, 'u')):
 		count, _, _ := params.Param(0, 1)
 		t.keyboard().pop(count)
-		if t.state.screenUnsure {
-			t.state.keyboards[0].pop(count)
-		}
 	case ansi.Cmd(ansi.Command('=', 0, 'u')):
 		flags, _, _ := params.Param(0, 0)
 		how, _, _ := params.Param(1, kittyReplaceFlags)
@@ -254,37 +245,21 @@ func (t *ModeTracker) saveModes(params ansi.Params) {
 
 // restoreModes leaves a mode alone that the session never saved. Undoing it once
 // too often does no harm.
+// kitty ignores saving and restoring the alternate screen, so after that Restore
+// can pop keyboard flags of the caller there, or not leave the alternate screen.
 func (t *ModeTracker) restoreModes(params ansi.Params) {
 	for _, param := range params {
 		mode := ansi.DECMode(param.Param(0))
-		setting, saved := t.state.saved[mode]
-		if !saved {
-			continue
+		if setting, saved := t.state.saved[mode]; saved {
+			t.setMode(mode, setting)
 		}
-		if isAltScreen(mode) {
-			t.restoreScreen(mode, setting)
-			continue
-		}
-		t.setMode(mode, setting)
 	}
-}
-
-// restoreScreen assumes the alternate screen when a restore may have changed the
-// screen: leaving it once too often is better than leaving the shell on it.
-func (t *ModeTracker) restoreScreen(mode ansi.Mode, saved ansi.ModeSetting) {
-	if present, _ := t.setting(mode); present == saved {
-		return
-	}
-	t.state.altScreen, t.state.screenUnsure = mode, true
-}
-
-func isAltScreen(mode ansi.Mode) bool {
-	return mode == modeAltScreenLegacy || mode == ansi.ModeAltScreen || mode == ansi.ModeAltScreenSaveCursor
 }
 
 // setting returns the present state of a mode the tracker follows.
 func (t *ModeTracker) setting(mode ansi.Mode) (ansi.ModeSetting, bool) {
-	if isAltScreen(mode) {
+	switch mode {
+	case modeAltScreenLegacy, ansi.ModeAltScreen, ansi.ModeAltScreenSaveCursor:
 		if t.state.altScreen == mode {
 			return ansi.ModeSet, true
 		}
@@ -303,8 +278,9 @@ func (t *ModeTracker) setting(mode ansi.Mode) (ansi.ModeSetting, bool) {
 }
 
 func (t *ModeTracker) setMode(mode ansi.Mode, setting ansi.ModeSetting) {
-	if isAltScreen(mode) {
-		t.state.altScreen, t.state.screenUnsure = nil, false
+	switch mode {
+	case modeAltScreenLegacy, ansi.ModeAltScreen, ansi.ModeAltScreenSaveCursor:
+		t.state.altScreen = nil
 		if setting == ansi.ModeSet {
 			t.state.altScreen = mode
 		}

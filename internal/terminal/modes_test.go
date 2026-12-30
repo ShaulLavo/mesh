@@ -50,14 +50,7 @@ func TestModeTrackerUndoesWhatTheSessionChanged(t *testing.T) {
 		{"mode restored twice", "\x1b[?1004h\x1b[?1004s\x1b[?1004r\x1b[?1004l\x1b[?1004r", "\x1b[?1004l"},
 		{"mode restored that was never saved", "\x1b[?1004h\x1b[?1004r", "\x1b[?1004l"},
 		{"alternate screen saved and restored", "\x1b[?1049h\x1b[?1049s\x1b[?1049l\x1b[?1049r", "\x1b[?1049l"},
-		// kitty ignores saving and restoring the screen, so each of these can end on
-		// either one. Popping there could remove flags the session never set.
-		{"main screen saved and restored", "\x1b[?1049s\x1b[?1049h\x1b[?1049r", "\x1b[?1049l"},
-		{"kitty on a restored alternate screen", "\x1b[?1049h\x1b[>7u\x1b[?1049s\x1b[?1049l\x1b[?1049r", "\x1b[?1049l"},
-		{"kitty after a restored main screen", "\x1b[?1049s\x1b[?1049h\x1b[?1049r\x1b[>7u", "\x1b[?1049l"},
-		{"kitty popped after a restore", "\x1b[>1u\x1b[?1049s\x1b[?1049h\x1b[?1049r\x1b[<1u", "\x1b[?1049l"},
-		{"kitty after the restored screen was left", "\x1b[?1049s\x1b[?1049h\x1b[?1049r\x1b[?1049l\x1b[>7u", "\x1b[<1u"},
-		{"main screen restored without a change", "\x1b[?1049s\x1b[?1049r\x1b[>7u", "\x1b[<1u"},
+		{"main screen saved and restored", "\x1b[?1049s\x1b[?1049h\x1b[?1049r", ""},
 		{"saved mode forgotten by a full reset", "\x1b[?1004h\x1b[?1004s\x1bc\x1b[?1004r", ""},
 
 		{"full reset", "\x1b[?1049h\x1b[>1u\x1b[?1004h\x1b[6 q\x1bc", ""},
