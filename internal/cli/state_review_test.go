@@ -312,7 +312,7 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 	for _, screen := range []string{"localhost", "overview"} {
 		t.Run(screen, func(t *testing.T) {
 			fixture := setupCommandTestHost(t)
-			var active atomic.Int32
+			var watch atomic.Pointer[dashboardCountedConn]
 			dial := func(ctx context.Context, host HostRecord) (transport.Conn, error) {
 				a, b := net.Pipe()
 				client, err := transport.NewStreamConn(a)
@@ -323,14 +323,9 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 				if err != nil {
 					return nil, fmt.Errorf("screen peer: %w", err)
 				}
+				counted := &dashboardCountedConn{Conn: client, closed: new(atomic.Int32)}
 				go func() {
-					watched := false
-					defer func() {
-						_ = peer.Close()
-						if watched {
-							active.Add(-1)
-						}
-					}()
+					defer func() { _ = peer.Close() }()
 					for {
 						frame, err := peer.ReadFrame()
 						if err != nil {
@@ -348,8 +343,7 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 						case protocol.TypeStateWatch:
 							response = *reviewSnapshot(host)
 							response.RequestID = r.RequestID
-							watched = true
-							active.Add(1)
+							watch.Store(counted)
 						case protocol.TypeServiceList:
 							response.Type = protocol.TypeServiceListed
 						case protocol.TypeList:
@@ -364,12 +358,22 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 						}
 					}
 				}()
-				return client, nil
+				return counted, nil
 			}
 			_, _, err := executeCommand(t, Dependencies{DialControl: dial, Picker: func(ctx context.Context, input PickerInput) (PickerSelection, error) {
-				snapshot, err := input.Refresh(ctx, fixture.host.ID)
-				if err != nil || snapshot.Sessions.Stale || active.Load() != 1 {
-					t.Fatal(snapshot, err, active.Load())
+				// A slow first attempt correctly shows the stale list and tries again later.
+				live, cancel := context.WithTimeout(ctx, testenv.HangTimeout)
+				defer cancel()
+				snapshot, err := input.Refresh(live, fixture.host.ID)
+				for err == nil && snapshot.Sessions.Stale {
+					time.Sleep(10 * time.Millisecond)
+					snapshot, err = input.Refresh(live, fixture.host.ID)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if visible := watch.Load(); visible == nil || visible.closed.Load() != 0 {
+					t.Fatal("the visible remote screen has no open watch")
 				}
 				if screen == "localhost" {
 					_, err = input.Refresh(ctx, localHostID())
@@ -379,16 +383,8 @@ func TestWatchReviewID10ScreenChangeReleasesRemoteDemand(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				deadline := time.NewTimer(200 * time.Millisecond)
-				defer deadline.Stop()
-				for active.Load() != 0 {
-					select {
-					case <-deadline.C:
-						t.Error("hidden remote screen retained its watch demand")
-						return PickerSelection{}, nil
-					default:
-						time.Sleep(time.Millisecond)
-					}
+				if watch.Load().closed.Load() == 0 {
+					t.Error("hidden remote screen retained its watch demand")
 				}
 				return PickerSelection{}, nil
 			}})
