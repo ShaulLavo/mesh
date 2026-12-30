@@ -92,12 +92,12 @@ func TestRegisteredInnerAttachmentUsesDefaultKeyEvenForLegacyDestination(t *test
 	if err := keys.update(protocol.Control{Type: protocol.TypeAttached}); err != nil {
 		t.Fatal(err)
 	}
-	if got := keys.detachIndex([]byte{DefaultLeaveKey, DefaultDetachKey}); got != 1 {
-		t.Fatalf("inner detach index = %d; want ctrl+] after forwarding ctrl+^", got)
+	if got := keys.claimed(); !bytes.Equal(got, []byte{DefaultDetachKey}) {
+		t.Fatalf("inner client claims %q; want only ctrl+]", got)
 	}
 	legacy := newAttachmentKeys(AttachOptions{DetachKey: DetachKeyForDepth(1)}, 1, true, false)
-	if got := legacy.detachIndex([]byte{DefaultDetachKey, DefaultLeaveKey}); got != 1 {
-		t.Fatalf("legacy inner detach index = %d; want depth-1 ctrl+^", got)
+	if got := legacy.claimed(); !bytes.Equal(got, []byte{DefaultLeaveKey}) {
+		t.Fatalf("legacy inner client claims %q; want only depth-1 ctrl+^", got)
 	}
 }
 
@@ -109,8 +109,8 @@ func TestFallbackAttachmentKeepsItsDepthKeyWhenDestinationHasNestedClients(t *te
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := keys.detachIndex([]byte{DefaultDetachKey, DefaultLeaveKey}); got != 1 {
-		t.Fatalf("fallback detach index = %d, want depth-1 ctrl+^", got)
+	if got := keys.claimed(); !bytes.Equal(got, []byte{DefaultLeaveKey}) {
+		t.Fatalf("fallback client claims %q, want only depth-1 ctrl+^", got)
 	}
 }
 
@@ -449,9 +449,9 @@ func (client *nestingAttachment) forward(input []byte) {
 	}
 }
 
-func (client *nestingAttachment) detach(key byte) {
+func (client *nestingAttachment) detach(key ...byte) {
 	client.t.Helper()
-	if _, err := client.input.Write([]byte{key}); err != nil {
+	if _, err := client.input.Write(key); err != nil {
 		client.t.Fatal(err)
 	}
 	frame, err := client.reader.ReadFrame()
