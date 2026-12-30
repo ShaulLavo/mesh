@@ -444,9 +444,8 @@ func (r *demandRoute) runRuntimeStart(transition *demandTransition, service mesh
 	if err != nil {
 		var noStart *recovery.LaunchFailure
 		if errors.As(err, &noStart) {
-			if consumeErr := r.consumeRuntime(ref, ownedObservation{fate: sessionEnded}); consumeErr != nil {
-				r.markUnlaunched(ref)
-			}
+			r.markUnlaunched(ref)
+			r.settleUnlaunched()
 			err = demandFailure{summary: err.Error(), message: err.Error(), ended: true}
 		}
 	} else {
@@ -475,9 +474,9 @@ func (r *demandRoute) markUnlaunched(ref session.Reservation) {
 	r.unlaunched = ref
 }
 
-// settleUnlaunched gives back an attempt no process was made for. Its record
-// can be saved after the start already failed, and no session will ever end to
-// clear it.
+// settleUnlaunched gives back an attempt no process was made for, because no
+// session will ever end to clear it. While the record cannot be changed the
+// attempt stays marked, and the supervisor tries again.
 func (r *demandRoute) settleUnlaunched() {
 	r.mu.Lock()
 	ref := r.unlaunched

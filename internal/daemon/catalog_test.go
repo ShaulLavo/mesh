@@ -190,114 +190,25 @@ func TestCatalogReconcileMapsWorkerState(t *testing.T) {
 	}
 }
 
-func TestCatalogReconcileRejectsIncompleteScanBeforeMutation(t *testing.T) {
-	exitCode := 0
-	exitedAt := catalogTestTime.Add(time.Minute)
-
-	tests := []struct {
-		name  string
-		setup func(*testing.T, string)
-	}{
-		{
-			name: "directory and metadata IDs differ",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				writeCatalogMeta(t, root, "DIRNAME", catalogTestMeta("OTHER", worker.StateRunning, "boot-a"))
-			},
-		},
-		{
-			name: "unsupported worker state",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				writeCatalogMeta(t, root, "4N0W", catalogTestMeta("4N0W", "paused", "boot-a"))
-			},
-		},
-		{
-			name: "worker-derived interrupted state",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				writeCatalogMeta(t, root, "1N7R", catalogTestMeta("1N7R", worker.StateInterrupted, "boot-a"))
-			},
-		},
-		{
-			name: "empty command",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				meta := catalogTestMeta("C0D0", worker.StateRunning, "boot-a")
-				meta.Command = nil
-				writeCatalogMeta(t, root, meta.ID, meta)
-			},
-		},
-		{
-			name: "zero PID",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				meta := catalogTestMeta("P1D0", worker.StateRunning, "boot-a")
-				meta.PID = 0
-				writeCatalogMeta(t, root, meta.ID, meta)
-			},
-		},
-		{
-			name: "zero creation time",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				meta := catalogTestMeta("71ME", worker.StateRunning, "boot-a")
-				meta.CreatedAt = time.Time{}
-				writeCatalogMeta(t, root, meta.ID, meta)
-			},
-		},
-		{
-			name: "running worker with exit fields",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				meta := catalogTestMeta("R4NE", worker.StateRunning, "boot-a")
-				meta.ExitedAt = &exitedAt
-				meta.ExitCode = &exitCode
-				writeCatalogMeta(t, root, meta.ID, meta)
-			},
-		},
-		{
-			name: "exited worker without exit fields",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				writeCatalogMeta(t, root, "N0EX", catalogTestMeta("N0EX", worker.StateExited, "boot-a"))
-			},
-		},
-		{
-			name: "session ID exceeds wire width",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				writeCatalogMeta(t, root, "NINECHARS", catalogTestMeta("NINECHARS", worker.StateRunning, "boot-a"))
-			},
-		},
-		{
-			name: "session ID is not canonical Crockford base32",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				writeCatalogMeta(t, root, "7k3d", catalogTestMeta("7k3d", worker.StateRunning, "boot-a"))
-			},
-		},
-		{
-			name: "blank session ID",
-			setup: func(t *testing.T, root string) {
-				t.Helper()
-				writeCatalogMeta(t, root, " ", catalogTestMeta(" ", worker.StateRunning, "boot-a"))
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+// A directory that cannot hold a session has nothing to record, and does not
+// keep the sessions next to it from being recorded.
+func TestCatalogIgnoresDirectoriesThatAreNotSessions(t *testing.T) {
+	for name, directory := range map[string]string{
+		"longer than the wire width":     "NINECHARS",
+		"not canonical Crockford base32": "7k3d",
+		"blank":                          " ",
+	} {
+		t.Run(name, func(t *testing.T) {
 			sessionsDir := t.TempDir()
-			tt.setup(t, sessionsDir)
+			writeCatalogMeta(t, sessionsDir, directory, catalogTestMeta(directory, worker.StateRunning, "boot-a"))
+			writeCatalogMeta(t, sessionsDir, "H3TY", catalogTestMeta("H3TY", worker.StateRunning, "boot-a"))
 			store := &catalogStoreStub{}
 			catalog := newCatalogForTest(t, sessionsDir, store, probeFunc(func(context.Context, string) error { return nil }), func() string { return "boot-a" })
-
-			if err := catalog.Reconcile(context.Background()); err == nil {
-				t.Fatal("Reconcile() error = nil")
+			if err := catalog.Reconcile(context.Background()); err != nil {
+				t.Fatalf("Reconcile(): %v", err)
 			}
-			if store.upsertCalls != 0 || store.reconcileCalls != 0 {
-				t.Fatalf("store calls = upsert %d, reconcile %d; want 0, 0", store.upsertCalls, store.reconcileCalls)
+			if len(store.observed) != 1 || store.observed[0].ID != "H3TY" {
+				t.Fatalf("observed sessions = %+v, want only the real one", store.observed)
 			}
 		})
 	}
@@ -541,6 +452,7 @@ func TestCatalogQuarantinesContradictoryMetadata(t *testing.T) {
 		"exited without exit fields":   func(m *worker.Meta) { m.State = worker.StateExited },
 		"live with an exit code":       func(m *worker.Meta) { m.ExitCode = &code },
 		"unknown state":                func(m *worker.Meta) { m.State = "paused" },
+		"state no worker writes":       func(m *worker.Meta) { m.State = worker.StateInterrupted },
 		"another session's ID":         func(m *worker.Meta) { m.ID = "0THR" },
 		"no command":                   func(m *worker.Meta) { m.Command = nil },
 		"no PID":                       func(m *worker.Meta) { m.PID = 0 },

@@ -96,7 +96,7 @@ type demandRouteState struct {
 	waiting   *demandWaitingAnswer
 	sessionID string
 	// unlaunched is an attempt that may stay in the saved record although no
-	// process was ever made for it. The supervisor gives it back.
+	// process was ever made for it, until settleUnlaunched gives it back.
 	unlaunched  session.Reservation
 	failure     string
 	connections int
