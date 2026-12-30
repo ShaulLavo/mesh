@@ -54,7 +54,7 @@ func (r RecoveryRuntime) Inspect(ctx context.Context, id string) (recovery.Sourc
 		return source, err
 	}
 	if err := awaitCommandEnd(ctx, orphaned.command); err != nil {
-		return recovery.Source{}, fmt.Errorf("session %s: wait for its command to end: %w", id, err)
+		return recovery.Source{}, fmt.Errorf("session %s: %w", id, err)
 	}
 	return r.InspectNow(ctx, id)
 }
@@ -69,7 +69,7 @@ func awaitCommandEnd(ctx context.Context, command session.CommandProcess) error 
 	for commandAlive(command) {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("wait for its command, process %d, to end: %w", command.PID, ctx.Err())
 		case <-grace.C:
 			return nil
 		case <-poll.C:
@@ -125,18 +125,23 @@ func (r RecoveryRuntime) InspectNow(ctx context.Context, id string) (recovery.So
 	if !unavailableRecoveryWorker(err) {
 		return recovery.Source{}, fmt.Errorf("session %s: worker liveness is inconclusive: %w", id, err)
 	}
+	return withoutWorker(dir, meta, source)
+}
+
+// withoutWorker decides about a session whose worker refused the connection.
+func withoutWorker(dir string, meta Meta, source recovery.Source) (recovery.Source, error) {
 	// A refused connection alone does not show that the worker is gone, and a
 	// replacement must not start beside it.
 	life, doubt := ObserveWorkers().Session(dir, meta.CommandProcess())
 	if life == LifeOrphaned {
-		return recovery.Source{}, &orphanedCommandError{id: id, doubt: doubt, command: meta.CommandProcess()}
+		return recovery.Source{}, &orphanedCommandError{id: source.ID, doubt: doubt, command: meta.CommandProcess()}
 	}
 	if life != LifeGone {
-		return recovery.Source{}, fmt.Errorf("session %s may still run: %s", id, cmp.Or(doubt, "its worker does not answer"))
+		return recovery.Source{}, fmt.Errorf("session %s may still run: %s", source.ID, cmp.Or(doubt, "its worker does not answer"))
 	}
 	refreshed, err := ReadMeta(dir)
 	if err != nil {
-		return recovery.Source{}, fmt.Errorf("session %s: reread unavailable worker: %w", id, err)
+		return recovery.Source{}, fmt.Errorf("session %s: reread unavailable worker: %w", source.ID, err)
 	}
 	source.State = StateInterrupted
 	if refreshed.State == StateExited {
