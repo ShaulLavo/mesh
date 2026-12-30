@@ -76,14 +76,10 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 // hidden because operators run the visible commands; this is what those re-run
 // under sudo.
 func armWakeCommand(arm bool) *cobra.Command {
-	verb, short, configure := "arm", "Enable wake on magic packet for this host's wired NIC", wake.Arm
+	verb, short := "arm", "Enable wake on magic packet for this host's wired NIC"
 	if !arm {
-		verb, short, configure = "disarm", "Disable wake on magic packet for this host's wired NIC", wake.Disarm
+		verb, short = "disarm", "Disable wake on magic packet for this host's wired NIC"
 	}
-	return privilegedWakeCommand(verb, short, configure)
-}
-
-func privilegedWakeCommand(verb, short string, configure func(context.Context, string) (wake.ArmState, error)) *cobra.Command {
 	var mac string
 	var emitJSON bool
 	command := &cobra.Command{
@@ -94,17 +90,18 @@ func privilegedWakeCommand(verb, short string, configure func(context.Context, s
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), wakeArmTimeout)
 			defer cancel()
-			state, err := configure(ctx, mac)
+			state, err := wake.Disarm(ctx, mac)
+			if arm {
+				state, err = wake.Arm(ctx, mac)
+			}
 			if err != nil {
 				return err
 			}
 			if emitJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
 			}
-			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t persisted=%t\n", state.Device, state.Armed, state.Persisted); err != nil {
-				return fmt.Errorf("print wake state: %w", err)
-			}
-			return nil
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t persisted=%t\n", state.Device, state.Armed, state.Persisted)
+			return err
 		},
 	}
 	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure")

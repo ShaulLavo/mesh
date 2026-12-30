@@ -37,8 +37,9 @@ and can select offline update members.
 
 Waking comes before that reply, because a sleeping machine cannot give one.
 `mesh wake NAME` and `mesh NAME` wake the machine whose identity is stored for
-the name. Mesh checks the name when the machine answers. If the machine has
-been renamed, the command stops there: it starts no session and attaches to none.
+the name. A name shared by two known machines, this one included, wakes neither.
+Mesh checks the name again when the machine answers. If the machine has been
+renamed, the command stops there: it starts no session and attaches to none.
 
 Two known owners can claim the same name. Viewers project the same received
 claims deterministically: the lower stable identity has priority, and conflict

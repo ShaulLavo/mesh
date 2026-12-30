@@ -58,12 +58,22 @@ func wakeTarget(host HostRecord) wakeclient.Target {
 	return wakeclient.Target{ID: host.ID, Name: host.MachineName, Endpoint: host.Endpoint}
 }
 
-// wakeHost wakes the machine whose identity is stored for the host. A sleeping
-// machine can't confirm its name, so a caller that got here by name checks it
-// on the first answer, before it does anything else there.
+// wakeHost wakes the machine whose identity is stored for the host. A name has
+// to belong to that machine alone among all known ones, this one included. A
+// sleeping machine can't confirm it, so a caller that got here by name checks
+// it on the first answer, before it does anything else there.
 func (a *application) wakeHost(ctx context.Context, host HostRecord, output io.Writer) error {
 	ctx, cancel := context.WithTimeout(ctx, wakeConnectTimeout)
 	defer cancel()
+	if host.targetName != "" {
+		hosts, err := machineTargetHosts(ctx)
+		if err != nil {
+			return err
+		}
+		if err := confirmTargetName(host, hosts); err != nil {
+			return err
+		}
+	}
 	if a.dependencies.Wake != nil {
 		return a.dependencies.Wake(ctx, host)
 	}

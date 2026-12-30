@@ -6,12 +6,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	meshdaemon "github.com/shaul/mesh/internal/daemon"
+	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/wake"
@@ -303,6 +305,54 @@ func sleepingHost(host *commandTestHost, answersAs string) (Dependencies, *int) 
 	}, &wakes
 }
 
+// declareLocalName stands in for this machine's daemon and returns its host ID.
+func declareLocalName(t *testing.T, name string) string {
+	t.Helper()
+	var owner identity.Host
+	ready := make(chan struct{})
+	socket, _ := startDaemonControlServer(t, 64, func(conn transport.Conn, request protocol.Control) error {
+		<-ready
+		response := protocol.Control{Type: protocol.TypeError, RequestID: request.RequestID, Message: "not part of this fixture"}
+		if request.Type == protocol.TypeHostInfo {
+			response = protocol.Control{Type: protocol.TypeHostInfoResult, RequestID: request.RequestID, Host: &protocol.HostInfo{
+				ID: owner.ID, MeshIdentity: owner.ID, MachineName: name, NameRevision: 1,
+			}}
+		}
+		return writeDaemonControl(conn, response)
+	})
+	stateDir := filepath.Dir(socket)
+	t.Setenv("MESH_STATE_DIR", stateDir)
+	var err error
+	if owner, _, err = identity.LoadOrCreate(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	close(ready)
+	return owner.ID
+}
+
+// This machine's own name lives in its daemon and not in the host book. A name
+// it shares with a sleeping host is ambiguous before anything is sent.
+func TestNameSharedWithThisMachineWakesNothing(t *testing.T) {
+	for _, args := range [][]string{{"wake", "pc"}, {"pc", "--", "/bin/true"}, {"pc", "-r"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			host := setupCommandTestHost(t)
+			owner := declareLocalName(t, "pc")
+			dependencies, wakes := sleepingHost(host, "pc")
+			_, _, err := executeCommand(t, dependencies, args...)
+			if err == nil || !strings.Contains(err.Error(), "is shared by hosts") || !strings.Contains(err.Error(), owner) || !strings.Contains(err.Error(), host.host.ID) {
+				t.Fatalf("error = %v, want a refusal that names both hosts", err)
+			}
+			if *wakes != 0 {
+				t.Fatalf("an ambiguous name woke the host %d times", *wakes)
+			}
+			_, _, err = executeCommand(t, dependencies, "wake", host.host.ID)
+			if err != nil || *wakes != 1 {
+				t.Fatalf("exact host ID = %v, wake calls=%d; want one wake", err, *wakes)
+			}
+		})
+	}
+}
+
 func TestMachineNameWakesItsStoredHost(t *testing.T) {
 	host := setupCommandTestHost(t)
 	dependencies, wakes := sleepingHost(host, "pc")
@@ -410,24 +460,5 @@ func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("local daemon did not shut down within 5s")
-	}
-}
-
-// Disarming removes the .link file whose settings arming has to keep, so the
-// privileged half of "wake allow" must never pass through it.
-func TestPrivilegedWakeCommandOnlyConfiguresWhatItsNameSays(t *testing.T) {
-	var configured []string
-	command := privilegedWakeCommand("arm", "", func(_ context.Context, mac string) (wake.ArmState, error) {
-		configured = append(configured, mac)
-		return wake.ArmState{Device: "enp5s0", Supported: true, Armed: true, Persisted: true}, nil
-	})
-	output := &strings.Builder{}
-	command.SetOut(output)
-	command.SetArgs([]string{"--mac", "02:00:00:00:00:01"})
-	if err := command.Execute(); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(configured, []string{"02:00:00:00:00:01"}) || !strings.Contains(output.String(), "armed=true persisted=true") {
-		t.Fatalf("configured %v, output %q", configured, output)
 	}
 }

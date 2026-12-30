@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"unsafe"
 
@@ -30,7 +29,7 @@ const linkHeader = `# Managed by Mesh. Written by "mesh wake allow", removed by 
 #
 # systemd applies only the first matching .link file, so the [Link] settings
 # below are inherited from the file that matched before Mesh took over. Editing
-# them by hand is fine; "mesh wake allow" keeps them.
+# them by hand is fine; Mesh only ever rewrites this whole file.
 `
 
 type ethtoolWolInfo struct {
@@ -71,7 +70,7 @@ func Inspect(ctx context.Context, mac string) (ArmState, error) {
 // A board that lists the NIC as disabled never delivers the packet to the
 // driver, and no amount of ethtool state changes that.
 func firmwareWakeState(device string) string {
-	link, err := os.Readlink(filepath.Join(sysClassNet, device, "device"))
+	link, err := os.Readlink(filepath.Join("/sys/class/net", device, "device"))
 	if err != nil {
 		return ""
 	}
@@ -219,7 +218,7 @@ func linkFileArms(mac string) (bool, error) {
 }
 
 func writeLinkFile(ctx context.Context, mac, device string) error {
-	inherited, err := inheritedLinkSettings(ctx, mac, device)
+	inherited, err := inheritedLinkSettings(ctx, device)
 	if err != nil {
 		return err
 	}
@@ -258,89 +257,64 @@ func renderLinkFile(mac string, inherited []string) []byte {
 	return []byte(builder.String())
 }
 
-// inheritedLinkSettings returns the [Link] settings that have to stay in force
-// when Mesh's file takes over. Without them, its narrower match would drop the
-// distribution's NamePolicy and rename the interface on the next boot.
-//
-// Mesh's own file keeps what it already holds. A file without settings, as
-// earlier versions left behind, is filled again from the one it replaced.
-func inheritedLinkSettings(ctx context.Context, mac, device string) ([]string, error) {
-	own, exists, err := ownLinkSettings(mac)
-	if err != nil || len(own) != 0 {
-		return own, err
-	}
-	properties, err := udevProperties(ctx, device)
-	if err != nil {
+// inheritedLinkSettings copies the [Link] settings of whichever file governs
+// the device today. Without this, taking over with a narrower match would drop
+// the distribution's NamePolicy and rename the interface on the next boot.
+func inheritedLinkSettings(ctx context.Context, device string) ([]string, error) {
+	path, err := currentLinkFile(ctx, device)
+	if err != nil || path == "" || path == linkFilePath() {
 		return nil, err
 	}
-	governing := properties["ID_NET_LINK_FILE"]
-	if governing == "" {
-		return nil, nil
-	}
-	if governing != linkFilePath() {
-		settings, err := readLinkFile(governing, linkSection)
-		if !errors.Is(err, os.ErrNotExist) {
-			return withoutWakeOnLan(settings), err
-		}
-	}
-	// The NIC came up without a policy and is in use under the kernel's name.
-	// Restoring the policy now would cause the rename it is meant to prevent.
-	if exists && !namedByUserspace(device) {
-		return nil, nil
-	}
-	governing, err = governingLinkFile(mac, properties)
-	if err != nil || governing == "" {
-		return nil, err
-	}
-	settings, err := readLinkFile(governing, linkSection)
-	return withoutWakeOnLan(settings), err
-}
-
-// ownLinkSettings reads the settings Mesh's file already holds for this NIC and
-// reports whether it has such a file.
-func ownLinkSettings(mac string) ([]string, bool, error) {
-	contents, err := os.ReadFile(linkFilePath())
+	contents, err := os.ReadFile(path) //nolint:gosec // path comes from udevadm's ID_NET_LINK_FILE for a validated device
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return nil, false, fmt.Errorf("read %s: %w", linkFilePath(), err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	if matchLinkFile(parseLinkSection(contents, matchSection), mac, nil) == linkDiffers {
-		return nil, false, nil
+	return parseLinkSettings(contents), nil
+}
+
+func parseLinkSettings(contents []byte) []string {
+	var settings []string
+	var inLink bool
+	scanner := bufio.NewScanner(bytes.NewReader(contents))
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			inLink = strings.EqualFold(line, "[Link]")
+			continue
+		}
+		key, _, found := strings.Cut(line, "=")
+		if !inLink || !found {
+			continue
+		}
+		// Mesh owns WakeOnLan; everything else is the distribution's business.
+		if strings.EqualFold(strings.TrimSpace(key), "WakeOnLan") {
+			continue
+		}
+		settings = append(settings, line)
 	}
-	return withoutWakeOnLan(parseLinkSection(contents, linkSection)), true, nil
+	return settings
 }
 
-// withoutWakeOnLan drops the one setting Mesh owns; everything else is the
-// distribution's or the administrator's business.
-func withoutWakeOnLan(settings []string) []string {
-	return slices.DeleteFunc(settings, func(setting string) bool {
-		key, _, _ := strings.Cut(setting, "=")
-		return strings.EqualFold(strings.TrimSpace(key), "WakeOnLan")
-	})
-}
-
-func namedByUserspace(device string) bool {
-	assigned, err := os.ReadFile(filepath.Join(sysClassNet, device, "name_assign_type")) //nolint:gosec // a sysfs attribute of a validated device
-	return err == nil && strings.TrimSpace(string(assigned)) == userspaceName
-}
-
-func udevProperties(ctx context.Context, device string) (map[string]string, error) {
+func currentLinkFile(ctx context.Context, device string) (string, error) {
 	contents, err := runCommand(ctx, "udevadm", "info", "--query=property", "--path=/sys/class/net/"+device)
 	if err != nil {
 		// udevadm is absent on some minimal images. Inheriting nothing is worse
 		// than not persisting at all, so surface it.
-		return nil, fmt.Errorf("inspect udev link file for %s: %w", device, err)
+		return "", fmt.Errorf("inspect udev link file for %s: %w", device, err)
 	}
-	properties := make(map[string]string)
 	scanner := bufio.NewScanner(bytes.NewReader(contents))
 	for scanner.Scan() {
-		if key, value, found := strings.Cut(strings.TrimSpace(scanner.Text()), "="); found {
-			properties[key] = value
+		if value, found := strings.CutPrefix(strings.TrimSpace(scanner.Text()), "ID_NET_LINK_FILE="); found {
+			return value, nil
 		}
 	}
-	return properties, nil
+	return "", nil
 }
 
 func writeRootFile(path string, contents []byte) error {

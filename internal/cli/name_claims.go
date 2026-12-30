@@ -65,7 +65,11 @@ func verifyNamedTarget(ctx context.Context, host HostRecord, info protocol.HostI
 	if err != nil {
 		return err
 	}
-	hosts = withOwnerClaim(hosts, owner)
+	return confirmTargetName(host, withOwnerClaim(hosts, owner))
+}
+
+// confirmTargetName requires that the name still belongs to this host alone.
+func confirmTargetName(host HostRecord, hosts []HostRecord) error {
 	target, err := ResolveArgument(host.targetName, hosts)
 	if err != nil {
 		return err
