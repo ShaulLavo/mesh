@@ -169,11 +169,12 @@ func TestRemoteRenameRefusesStoredOwnNameWhileOwnDaemonIsDown(t *testing.T) {
 		},
 	} {
 		t.Run(want, func(t *testing.T) {
-			remote := namedDestination(t)
+			t.Setenv("MESH_CONFIG_DIR", t.TempDir())
+			storeLocalName(t, "local-own")
+			remote := namedDestinationPeer(t)
 			if err := SaveHost(remote.host); err != nil {
 				t.Fatal(err)
 			}
-			storeLocalName(t, "local-own")
 			damage(t)
 			before := remote.names.Current()
 			_, _, err := executeCommand(t, Dependencies{}, "rename", remote.host.ID, "local-own")
