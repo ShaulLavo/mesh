@@ -21,11 +21,11 @@ def fixture_certificates(root):
         "[dn]\nCN=Mesh disposable fixture CA\n[ext]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n")
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "cert.pem",
             "-days", "1", "-config", "ca.cnf")
-    for name, dns in (("server", "github.com,DNS:api.github.com"), ("wrong-host", "wrong.fixture.test")):
+    for name, dns in (("server", "github.com"), ("wrong-host", "wrong.fixture.test")):
         (root / (name + ".ext")).write_text("basicConstraints=critical,CA:FALSE\n"
             "keyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always,issuer\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:" + dns + "\n")
         openssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", name + ".key", "-out", name + ".csr",
-                "-subj", "/CN=" + dns.split(",")[0])
+                "-subj", "/CN=" + dns)
         openssl("x509", "-req", "-in", name + ".csr", "-CA", "cert.pem", "-CAkey", "ca.key", "-CAcreateserial",
                 "-out", name + ".pem", "-days", "1", "-extfile", name + ".ext")
     openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "wrong-ca.key", "-out", "wrong-ca.pem",

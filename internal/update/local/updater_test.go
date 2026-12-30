@@ -35,6 +35,8 @@ type updateFixture struct {
 	private   ed25519.PrivateKey
 	requests  []string
 	interrupt bool
+	missing   string           // a release file that is not uploaded yet
+	latest    http.HandlerFunc // replaces the redirect to tag
 	serveMu   sync.Mutex
 }
 
@@ -69,9 +71,9 @@ func newUpdateFixture(t *testing.T) *updateFixture {
 	})
 	f := &updateFixture{u: u, tag: nextTag, private: private}
 	f.setBinary(nextTag)
-	server := httptest.NewServer(http.HandlerFunc(f.serve))
+	server := httptest.NewServer(http.StripPrefix("/releases", http.HandlerFunc(f.serve)))
 	t.Cleanup(server.Close)
-	u.latestURL, u.assetBase, u.http = server.URL+"/latest", server.URL+"/", server.Client()
+	u.releases, u.http = server.URL+"/releases", server.Client()
 	return f
 }
 
@@ -109,15 +111,24 @@ func (f *updateFixture) serve(w http.ResponseWriter, r *http.Request) {
 	f.serveMu.Lock()
 	defer f.serveMu.Unlock()
 	f.requests = append(f.requests, r.URL.Path)
+	download := "/download/" + f.tag + "/"
+	if f.missing != "" && r.URL.Path == download+f.missing {
+		http.NotFound(w, r)
+		return
+	}
 	switch r.URL.Path {
 	case "/latest":
-		_ = json.NewEncoder(w).Encode(latestRelease{Tag: f.tag})
-	case "/" + f.tag + "/" + ManifestName:
+		if f.latest != nil {
+			f.latest(w, r)
+			return
+		}
+		http.Redirect(w, r, "/releases/tag/"+f.tag, http.StatusFound)
+	case download + ManifestName:
 		raw, _ := json.Marshal(f.manifest)
 		_, _ = w.Write(raw)
-	case "/" + f.tag + "/" + SignatureName:
+	case download + SignatureName:
 		_, _ = w.Write(f.signature)
-	case "/" + f.tag + "/" + assetNames[f.u.build.Platform]:
+	case download + assetNames[f.u.build.Platform]:
 		if f.interrupt {
 			w.Header().Set("Content-Length", strconv.Itoa(len(f.binary)))
 			_, _ = w.Write([]byte(f.binary[:len(f.binary)/2]))
@@ -244,7 +255,7 @@ func TestOfflineBridgeFetchesOnlyTheLatestSignedSuccessor(t *testing.T) {
 	if installed, err := f.u.Check(t.Context()); !installed || err != nil {
 		t.Fatalf("catch-up: installed=%v err=%v", installed, err)
 	}
-	if got := f.paths(); len(got) != 4 || got[0] != "/latest" || !strings.HasPrefix(got[3], "/v0.1.12/") {
+	if got := f.paths(); len(got) != 4 || got[0] != "/latest" || !strings.HasPrefix(got[3], "/download/v0.1.12/") {
 		t.Fatalf("offline bridge requested intermediate releases: %v", got)
 	}
 }

@@ -3,6 +3,11 @@
 The managed Mesh daemon checks GitHub for the latest stable release at startup
 and once an hour. Run `mesh update` on the machine you want to check now.
 
+The check reads the newest tag from the redirect of
+<https://github.com/ShaulLavo/mesh/releases/latest>. It needs no GitHub login.
+If GitHub is unavailable, limits requests, or has no complete release yet, the
+daemon log gives the reason and the next check tries again.
+
 The daemon uses its embedded Ed25519 public key to verify the release manifest.
 It checks the downloaded executable against the manifest and confirms the
 candidate can use the existing worker protocol and state schema. The current
