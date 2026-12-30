@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -86,6 +87,50 @@ func TestAttachCancellationUnblocksFullOutputAndRestoresPTY(t *testing.T) {
 		if message.Type == protocol.TypeDetach || message.Type == protocol.TypeSignal || message.Type == protocol.TypeKill {
 			t.Fatalf("cancellation sent worker control: %s", message.Type)
 		}
+	}
+}
+
+func TestAttachCancellationUndoesTerminalModes(t *testing.T) {
+	master, input, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = master.Close(); _ = input.Close() })
+	reader, output, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reader.Close(); _ = output.Close() })
+	const modes = "\x1b[>7u\x1b[?1004h"
+	conn := &outputCancelConn{frames: make(chan protocol.Frame, 2), closed: make(chan struct{})}
+	conn.frames <- mustCommandControlFrame(protocol.Control{Type: protocol.TypeAttached, SessionID: "7K3D"})
+	conn.frames <- protocol.Frame{Kind: protocol.KindData, Payload: []byte(modes)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Attach(ctx, AttachOptions{SessionID: "7K3D", Conn: conn, In: input, Out: output})
+		done <- err
+	}()
+	if err := reader.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(reader, make([]byte, len(modes))); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled attachment = %v", err)
+	}
+	if err := output.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\x1b[<1u\x1b[?1004l"; !strings.HasPrefix(string(restored), want) {
+		t.Fatalf("output after cancellation = %q, want it to start with %q", restored, want)
 	}
 }
 

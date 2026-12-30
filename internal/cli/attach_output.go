@@ -19,6 +19,10 @@ func (o *attachmentFileOutput) Write(payload []byte) (int, error) {
 }
 
 func (o *attachmentFileOutput) restore(sequence string) {
+	// A canceled attachment still has to hand the terminal back in order.
+	uncanceled := *o
+	uncanceled.ctx = context.WithoutCancel(o.ctx)
+	uncanceled.cancelFD = -1 // poll skips negative descriptors
 	// Platforms with cancellable output also bound these courtesy escapes.
-	_, _ = o.write([]byte(sequence), time.Now().Add(100*time.Millisecond))
+	_, _ = uncanceled.write([]byte(sequence), time.Now().Add(100*time.Millisecond))
 }
