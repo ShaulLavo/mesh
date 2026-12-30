@@ -209,7 +209,7 @@ func (f installerDefaultsFixture) rootRelease(t *testing.T) string {
 	return directory
 }
 
-func (f installerDefaultsFixture) runRoot(t *testing.T, failActivation bool, clientOnly bool) (string, error) {
+func (f installerDefaultsFixture) runRoot(t *testing.T, failActivation bool, clientOnly bool, environment ...string) (string, error) {
 	t.Helper()
 	release := f.rootRelease(t)
 	assets, err := filepath.Abs("assets")
@@ -218,6 +218,7 @@ func (f installerDefaultsFixture) runRoot(t *testing.T, failActivation bool, cli
 	}
 	run := exec.CommandContext(t.Context(), "/bin/sh", "../install.sh")
 	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, "MESH_INSTALL_YES=1", "MESH_VERSION=v0.1.400", "MESH_RELEASE_DIR="+release, "MESH_SERVICE_ASSET_DIR="+assets, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)), fmt.Sprintf("MESH_SKIP_SERVICE=%d", boolToInstallInt(clientOnly)))
+	run.Env = append(run.Env, environment...)
 	return f.output(run)
 }
 

@@ -58,6 +58,7 @@ check_source_contract() {
   contains scripts/install/install.go '//go:embed assets/mesh.service'
   contains scripts/install/install.go '//go:embed assets/dev.shaulavo.mesh.plist'
   contains scripts/install/install.go '//go:embed assets/launchd.sh'
+  contains scripts/install/install.go '//go:embed login.sh'
   contains scripts/install/linux.sh 'service_b64=$6'
   contains scripts/install/darwin.sh 'service_b64=$6'
   does_not_contain scripts/install/linux.sh '[Unit]'
@@ -191,7 +192,7 @@ check_source_contract() {
 
   # The shells read only the first script they are given.
   local script
-  for script in scripts/install.sh scripts/install/linux.sh scripts/install/darwin.sh scripts/install/assets/launchd.sh; do
+  for script in scripts/install.sh scripts/install/linux.sh scripts/install/login.sh scripts/install/darwin.sh scripts/install/assets/launchd.sh; do
     sh -n "$script"
   done
   for script in scripts/check-packaging.sh scripts/render-demos.sh integration/*.sh; do

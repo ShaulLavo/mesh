@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -242,6 +243,7 @@ type Dependencies struct {
 	Containment ContainmentFunc
 	OpenURL     func(context.Context, string) error
 	Now         func() time.Time
+	GOOS        string // the system that mesh daemon install installs for
 	Stdin       *os.File
 	Stdout      *os.File
 	Stderr      *os.File
@@ -270,6 +272,9 @@ func NewCommand(dependencies Dependencies) *Command {
 	}
 	if dependencies.OpenURL == nil {
 		dependencies.OpenURL = openPickerURL
+	}
+	if dependencies.GOOS == "" {
+		dependencies.GOOS = runtime.GOOS
 	}
 	if dependencies.Now == nil {
 		dependencies.Now = time.Now

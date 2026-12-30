@@ -95,6 +95,7 @@ func TestEveryRequiredDiagnosticIsTypedAndActionable(t *testing.T) {
 		DiagnosticWrongArch,
 		DiagnosticNoSystemd,
 		DiagnosticNoUserLingering,
+		DiagnosticNoGUILogin,
 		DiagnosticTailscaleLoggedOut,
 		DiagnosticTailscaleMachineAuth,
 		DiagnosticSudoAuth,
