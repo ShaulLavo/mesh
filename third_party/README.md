@@ -12,10 +12,12 @@ complete Go module archive, including upstream licenses and tests.
 
 SCP waits for acknowledgement of the initial request, metadata and directory
 records, file headers, and completed file contents. Client refusal stops the
-transfer. A missing acknowledgement closes that SSH connection after 30 seconds,
-including any sibling channels. Closing only the SCP channel cannot interrupt a
-read from a peer that also withholds the SSH close acknowledgement. File data
-has no transfer-duration deadline.
+transfer. A missing acknowledgement of a request, record or header closes that
+SSH connection after 30 seconds, including any sibling channels. Closing only the
+SCP channel cannot interrupt a read from a peer that also withholds the SSH close
+acknowledgement. File data and the acknowledgement that follows it have no
+deadline: a slow client may still be receiving the last megabytes after the
+server has sent them.
 
 The patches include dependency regression tests. Mesh also exercises the fixes
 through real SSH clients in `internal/sshfs` and stock OpenSSH in
