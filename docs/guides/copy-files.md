@@ -37,6 +37,6 @@ An interrupted directory merge can leave files that already finished copying, wi
 
 The receiver stages the compressed archive and the extracted files on the destination filesystem. Allow twice the copy size in free space, plus the largest file when you merge into an existing directory. Existing destination files keep their space until their replacements are ready. Memory stays bounded because the sender streams.
 
-A forcibly killed receiver can leave a `.mesh-copy-stage-PID-*` directory beside the destination. When it was merging into an existing directory, a `.mesh-copy-file-N` file can remain inside that directory too. Both hold disposable copy data. Remove them after you confirm that its receiver has stopped and no copy is using it.
+A forcibly killed receiver can leave a `.mesh-copy-stage-PID-*` directory beside the destination. When it was merging into an existing directory, a `.mesh-copy-file-N` file can remain in that directory or one below it too. Both hold disposable copy data. Remove them after you confirm that its receiver has stopped and no copy is using it.
 
 To run a command instead of copying a file, see [Run a command that ends with its connection](run-without-a-session.md).
