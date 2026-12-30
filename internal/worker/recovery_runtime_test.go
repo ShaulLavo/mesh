@@ -83,7 +83,7 @@ func TestRecoveryStartsNoCopyBesideAWorkerOfAnotherBoot(t *testing.T) {
 			_ = protocol.NewWriter(conn).WriteControlMsg(protocol.Control{Type: protocol.TypeContained, SessionID: "7K3D",
 				ContainingSessions: []protocol.SessionIdentity{{HostID: "test-host", SessionID: "7K3D"}}})
 		},
-		"refusing": func(net.Conn) {},
+		"silent": func(net.Conn) {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			runtime := recoveryListenerFixture(t, answer)
@@ -95,7 +95,7 @@ func TestRecoveryStartsNoCopyBesideAWorkerOfAnotherBoot(t *testing.T) {
 			if name == "answering" && (err != nil || !result.Existing || result.SessionID != "7K3D") {
 				t.Fatalf("recovery of an answering session = %+v %v, want the session itself", result, err)
 			}
-			if name == "refusing" && (err == nil || !strings.Contains(err.Error(), "may still run")) {
+			if name == "silent" && (err == nil || !strings.Contains(err.Error(), "may still run")) {
 				t.Fatalf("recovery beside a silent worker = %+v %v, want a refusal", result, err)
 			}
 			entries, err := os.ReadDir(runtime.SessionsDir)
