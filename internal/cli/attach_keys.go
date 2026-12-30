@@ -134,16 +134,16 @@ func controlByte(key uv.Key) (byte, bool) {
 }
 
 func plainControlByte(code rune) (byte, bool) {
-	if code >= 'a' && code <= 'z' || code >= '[' && code <= '_' {
-		return byte(code) & 0x1f, true
-	}
 	switch code {
-	case '3', '4', '5', '6', '7':
-		return byte(code) - '3' + ansi.ESC, true
 	case '/':
 		return ansi.US, true
 	case '8', '?':
 		return ansi.DEL, true
+	case '3', '4', '5', '6', '7':
+		code += '[' - '3' // the digits stand for [ \ ] ^ _
+	}
+	if code >= 'a' && code <= 'z' || code >= '[' && code <= '_' {
+		return byte(code & ansi.US), true
 	}
 	return 0, false
 }
