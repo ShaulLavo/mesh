@@ -87,6 +87,35 @@ func TestDarwinInstallersFinishWhenTheDaemonEndsThem(t *testing.T) {
 	}
 }
 
+// Without a login on the Mac's screen, launchd has no domain that takes the job.
+func TestDarwinInstallersChangeNothingWithoutLogin(t *testing.T) {
+	for name, install := range map[string]func(installerDefaultsFixture) (string, error){
+		"embedded": func(f installerDefaultsFixture) (string, error) { return f.run(t, false) },
+		"root":     func(f installerDefaultsFixture) (string, error) { return f.runRoot(t, false, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInstallerDefaultsFixture(t, "darwin")
+			launchd := f.loadDarwinJob(t, "no-login", 0, 0)
+			output, err := install(f)
+			if err == nil || !strings.Contains(output, "nobody is logged in as fixture on this Mac's screen") {
+				t.Fatalf("want a refusal that names the missing login; got %v\n%s", err, output)
+			}
+			if name == "embedded" && !strings.Contains(output, "MESH_BOOTSTRAP_ERROR=no_gui_login\n") {
+				t.Fatalf("no error code for mesh add:\n%s", output)
+			}
+			calls, err := os.ReadFile(filepath.Join(launchd, "calls")) //nolint:gosec // fixture call log beneath t.TempDir
+			if err != nil || string(calls) != "print gui/501\n" {
+				t.Fatalf("launchctl calls = %q, %v; want only the login check", calls, err)
+			}
+			for _, path := range []string{".local/bin/mesh", ".local/state/mesh/activation.pending", "Library"} {
+				if _, err := os.Stat(filepath.Join(f.home, path)); !os.IsNotExist(err) {
+					t.Fatalf("the refused installation changed %s: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
 // Nobody sees the output of an installer that the daemon has ended.
 func TestDarwinInstallerRecordsFailureAfterTheDaemonEndsIt(t *testing.T) {
 	f := newInstallerDefaultsFixture(t, "darwin")

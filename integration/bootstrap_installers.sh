@@ -277,13 +277,18 @@ test ! -e "$darwin_retry_home/.local/state/mesh/activation.pending"
 transition_home=$run_root/darwin-transition-home
 transition_state=$run_root/darwin-transition-state
 mkdir -p "$transition_home"
-darwin_source=$run_root/mesh-darwin-transition-user
+darwin_source=$run_root/mesh-darwin-no-login
 cp "$MESH" "$darwin_source"
-env HOME="$transition_home" PATH="$fake_bin:$PATH" FAKE_LAUNCH_STATE="$transition_state" \
+if no_login_output=$(env HOME="$transition_home" PATH="$fake_bin:$PATH" FAKE_LAUNCH_STATE="$transition_state" \
   FAKE_GUI_AVAILABLE=0 \
-  bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" >/dev/null
-test -f "$transition_state.user"
-test ! -e "$transition_state.gui"
+  bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" 2>&1); then
+  echo 'FAIL: macOS installer accepted a Mac without a login on its screen' >&2
+  exit 1
+fi
+grep -Fxq 'MESH_BOOTSTRAP_ERROR=no_gui_login' <<<"$no_login_output"
+test ! -e "$transition_home/.local/bin/mesh"
+test ! -e "$transition_state.user"
+: >"$transition_state.user"
 
 darwin_source=$run_root/mesh-darwin-transition-gui
 cp "$MESH" "$darwin_source"

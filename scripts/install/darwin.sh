@@ -28,6 +28,9 @@ fi
 command -v launchctl >/dev/null 2>&1 || fail service_install "launchctl is not installed"
 
 remote_uid=$(id -u) || fail service_install "cannot determine the remote user ID"
+# install.go puts assets/launchd.sh in front of this script.
+# shellcheck disable=SC2154 # launchd.sh sets no_gui_login
+gui_login_exists "$remote_uid" || fail no_gui_login "$no_gui_login"
 state_dir=$HOME/.local/state/mesh
 binary_dir=$HOME/.local/bin
 agent_dir=$HOME/Library/LaunchAgents
@@ -113,7 +116,6 @@ else
 	rm -f "$plist_tmp"
 fi
 
-# install.go puts assets/launchd.sh, which has the activation, in front of this script.
 activation_failed() {
 	fail service_install "$1"
 }

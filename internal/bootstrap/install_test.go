@@ -139,7 +139,7 @@ func TestInstallRemoteStreamsCanonicalLaunchdService(t *testing.T) {
 func TestInstallRemoteMapsInstallerFailures(t *testing.T) {
 	t.Parallel()
 
-	for _, code := range []DiagnosticCode{DiagnosticNoSystemd, DiagnosticNoUserLingering, DiagnosticServiceInstall} {
+	for _, code := range []DiagnosticCode{DiagnosticNoSystemd, DiagnosticNoUserLingering, DiagnosticNoGUILogin, DiagnosticServiceInstall} {
 		t.Run(string(code), func(t *testing.T) {
 			binaryPath := writeTestBinary(t, []byte("binary"))
 			call := 0

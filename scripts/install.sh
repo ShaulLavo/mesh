@@ -332,6 +332,7 @@ fi
 reload_required=$activation_required
 if [ -n "$launchd_script" ]; then
 	. "$launchd_script"
+	gui_login_exists "$(id -u)" || fail "$no_gui_login"
 fi
 
 install_binary

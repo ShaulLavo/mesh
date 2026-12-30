@@ -245,11 +245,16 @@ darwin_env=(
   MESH_SERVICE_ASSET_DIR="$PWD/scripts/install/assets"
   MESH_BIN_DIR="$darwin_bin"
 )
-env "${darwin_env[@]}" FAKE_GUI_AVAILABLE=0 \
-  sh scripts/install.sh >/dev/null
-test -f "$launch_state.user"
-test ! -e "$launch_state.gui"
+if no_login_output=$(env "${darwin_env[@]}" FAKE_GUI_AVAILABLE=0 \
+    sh scripts/install.sh 2>&1); then
+  echo 'FAIL: installer accepted a Mac without a login on its screen' >&2
+  exit 1
+fi
+grep -Fq 'nobody is logged in as' <<<"$no_login_output"
+test ! -e "$darwin_bin/mesh"
+test ! -e "$launch_state.user"
 
+: >"$launch_state.user"
 : >"$launch_log"
 env "${darwin_env[@]}" FAKE_GUI_AVAILABLE=1 \
   sh scripts/install.sh >/dev/null

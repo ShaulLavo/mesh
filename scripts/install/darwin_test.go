@@ -201,7 +201,7 @@ print)
         fi
         exit 1
         ;;
-    gui/*) exit 0 ;;
+    gui/*) [ "$LAUNCHCTL_MODE" != no-login ] ;;
     *) exit 1 ;;
     esac
     ;;

@@ -14,6 +14,7 @@ const (
 	DiagnosticWrongArch            DiagnosticCode = "wrong_arch"
 	DiagnosticNoSystemd            DiagnosticCode = "no_systemd"
 	DiagnosticNoUserLingering      DiagnosticCode = "no_user_lingering"
+	DiagnosticNoGUILogin           DiagnosticCode = "no_gui_login"
 	DiagnosticServiceInstall       DiagnosticCode = "service_install"
 	DiagnosticTailscaleUnavailable DiagnosticCode = "tailscale_unavailable"
 	DiagnosticTailscaleLoggedOut   DiagnosticCode = "tailscale_logged_out"
@@ -58,6 +59,8 @@ func diagnosticSuggestion(code DiagnosticCode) string {
 		return "install systemd with user services, then run systemctl --user status"
 	case DiagnosticNoUserLingering:
 		return "run sudo loginctl enable-linger $USER on the remote host"
+	case DiagnosticNoGUILogin:
+		return "log in as the same user on the Mac's screen or through Screen Sharing, then retry"
 	case DiagnosticServiceInstall:
 		return "inspect the remote mesh service with systemctl --user status mesh or launchctl print gui/$(id -u)/dev.shaulavo.mesh"
 	case DiagnosticTailscaleUnavailable:
