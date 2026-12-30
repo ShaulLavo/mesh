@@ -201,7 +201,13 @@ print)
         fi
         exit 1
         ;;
-    gui/*) [ "$LAUNCHCTL_MODE" != no-login ] ;;
+    gui/*)
+        case "$LAUNCHCTL_MODE" in
+        no-login) exit 112 ;;
+        root) exit 125 ;;
+        no-answer) exit 1 ;;
+        esac
+        ;;
     *) exit 1 ;;
     esac
     ;;

@@ -61,6 +61,24 @@ detect_target() {
 	fi
 }
 
+# scripts/install/login.sh holds the same function for the other installers.
+#
+# launchd runs Mesh in the domain of the login on the Mac's screen. It refuses the
+# service file in the user domain, which needs no such login.
+#
+# launchctl exits with 112 when that domain does not exist, and with 125 for root,
+# who has none. Any other failure says nothing about the login.
+gui_login_missing() {
+	gui_login_uid=$(id -u) || return 1
+	gui_login_status=0
+	launchctl print "gui/$gui_login_uid" </dev/null >/dev/null 2>&1 || gui_login_status=$?
+	case $gui_login_status:$gui_login_uid in
+		112:* | 125:0) ;;
+		*) return 1 ;;
+	esac
+	login_problem="nobody is logged in as $(id -un) on this Mac's screen, and Mesh runs only during such a login; log in there and install again as that user, without sudo (Mesh was not changed)"
+}
+
 resolve_version() {
 	if [ -n "${MESH_VERSION:-}" ]; then
 		version=$MESH_VERSION
@@ -137,6 +155,10 @@ render_service() {
 }
 
 [ -n "${HOME:-}" ] || fail "HOME is not set"
+detect_target
+if [ "$target_os" = darwin ] && [ "${MESH_SKIP_SERVICE:-0}" != 1 ] && gui_login_missing; then
+	fail "$login_problem"
+fi
 need awk
 need cmp
 need curl
@@ -155,7 +177,6 @@ if [ "${MESH_INSTALL_YES:-0}" != 1 ]; then
 	fi
 fi
 
-detect_target
 resolve_version
 binary_dir=${MESH_BIN_DIR:-$HOME/.local/bin}
 if [ "${MESH_SKIP_SERVICE:-0}" != 1 ] && [ "$binary_dir" != "$HOME/.local/bin" ]; then
@@ -332,7 +353,6 @@ fi
 reload_required=$activation_required
 if [ -n "$launchd_script" ]; then
 	. "$launchd_script"
-	gui_login_exists "$(id -u)" || fail "$no_gui_login"
 fi
 
 install_binary

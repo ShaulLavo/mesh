@@ -44,19 +44,22 @@ func (a *application) daemonInstallCommand() *cobra.Command {
 			"manager gives you the command but no daemon.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.installLocalDaemon(cmd, yes, daemonPort, sshPort, webSocketPath)
+			return a.installLocalDaemon(cmd, runtime.GOOS, yes, daemonPort, sshPort, webSocketPath)
 		},
 	}
 	command.Flags().BoolVar(&yes, "yes", false, "install without asking")
 	return command
 }
 
-func (a *application) installLocalDaemon(cmd *cobra.Command, yes bool, daemonPort, sshPort uint16, webSocketPath string) error {
-	script, ok := installscript.Script(runtime.GOOS)
-	if !ok {
-		return fmt.Errorf("mesh has no installer for %s", runtime.GOOS)
+func (a *application) installLocalDaemon(cmd *cobra.Command, goos string, yes bool, daemonPort, sshPort uint16, webSocketPath string) error {
+	if err := checkLogin(cmd.Context(), goos); err != nil {
+		return err
 	}
-	service, err := installscript.RenderService(runtime.GOOS, installscript.ServiceOptions{
+	script, ok := installscript.Script(goos)
+	if !ok {
+		return fmt.Errorf("mesh has no installer for %s", goos)
+	}
+	service, err := installscript.RenderService(goos, installscript.ServiceOptions{
 		DaemonPort:    daemonPort,
 		SSHPort:       sshPort,
 		WebSocketPath: webSocketPath,
@@ -110,6 +113,20 @@ func (a *application) installLocalDaemon(cmd *cobra.Command, yes bool, daemonPor
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "installed the Mesh daemon; this machine can host sessions now\n")
 	return err
+}
+
+// checkLogin refuses a Mac on which launchd cannot run Mesh for this user.
+func checkLogin(ctx context.Context, goos string) error {
+	if goos != "darwin" {
+		return nil
+	}
+	check := exec.CommandContext(ctx, "/bin/sh", "-s")
+	check.Stdin = strings.NewReader(installscript.LoginCheck())
+	output, _ := check.Output() // without a clear answer the installer decides
+	if problem := installscript.LoginProblem(output); problem != "" {
+		return errors.New(problem)
+	}
+	return nil
 }
 
 // stageOwnBinary copies this executable somewhere disposable. The installer

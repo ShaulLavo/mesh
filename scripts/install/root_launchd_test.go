@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/shaul/mesh/internal/foldertest"
 )
 
 func TestRootDarwinInstallerActivatesLikeTheEmbeddedOne(t *testing.T) {
@@ -88,31 +90,92 @@ func TestDarwinInstallersFinishWhenTheDaemonEndsThem(t *testing.T) {
 }
 
 // Without a login on the Mac's screen, launchd has no domain that takes the job.
+// Root has none either, and what it leaves behind would block the right user.
 func TestDarwinInstallersChangeNothingWithoutLogin(t *testing.T) {
 	for name, install := range map[string]func(installerDefaultsFixture) (string, error){
 		"embedded": func(f installerDefaultsFixture) (string, error) { return f.run(t, false) },
 		"root":     func(f installerDefaultsFixture) (string, error) { return f.runRoot(t, false, false) },
 	} {
-		t.Run(name, func(t *testing.T) {
-			f := newInstallerDefaultsFixture(t, "darwin")
-			launchd := f.loadDarwinJob(t, "no-login", 0, 0)
-			output, err := install(f)
-			if err == nil || !strings.Contains(output, "nobody is logged in as fixture on this Mac's screen") {
-				t.Fatalf("want a refusal that names the missing login; got %v\n%s", err, output)
+		for _, user := range []struct{ name, uid, mode string }{
+			{"fixture", "501", "no-login"},
+			{"root", "0", "root"},
+		} {
+			for _, home := range []string{"empty", "existing"} {
+				t.Run(name+"/"+user.name+"/"+home, func(t *testing.T) {
+					f := newInstallerDefaultsFixture(t, "darwin")
+					f.writeHome(t, home)
+					f.write(t, filepath.Join(f.tools, "id"), "#!/bin/sh\ncase \"$1\" in -u) echo "+user.uid+" ;; -un) echo "+user.name+" ;; esac\n")
+					launchd := f.loadDarwinJob(t, user.mode, 0, 0)
+					before := foldertest.Snapshot(t, f.home)
+					output, err := install(f)
+					if err == nil || !strings.Contains(output, "nobody is logged in as "+user.name+" on this Mac's screen") {
+						t.Fatalf("want a refusal that names the missing login; got %v\n%s", err, output)
+					}
+					if name == "embedded" && !strings.Contains(output, "MESH_BOOTSTRAP_ERROR=no_gui_login\n") {
+						t.Fatalf("no error code for mesh add:\n%s", output)
+					}
+					calls, err := os.ReadFile(filepath.Join(launchd, "calls")) //nolint:gosec // fixture call log beneath t.TempDir
+					if err != nil || string(calls) != "print gui/"+user.uid+"\n" {
+						t.Fatalf("launchctl calls = %q, %v; want only the login check", calls, err)
+					}
+					if after := foldertest.Snapshot(t, f.home); after != before {
+						t.Fatalf("the refused installation changed the home folder:\n%s\nbefore:\n%s", after, before)
+					}
+				})
 			}
-			if name == "embedded" && !strings.Contains(output, "MESH_BOOTSTRAP_ERROR=no_gui_login\n") {
-				t.Fatalf("no error code for mesh add:\n%s", output)
-			}
-			calls, err := os.ReadFile(filepath.Join(launchd, "calls")) //nolint:gosec // fixture call log beneath t.TempDir
-			if err != nil || string(calls) != "print gui/501\n" {
-				t.Fatalf("launchctl calls = %q, %v; want only the login check", calls, err)
-			}
-			for _, path := range []string{".local/bin/mesh", ".local/state/mesh/activation.pending", "Library"} {
-				if _, err := os.Stat(filepath.Join(f.home, path)); !os.IsNotExist(err) {
-					t.Fatalf("the refused installation changed %s: %v", path, err)
+		}
+	}
+}
+
+// writeHome makes the home folder. An existing one has permissions that the
+// installers would change.
+func (f installerDefaultsFixture) writeHome(t *testing.T, kind string) {
+	t.Helper()
+	if err := os.MkdirAll(f.home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if kind == "empty" {
+		return
+	}
+	for _, directory := range []string{".local/bin", ".local/state/mesh", "Library/LaunchAgents"} {
+		if err := os.MkdirAll(filepath.Join(f.home, directory), 0755); err != nil { //nolint:gosec // the test needs permissions that the installer tightens
+			t.Fatal(err)
+		}
+	}
+	f.write(t, filepath.Join(f.home, ".local", "bin", "mesh"), "the installed binary")
+	f.write(t, filepath.Join(f.home, "Library", "LaunchAgents", "dev.shaulavo.mesh.plist"), "the installed service file")
+}
+
+// Only launchd's answer that the domain does not exist stops an installation.
+func TestDarwinInstallersGoOnWithoutAnAnswerAboutTheLogin(t *testing.T) {
+	for name, install := range map[string]func(installerDefaultsFixture) (string, error){
+		"embedded": func(f installerDefaultsFixture) (string, error) { return f.run(t, false) },
+		"root":     func(f installerDefaultsFixture) (string, error) { return f.runRoot(t, false, false) },
+	} {
+		for _, mode := range []string{"no-answer", "root"} {
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				f := newInstallerDefaultsFixture(t, "darwin")
+				launchd := f.loadDarwinJob(t, mode, 0, 0)
+				if output, err := install(f); err != nil {
+					t.Fatalf("install: %v\n%s", err, output)
 				}
-			}
-		})
+				if _, err := os.Stat(filepath.Join(launchd, "loaded")); err != nil {
+					t.Fatalf("the job is not loaded: %v", err)
+				}
+			})
+		}
+	}
+}
+
+// People download install.sh alone, so it holds a copy of the check.
+func TestRootInstallerHasTheSameLoginCheck(t *testing.T) {
+	root, err := os.ReadFile("../install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, check, found := strings.Cut(guiLogin, "\n\n")
+	if !found || !strings.Contains(string(root), check) {
+		t.Fatal("scripts/install.sh does not contain scripts/install/login.sh; copy it there")
 	}
 }
 

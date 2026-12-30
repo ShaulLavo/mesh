@@ -55,7 +55,7 @@ case "$1" in
     case "$2" in
       gui/*/dev.shaulavo.mesh) test -f "$FAKE_LAUNCH_STATE.gui" ;;
       user/*/dev.shaulavo.mesh) test -f "$FAKE_LAUNCH_STATE.user" ;;
-      gui/*) test "${FAKE_GUI_AVAILABLE:-1}" = 1 ;;
+      gui/*) test "${FAKE_GUI_AVAILABLE:-1}" = 1 || exit 112 ;;
       user/*) exit 0 ;;
     esac
     ;;
@@ -279,6 +279,7 @@ transition_state=$run_root/darwin-transition-state
 mkdir -p "$transition_home"
 darwin_source=$run_root/mesh-darwin-no-login
 cp "$MESH" "$darwin_source"
+home_before=$(ls -lAR "$transition_home")
 if no_login_output=$(env HOME="$transition_home" PATH="$fake_bin:$PATH" FAKE_LAUNCH_STATE="$transition_state" \
   FAKE_GUI_AVAILABLE=0 \
   bash --posix -c "$(<"$darwin_installer")" mesh-installer "$darwin_source" 7337 2222 /mesh "$authorized_key_b64" "$darwin_service_b64" 2>&1); then
@@ -286,7 +287,7 @@ if no_login_output=$(env HOME="$transition_home" PATH="$fake_bin:$PATH" FAKE_LAU
   exit 1
 fi
 grep -Fxq 'MESH_BOOTSTRAP_ERROR=no_gui_login' <<<"$no_login_output"
-test ! -e "$transition_home/.local/bin/mesh"
+test "$(ls -lAR "$transition_home")" = "$home_before"
 test ! -e "$transition_state.user"
 : >"$transition_state.user"
 

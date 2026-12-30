@@ -224,7 +224,7 @@ case "$1" in
       gui/*/dev.shaulavo.mesh|user/*/dev.shaulavo.mesh)
         test -f "$(state_file "$2")"
         ;;
-      gui/*) test "${FAKE_GUI_AVAILABLE:-1}" = 1 ;;
+      gui/*) test "${FAKE_GUI_AVAILABLE:-1}" = 1 || exit 112 ;;
       user/*) exit 0 ;;
     esac
     ;;
@@ -245,13 +245,14 @@ darwin_env=(
   MESH_SERVICE_ASSET_DIR="$PWD/scripts/install/assets"
   MESH_BIN_DIR="$darwin_bin"
 )
+home_before=$(ls -lAR "$darwin_home")
 if no_login_output=$(env "${darwin_env[@]}" FAKE_GUI_AVAILABLE=0 \
     sh scripts/install.sh 2>&1); then
   echo 'FAIL: installer accepted a Mac without a login on its screen' >&2
   exit 1
 fi
 grep -Fq 'nobody is logged in as' <<<"$no_login_output"
-test ! -e "$darwin_bin/mesh"
+test "$(ls -lAR "$darwin_home")" = "$home_before"
 test ! -e "$launch_state.user"
 
 : >"$launch_state.user"

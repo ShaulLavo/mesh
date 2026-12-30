@@ -28,9 +28,12 @@ fi
 command -v launchctl >/dev/null 2>&1 || fail service_install "launchctl is not installed"
 
 remote_uid=$(id -u) || fail service_install "cannot determine the remote user ID"
-# install.go puts assets/launchd.sh in front of this script.
-# shellcheck disable=SC2154 # launchd.sh sets no_gui_login
-gui_login_exists "$remote_uid" || fail no_gui_login "$no_gui_login"
+# install.go puts login.sh and assets/launchd.sh in front of this script. Its callers
+# have already checked the login, but it can end while they prepare the host.
+# shellcheck disable=SC2154 # login.sh sets login_problem
+if gui_login_missing; then
+	fail no_gui_login "$login_problem"
+fi
 state_dir=$HOME/.local/state/mesh
 binary_dir=$HOME/.local/bin
 agent_dir=$HOME/Library/LaunchAgents

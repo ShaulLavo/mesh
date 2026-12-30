@@ -7,14 +7,6 @@
 # shellcheck shell=sh
 # shellcheck disable=SC2034,SC2154 # activation_required and activation_changed are shared with the caller
 
-# launchd runs Mesh in the domain of the login on the Mac's screen. It refuses the
-# service file in the user domain, which needs no such login. Callers check this
-# before they change anything.
-no_gui_login="nobody is logged in as $(id -un) on this Mac's screen, and Mesh runs only during such a login; log in there, then install again (Mesh was not changed)"
-gui_login_exists() {
-	launchctl print "gui/$1" >/dev/null 2>&1
-}
-
 # The switch must outlast a slow stop, because running out leaves Mesh unloaded.
 # launchd kills a daemon that has not stopped after five seconds. Teardown and
 # transient bootstrap errors share these ten seconds.
