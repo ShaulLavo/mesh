@@ -30,6 +30,35 @@ func TestAppFilesCreateAndUpdateUseNormalUpload(t *testing.T) {
 	}
 }
 
+func TestAppCreateUploadsParentOfLinkedDirectory(t *testing.T) {
+	prepareCommandEnvironment(t)
+	root := t.TempDir()
+	for name, content := range map[string]string{"real/index.html": "real", "real/site/index.html": "site", "links/index.html": "beside the link"} {
+		file := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := filepath.Join(root, "links", "current")
+	if err := os.Symlink(filepath.Join(root, "real", "site"), current); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(current)
+	var archive []byte
+	deps := Dependencies{AppRequest: func(_ context.Context, _ string, request appspkg.Request) (appspkg.Result, error) {
+		return appFileRequest(t, "create", request, &archive)
+	}}
+	if _, _, err := executeCommand(t, deps, "app", "create", "pc", "..", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	if files := appFileArchive(t, archive); files["index.html"] != "real" || files["site/index.html"] != "site" {
+		t.Fatalf("uploaded another directory: %v", files)
+	}
+}
+
 func testAppFileUpload(t *testing.T, operation, image string) {
 	t.Helper()
 	prepareCommandEnvironment(t)
@@ -64,7 +93,7 @@ func testAppFileUpload(t *testing.T, operation, image string) {
 		t.Fatalf("changed URL: %s", out)
 	}
 	files := appFileArchive(t, archive)
-	if !strings.Contains(files["index.html"], `<img src="0-image.png"`) || files["0-image.png"] != "image" {
+	if !strings.Contains(files["index.html"], `<img src="./image.png"`) || files["image.png"] != "image" {
 		t.Fatalf("uploaded page missing selected image: %v", files)
 	}
 	entries, err := os.ReadDir(staging)
