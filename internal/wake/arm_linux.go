@@ -88,11 +88,6 @@ func Arm(ctx context.Context, mac string) (ArmState, error) {
 	if !state.Supported {
 		return state, fmt.Errorf("%w: %s reports no magic packet support", ErrArmUnsupported, state.Device)
 	}
-	if !state.Armed {
-		if err := setWOL(state.Device, unix.WAKE_MAGIC); err != nil {
-			return state, err
-		}
-	}
 	notes, err := systemLinkFiles().allow(ctx, state.Device)
 	if err != nil {
 		return state, err
@@ -125,34 +120,42 @@ func Disarm(ctx context.Context, mac string) (ArmState, error) {
 	return state, err
 }
 
+func armWOL(device string) error {
+	before, err := readWOL(device)
+	if err != nil || before.Wolopts&unix.WAKE_MAGIC != 0 {
+		return err
+	}
+	return setWOL(device, ethtoolWolInfo{Wolopts: unix.WAKE_MAGIC})
+}
+
 // clearWOL leaves a card without wake support alone. It reads the card again,
 // because a driver may accept the request and keep waking on.
-func clearWOL(device string) error {
-	on, modes, err := wakesOnMagic(device)
-	if err != nil || !on {
-		return err
-	}
-	if err := setWOL(device, modes&^unix.WAKE_MAGIC); err != nil {
-		return err
-	}
-	on, _, err = wakesOnMagic(device)
-	if err == nil && on {
-		return errors.New("the driver kept wake on magic packet on")
-	}
-	return err
-}
-
-func wakesOnMagic(device string) (on bool, modes uint32, err error) {
-	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
-	err = ethtoolWOL(device, &info)
+func clearWOL(device string) (undo func() error, err error) {
+	before, err := readWOL(device)
 	if errors.Is(err, ErrArmUnsupported) {
-		return false, 0, nil
+		err = nil
 	}
-	return info.Wolopts&unix.WAKE_MAGIC != 0, info.Wolopts, err
+	if err != nil || before.Wolopts&unix.WAKE_MAGIC == 0 {
+		return func() error { return nil }, err
+	}
+	if err := setWOL(device, ethtoolWolInfo{Wolopts: before.Wolopts &^ unix.WAKE_MAGIC}); err != nil {
+		return nil, err
+	}
+	after, err := readWOL(device)
+	if err == nil && after.Wolopts&unix.WAKE_MAGIC != 0 {
+		err = errors.New("the driver kept wake on magic packet on")
+	}
+	return func() error { return setWOL(device, before) }, err
 }
 
-func setWOL(device string, options uint32) error {
-	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_SWOL, Wolopts: options}
+func readWOL(device string) (ethtoolWolInfo, error) {
+	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
+	err := ethtoolWOL(device, &info)
+	return info, err
+}
+
+func setWOL(device string, info ethtoolWolInfo) error {
+	info.Cmd = unix.ETHTOOL_SWOL
 	if err := ethtoolWOL(device, &info); err != nil {
 		return fmt.Errorf("set wake on LAN for %s: %w", device, err)
 	}

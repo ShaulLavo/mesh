@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 )
 
@@ -58,12 +57,14 @@ func newLinkMachine(t *testing.T) *linkMachine {
 		recorded: func(_ context.Context, card string) (string, error) { return m.applied[card], nil },
 		reload:   func(context.Context) error { m.reloads++; return m.reloadFails },
 		cards:    func() ([]string, error) { return slices.Sorted(maps.Keys(m.applied)), nil },
-		turnOff: func(card string) error {
+		turnOn:   func(card string) error { m.awake[card] = true; return nil },
+		turnOff: func(card string) (func() error, error) {
 			if card == m.stuck {
-				return errors.New("the driver failed")
+				return nil, errors.New("the driver failed")
 			}
+			before := m.awake[card]
 			m.awake[card] = false
-			return nil
+			return func() error { m.awake[card] = before; return nil }, nil
 		},
 	}
 	stock := filepath.Join(m.dirs[3], stockName)
@@ -87,9 +88,13 @@ func (m *linkMachine) write(t *testing.T, dir int, name, contents string) {
 
 func (m *linkMachine) mustAllow(t *testing.T) string {
 	t.Helper()
+	m.awake[testCard] = false
 	notes, err := m.allow(t.Context(), testCard)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !m.awake[testCard] {
+		t.Fatal("the card doesn't wake after allow")
 	}
 	return strings.Join(notes, "\n")
 }
@@ -190,6 +195,9 @@ func TestTheSettingIsStoredBesideTheActiveLinkFile(t *testing.T) {
 
 func TestDropInsHoldOnlyTheWakeSetting(t *testing.T) {
 	for contents, want := range map[string]string{wakeOnContents: "WakeOnLan=magic", wakeOffContents: "WakeOnLan=off"} {
+		if strings.Contains(contents, "restart") {
+			t.Errorf("drop-in %q promises something about restarts", contents)
+		}
 		var lines []string
 		for line := range strings.Lines(contents) {
 			if line = strings.TrimSpace(line); line != "" && line[0] != '#' {
@@ -368,35 +376,115 @@ func TestALinkedDropInDirectoryStopsMesh(t *testing.T) {
 	}
 }
 
+// A new file under Mesh's name may decide a card's name, wherever it lies.
 func TestASaveWhileMeshWorksIsKept(t *testing.T) {
 	const saved = "[Link]\nNamePolicy=\nName=lan0\n"
-	want := map[string]string{stockDropIn: saved}
-	save := func(t *testing.T, m *linkMachine) func() {
-		return func() { m.write(t, 0, stockDropIn, saved) }
+	// stops runs a command during which the file at path is saved.
+	stops := func(t *testing.T, m *linkMachine, command func(context.Context, string) ([]string, error), path string) {
+		t.Helper()
+		awake := maps.Clone(m.awake)
+		_, err := command(t.Context(), testCard)
+		if err == nil {
+			t.Fatal("the command hid that it stopped")
+		}
+		requireText(t, err.Error(), path, "changed while Mesh was working")
+		if !maps.Equal(m.awake, awake) {
+			t.Fatalf("cards that wake = %v, want %v as before", m.awake, awake)
+		}
 	}
-	t.Run("allow", func(t *testing.T) {
-		m := newLinkMachine(t)
-		cards, once := m.cards, sync.OnceFunc(save(t, m))
-		m.cards = func() ([]string, error) { once(); return cards() }
-		_, err := m.allow(t.Context(), testCard)
-		if err == nil {
-			t.Fatal("allow hid that it stored nothing")
+	whileTurningOff := func(m *linkMachine, save func()) {
+		turnOff := m.turnOff
+		m.turnOff = func(card string) (func() error, error) { save(); return turnOff(card) }
+	}
+	for dir := range 4 {
+		// with adds the saved file to what is expected in the first directory.
+		with := func(name string, files map[string]string) map[string]string {
+			if dir == 0 {
+				files[name] = saved
+			}
+			return files
 		}
-		requireText(t, err.Error(), "changed while Mesh was working")
-		m.requireFiles(t, want)
-	})
-	t.Run("deny", func(t *testing.T) {
+		t.Run(fmt.Sprintf("allow in %d", dir), func(t *testing.T) {
+			m := newLinkMachine(t)
+			m.awake[testCard] = false
+			cards := m.cards
+			m.cards = func() ([]string, error) { m.write(t, dir, stockDropIn, saved); return cards() }
+			stops(t, m, m.allow, filepath.Join(m.dirs[dir], stockDropIn))
+			m.requireFiles(t, with(stockDropIn, map[string]string{}))
+		})
+		t.Run(fmt.Sprintf("deny removes in %d", dir), func(t *testing.T) {
+			m := newLinkMachine(t)
+			m.applied["lan1"], m.applied["lan2"] = m.applied[testCard], m.applied[testCard]
+			m.mustAllow(t)
+			m.awake["lan1"], m.awake["lan2"] = true, false
+			whileTurningOff(m, func() { m.write(t, dir, stockDropIn, saved) })
+			stops(t, m, m.deny, filepath.Join(m.dirs[dir], stockDropIn))
+			m.requireFiles(t, with(stockDropIn, map[string]string{stockDropIn: wakeOnContents}))
+		})
+		t.Run(fmt.Sprintf("deny writes off in %d", dir), func(t *testing.T) {
+			m := newLinkMachine(t)
+			m.withOldFile(t, emptiedLinkFile)
+			whileTurningOff(m, func() { m.write(t, dir, oldDropIn, saved) })
+			stops(t, m, m.deny, filepath.Join(m.dirs[dir], oldDropIn))
+			m.requireFiles(t, with(oldDropIn, map[string]string{oldLinkFile: emptiedLinkFile}))
+		})
+	}
+}
+
+// Once a file has changed, the next run may not find its cards any more.
+func TestCardsStayOffWhenOnlyALaterFileIsInTheWay(t *testing.T) {
+	m := newLinkMachine(t)
+	m.mustAllow(t)
+	writeFixture(t, m.oldPath(), emptiedLinkFile)
+	late := filepath.Join(m.dirs[3], stockDropIn)
+	m.reload = func(context.Context) error { writeFixture(t, late, "[Link]\nName=lan0\n"); return nil }
+	_, err := m.deny(t.Context(), testCard)
+	if err == nil {
+		t.Fatal("deny hid that it stopped")
+	}
+	requireText(t, err.Error(), late, "Waking is off now")
+	if m.awake[testCard] {
+		t.Fatal("the card wakes again")
+	}
+	m.requireFiles(t, map[string]string{oldLinkFile: emptiedLinkFile, oldDropIn: wakeOffContents, stockDropIn: wakeOnContents})
+}
+
+func TestANameWithBracketsIsNotAPattern(t *testing.T) {
+	const name = "10-lan[1].link"
+	m := newLinkMachine(t)
+	m.write(t, 3, name, stockLinkFile)
+	m.applied[testCard] = filepath.Join(m.dirs[3], name)
+	m.mustAllow(t)
+	m.requireFiles(t, map[string]string{name + ".d/" + dropInFile: wakeOnContents})
+	m.mustDeny(t)
+	m.requireFiles(t, map[string]string{})
+}
+
+func TestAnUnreadableDirectoryIsReported(t *testing.T) {
+	m := newLinkMachine(t)
+	// A link to itself can't be read, also not by root.
+	loop := filepath.Join(m.dirs[2], stockName+".d")
+	if err := errors.Join(os.MkdirAll(m.dirs[2], 0o700), os.Symlink(loop, loop)); err != nil {
+		t.Fatal(err)
+	}
+	for _, command := range []func(context.Context, string) ([]string, error){m.allow, m.deny} {
+		if _, err := command(t.Context(), testCard); err == nil || !strings.Contains(err.Error(), loop) {
+			t.Fatalf("error = %v, want the directory", err)
+		}
+	}
+	m.requireFiles(t, map[string]string{})
+}
+
+func TestFilesWithAnEarlierWordingAreMeshs(t *testing.T) {
+	for _, contents := range earlierContents {
 		m := newLinkMachine(t)
+		m.write(t, 0, stockDropIn, contents)
 		m.mustAllow(t)
-		once := sync.OnceFunc(save(t, m))
-		m.turnOff = func(string) error { once(); return nil }
-		_, err := m.deny(t.Context(), testCard)
-		if err == nil {
-			t.Fatal("deny hid that it removed nothing")
-		}
-		requireText(t, err.Error(), "changed while Mesh was working")
-		m.requireFiles(t, want)
-	})
+		m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents})
+		m.write(t, 0, stockDropIn, contents)
+		m.mustDeny(t)
+		m.requireFiles(t, map[string]string{})
+	}
 }
 
 func TestAFileIsNeverReplaced(t *testing.T) {
