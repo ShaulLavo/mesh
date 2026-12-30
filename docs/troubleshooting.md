@@ -85,7 +85,7 @@ mesh pc --detach-key ctrl+a
 mesh pc --detach-key none
 ```
 
-The key also works while a program uses a newer keyboard mode, as Codex and Neovim do. On a layout that types `]` with AltGr or Option, such as German, the terminal doesn't report a `]` in that mode. Choose a letter there, for example `--detach-key ctrl+a`.
+The key also works while a program uses a newer keyboard mode, as Codex and Neovim do. On a layout that types `]` with AltGr or Option, such as German, the terminal doesn't report a `]` in that mode. Choose a letter there, for example `--detach-key ctrl+a`. On a layout with another alphabet, such as Russian, switch to a Latin layout before pressing the key.
 
 `--raw` also passes every byte through. Inside nested sessions `ctrl+]` detaches the innermost one and `ctrl+^` leaves them all. See [ADR 007](adr/007-innermost-detach-key.md).
 

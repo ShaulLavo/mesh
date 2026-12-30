@@ -2,8 +2,8 @@ package cli
 
 import (
 	"bytes"
-	"fmt"
 	"io"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -186,7 +186,7 @@ func TestInputRelayWaitsForTheRestOfASequence(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		relay, sent := scannerRelay()
 		relay.forward([]byte("x\x1b[93"), false)
-		expectSent(t, sent, "x")
+		sent.expect(t, "x")
 		if !relay.forward([]byte(";5u"), false) {
 			t.Fatal("a key split over two reads did not detach")
 		}
@@ -194,21 +194,21 @@ func TestInputRelayWaitsForTheRestOfASequence(t *testing.T) {
 		relay, sent = scannerRelay()
 		relay.forward([]byte("\x1b"), false)
 		synctest.Wait()
-		expectSent(t, sent, "")
+		sent.expect(t, "")
 		waitForRelease()
-		expectSent(t, sent, "\x1b")
+		sent.expect(t, "\x1b")
 		// What follows later is typed text, not the rest of a key.
 		if relay.forward([]byte("[93;5u"), false) {
 			t.Fatal("text typed after Escape detached")
 		}
-		expectSent(t, sent, "\x1b[93;5u")
+		sent.expect(t, "\x1b[93;5u")
 	})
 }
 
 func TestInputRelaySendsHeldInputWhenTheInputEnds(t *testing.T) {
 	relay, sent := scannerRelay()
 	relay.forward([]byte("bye\x1b"), true)
-	expectSent(t, sent, "bye\x1b")
+	sent.expect(t, "bye\x1b")
 }
 
 func TestInputRelayResetDropsHeldInputAndAnOpenPaste(t *testing.T) {
@@ -219,7 +219,7 @@ func TestInputRelayResetDropsHeldInputAndAnOpenPaste(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitForRelease()
-		expectSent(t, sent, "")
+		sent.expect(t, "")
 		relay.forward([]byte("\x1b[200~"), false)
 		if err := relay.reset(); err != nil {
 			t.Fatal(err)
@@ -237,14 +237,36 @@ func TestInputRelayPassesRawInputThroughAtOnce(t *testing.T) {
 	if relay.forward([]byte(input), false) {
 		t.Fatal("raw input detached")
 	}
-	expectSent(t, sent, input)
+	sent.expect(t, input)
 }
 
-func scannerRelay() (*attachmentInputRelay, *bytes.Buffer) {
-	sent := new(bytes.Buffer)
+// sentInput records what the session received, from the reader and the timer.
+type sentInput struct {
+	mu    sync.Mutex
+	bytes []byte
+}
+
+func (s *sentInput) send(frame protocol.Frame) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bytes = append(s.bytes, frame.Payload...)
+	return nil
+}
+
+func (s *sentInput) expect(t *testing.T, want string) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if string(s.bytes) != want {
+		t.Fatalf("session received %q, want %q", s.bytes, want)
+	}
+}
+
+func scannerRelay() (*attachmentInputRelay, *sentInput) {
+	sent := new(sentInput)
 	return &attachmentInputRelay{
 		keys: newAttachmentKeys(AttachOptions{}, 0, false, false),
-		send: func(frame protocol.Frame) error { _, err := sent.Write(frame.Payload); return err },
+		send: sent.send,
 		terminal: AttachTerminal{
 			Input: bytes.NewReader(nil), Output: io.Discard, CancelInput: func() {}, ResetInput: func() error { return nil },
 		},
@@ -254,11 +276,4 @@ func scannerRelay() (*attachmentInputRelay, *bytes.Buffer) {
 func waitForRelease() {
 	time.Sleep(2 * keySequenceWait)
 	synctest.Wait()
-}
-
-func expectSent(t *testing.T, sent fmt.Stringer, want string) {
-	t.Helper()
-	if got := sent.String(); got != want {
-		t.Fatalf("session received %q, want %q", got, want)
-	}
 }

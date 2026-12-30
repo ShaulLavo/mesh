@@ -120,17 +120,17 @@ func controlByte(key uv.Key) (byte, bool) {
 	if code > unicode.MaxASCII && key.BaseCode != 0 {
 		code = key.BaseCode // the same key on a layout with another alphabet
 	}
-	switch mod {
-	case uv.ModCtrl:
+	if mod == uv.ModCtrl {
 		return plainControlByte(unicode.ToLower(code))
-	case uv.ModCtrl | uv.ModShift:
-		// The decoder overwrites ShiftedCode when it also gets a BaseCode.
-		if key.ShiftedCode != 0 && key.BaseCode == 0 {
-			code = key.ShiftedCode
-		}
-		return shiftedControlByte(code)
 	}
-	return 0, false
+	if mod != uv.ModCtrl|uv.ModShift {
+		return 0, false
+	}
+	// The decoder overwrites ShiftedCode when it also gets a BaseCode.
+	if key.ShiftedCode != 0 && key.BaseCode == 0 {
+		code = key.ShiftedCode
+	}
+	return shiftedControlByte(code)
 }
 
 func plainControlByte(code rune) (byte, bool) {
