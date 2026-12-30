@@ -14,6 +14,8 @@ import sys
 import tempfile
 import time
 
+MAX_REPLY_BYTES = 2 * 1024 * 1024
+
 
 def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
@@ -124,36 +126,51 @@ def daemon(args):
     os.execve(executable, argv, environment(root, args.token))
 
 
-def response(process, expected):
-    selector = selectors.DefaultSelector()
-    selector.register(process.stdout, selectors.EVENT_READ)
-    try:
-        return receive_response(process, selector, expected)
-    finally:
-        selector.close()
+class Replies:
+    """Lines of the app-server. One read can hold several, so the rest is kept here,
+    where the wait for more output can see it."""
 
+    def __init__(self, stream):
+        self.descriptor = stream.fileno()
+        self.pending = b""
 
-def receive_response(process, selector, expected):
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        value = read_response(process, selector, expected)
-        if value is not None:
-            return value
-    raise ValueError("native app-server request timed out")
+    def wait_for(self, expected, seconds=20):
+        deadline = time.monotonic() + seconds
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.descriptor, selectors.EVENT_READ)
+            while True:
+                value = self.take(expected)
+                if value is not None:
+                    return value
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not selector.select(remaining):
+                    raise ValueError("native app-server request timed out")
+                self.read()
 
-
-def read_response(process, selector, expected):
-    if not selector.select(1):
+    def take(self, expected):
+        while b"\n" in self.pending:
+            line, self.pending = self.pending.split(b"\n", 1)
+            check_size(line)
+            value = json.loads(line)
+            if value.get("id") == expected:
+                return value
+        check_size(self.pending)
         return None
-    raw = process.stdout.readline(2 * 1024 * 1024)
-    if not raw or len(raw) >= 2 * 1024 * 1024:
-        raise ValueError("native app-server closed or response exceeded limit")
-    value = json.loads(raw)
-    return value if value.get("id") == expected else None
+
+    def read(self):
+        chunk = os.read(self.descriptor, 64 * 1024)
+        if not chunk:
+            raise ValueError("native app-server closed")
+        self.pending += chunk
+
+
+def check_size(line):
+    if len(line) >= MAX_REPLY_BYTES:
+        raise ValueError("native app-server response exceeded limit")
 
 
 def request(process, message):
-    process.stdin.write(json.dumps(message) + "\n")
+    process.stdin.write(json.dumps(message).encode() + b"\n")
     process.stdin.flush()
 
 
@@ -162,17 +179,18 @@ def read_codex(args):
     executable, version = provider_binary(root, "codex")
     process = subprocess.Popen([executable, "app-server", "--stdio"], env=environment(root),
                                cwd=root / "project", stdin=subprocess.PIPE,
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    replies = Replies(process.stdout)
     try:
         request(process, {"id": 1, "method": "initialize", "params": {
             "clientInfo": {"name": "mesh-native-probe", "version": "1"},
             "capabilities": {"experimentalApi": True}}})
-        if "error" in response(process, 1):
+        if "error" in replies.wait_for(1):
             raise ValueError("native initialize failed")
         request(process, {"method": "initialized"})
         request(process, {"id": 2, "method": "thread/read", "params": {
             "threadId": args.session_id, "includeTurns": False}})
-        value = response(process, 2)
+        value = replies.wait_for(2)
         if "error" in value:
             raise ValueError("native exact-ID lookup failed")
         thread = value["result"]["thread"]

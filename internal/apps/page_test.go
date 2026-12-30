@@ -323,6 +323,21 @@ func TestPreparePageDuplicateNamesRemainSeparate(t *testing.T) {
 	}
 }
 
+// As in the shell, a slash follows a link to a directory and refuses a file.
+func TestPreparePageReadsTrailingSlashLikeTheShell(t *testing.T) {
+	linkedDirectory(t)
+	directory := preparedPage(t, "../../links/current/", "../shot.png")
+	if got := pageContent(t, directory, "site/index.html"); got != "site" {
+		t.Fatalf("site/index.html = %q, want the page the link leads to", got)
+	}
+	for _, source := range []string{"../../links/current", "../shot.png/"} {
+		if directory, err := PreparePage(t.Context(), []string{source, "../only.png"}, 0); err == nil {
+			_ = os.RemoveAll(directory)
+			t.Errorf("accepted %s", source)
+		}
+	}
+}
+
 func TestPreparePageRefusesUnsafeFilesAndCleansFailedStaging(t *testing.T) {
 	root := t.TempDir()
 	staging := t.TempDir()

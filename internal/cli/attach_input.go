@@ -106,6 +106,11 @@ func (r *attachmentInputRelay) forward(input []byte, last bool) bool {
 		r.sendInput(slices.Clone(input))
 		return false
 	}
+	// A slow send can outlast the wait before the timer runs. What comes now is
+	// then a key of its own.
+	if r.waitedEnough() {
+		r.sendInput(r.scanner.release())
+	}
 	payload, detached := r.scanner.scan(r.keys.claimed(), input)
 	r.sendInput(payload)
 	if detached {
@@ -121,6 +126,10 @@ func (r *attachmentInputRelay) forward(input []byte, last bool) bool {
 	return false
 }
 
+func (r *attachmentInputRelay) waitedEnough() bool {
+	return time.Since(r.scanner.heldAt) >= keySequenceWait
+}
+
 func (r *attachmentInputRelay) startWaiting() {
 	left := time.Until(r.scanner.heldAt.Add(keySequenceWait))
 	if r.waiting == nil {
@@ -134,7 +143,7 @@ func (r *attachmentInputRelay) endWaiting() {
 	r.scanMu.Lock()
 	defer r.scanMu.Unlock()
 	// More input may have arrived first and begun a wait of its own.
-	if time.Since(r.scanner.heldAt) < keySequenceWait || r.pendingReset() != nil {
+	if !r.waitedEnough() || r.pendingReset() != nil {
 		return
 	}
 	r.sendInput(r.scanner.release())
