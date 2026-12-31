@@ -12,6 +12,9 @@ func activateClientConfig(command *cobra.Command) error {
 	case "approve-checked", "approve-fleet":
 		return nil
 	}
+	if installsDaemon(command) {
+		return nil
+	}
 	top := command
 	for top.Parent() != nil && top.Parent().Parent() != nil {
 		top = top.Parent()

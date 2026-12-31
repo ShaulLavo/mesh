@@ -54,7 +54,7 @@ func discoverNIC(ctx context.Context, wiredOnly bool) (NIC, error) {
 	}
 	nic := NIC{MAC: iface.HardwareAddr.String(), Address: address.String(), Prefix: prefix.String(), GatewayMAC: mac}
 	if err := validateNIC(nic); err != nil {
-		return NIC{}, err
+		return NIC{}, errors.Join(ErrUnsupportedNIC, err)
 	}
 	return nic, nil
 }

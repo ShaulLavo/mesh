@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -91,7 +92,7 @@ func TestNameRefreshUsesOneDeadlineForOfflineHosts(t *testing.T) {
 		cancel()
 		select {
 		case <-done:
-		case <-time.After(time.Second):
+		case <-time.After(testenv.HangTimeout):
 			t.Error("name refresh did not stop after cancellation")
 		}
 	})

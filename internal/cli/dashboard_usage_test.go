@@ -12,6 +12,7 @@ import (
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -145,7 +146,7 @@ func TestUsageRejectsReportFromUnexpectedIdentity(t *testing.T) {
 }
 
 func TestDashboardUsageReadbackShowsSettledCollectorResult(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	calls := 0
 	due := time.Now().Add(time.Hour).UTC()

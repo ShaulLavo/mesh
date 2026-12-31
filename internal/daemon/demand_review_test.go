@@ -88,7 +88,7 @@ func TestDemandFailureBypassesFullReporterQueue(t *testing.T) {
 	if failure == nil {
 		select {
 		case failure = <-result:
-		case <-time.After(2 * time.Second):
+		case <-time.After(demandHangLimit):
 			t.Fatal("failed start did not finish after the sink resumed")
 		}
 	}

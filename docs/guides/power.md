@@ -10,9 +10,9 @@ an awake Mesh peer on the PC's LAN.
 2. Start the current Mesh daemon on the PC and at least one machine that stays
    awake on its LAN. Update the clients and senders too.
 3. On the PC, run `mesh wake allow`. It also turns on waking in the network card,
-   which needs root, so it may ask for your `sudo` password. If Mesh reports no wired network, check its
-   default-route interface and gateway neighbor information. Linux needs `ip`;
-   macOS uses `route`, `arp`, and `networksetup`.
+   which needs root, so it may ask for your `sudo` password. If Mesh reports no
+   wired network, check its default-route interface and gateway neighbor
+   information. Linux needs `ip`; macOS uses `route`, `arp`, and `networksetup`.
 4. While the PC is online, run `mesh add shaul@pc` from the Mac. If already
    adopted, run `mesh ls` to refresh its permission.
 5. Suspend the PC, then run `mesh wake pc` from the Mac. The command reports the
@@ -64,6 +64,11 @@ All other settings stay in their own files, including those that name the card.
 - Mesh never replaces or hides a file that it didn't write. If one already has the
   name `90-mesh-wake.conf` in any of systemd's directories, or if you edited Mesh's,
   Mesh names it and changes nothing.
+- `mesh wake deny` first stores `WakeOnLan=off`, then turns the cards off, and removes
+  its file when every card is off. If it stops on the way, it says what has changed.
+  Run it again when the cause is gone.
+- `mesh wake deny` can turn off a card that isn't in use, because the stored setting
+  says which cards it is for. Where nothing could be stored, connect the card first.
 - A `.link` file can apply to several cards. The setting then applies to all of them
   from the next restart, and Mesh names the others. `mesh wake deny` turns waking off
   for all of them.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/paths"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -153,7 +154,7 @@ func TestListProbesWithABoundedWorkerPool(t *testing.T) {
 		}
 		done <- err
 	}()
-	deadline := time.NewTimer(time.Second)
+	deadline := time.NewTimer(testenv.HangTimeout)
 	defer deadline.Stop()
 	ready := 0
 waiting:

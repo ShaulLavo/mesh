@@ -16,6 +16,7 @@ import (
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/storage"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/worker"
 )
@@ -41,7 +42,7 @@ func controlTestListener(t *testing.T, socket string) <-chan protocol.Control {
 			if err != nil {
 				return
 			}
-			_ = conn.SetDeadline(time.Now().Add(time.Second))
+			_ = conn.SetDeadline(time.Now().Add(testenv.HangTimeout))
 			frame, err := protocol.NewReader(conn).ReadFrame()
 			if err == nil {
 				request, decodeErr := protocol.DecodeControl(frame.Payload)
@@ -180,7 +181,7 @@ func checkLocalSignalName(t *testing.T, name, want string) {
 		if request.Type != protocol.TypeSignal || request.Signal != want {
 			t.Fatalf("signal request=%+v, want %s", request, want)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("signal did not reach worker")
 	}
 }

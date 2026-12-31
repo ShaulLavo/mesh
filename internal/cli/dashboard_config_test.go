@@ -7,10 +7,10 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func TestDashboardConfigErrorAndSameInvocationRecovery(t *testing.T) {
@@ -56,7 +56,7 @@ func TestDashboardConfigErrorAndSameInvocationRecovery(t *testing.T) {
 		if err != nil || !bytes.Equal(unchanged, invalid) {
 			t.Fatal("dashboard changed invalid configuration")
 		}
-		run, cancel := context.WithTimeout(ctx, 3*time.Second)
+		run, cancel := context.WithTimeout(ctx, testenv.HangTimeout)
 		defer cancel()
 		return input.ConfigWatch(run, func(problem error) {
 			failures++

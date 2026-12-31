@@ -16,6 +16,7 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/machinename"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 	"github.com/shaul/mesh/internal/wake"
 )
@@ -517,12 +518,12 @@ func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
 		cancelDaemon()
 		select {
 		case <-daemonExited:
-		case <-time.After(5 * time.Second):
+		case <-time.After(testenv.HangTimeout):
 		}
 	})
 
 	sockPath := meshdaemon.SocketPath(stateDir)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testenv.HangTimeout)
 	for {
 		if info, err := os.Stat(sockPath); err == nil && info.Mode()&os.ModeSocket != 0 {
 			break
@@ -562,7 +563,7 @@ func TestWakeDenyAndListAgainstRealLocalDaemon(t *testing.T) {
 		if daemonErr != nil {
 			t.Fatalf("local daemon shutdown failed: %v", daemonErr)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("local daemon did not shut down within 5s")
+	case <-time.After(testenv.HangTimeout):
+		t.Fatal("local daemon did not shut down")
 	}
 }

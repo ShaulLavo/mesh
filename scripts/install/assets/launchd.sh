@@ -84,34 +84,18 @@ activate_launchd_service() {
 	launchd_plist=$2
 	launchd_reload=$3
 	activation_changed=0
-	gui_domain=gui/$launchd_uid
-	user_domain=user/$launchd_uid
-	gui_service=$gui_domain/dev.shaulavo.mesh
-	user_service=$user_domain/dev.shaulavo.mesh
-	if launchctl print "$gui_service" >/dev/null 2>&1; then
-		gui_loaded=1
+	domain=gui/$launchd_uid
+	service=$domain/dev.shaulavo.mesh
+	other_service=user/$launchd_uid/dev.shaulavo.mesh
+	if launchctl print "$service" >/dev/null 2>&1; then
+		loaded=1
 	else
-		gui_loaded=0
+		loaded=0
 	fi
-	if launchctl print "$user_service" >/dev/null 2>&1; then
-		user_loaded=1
+	if launchctl print "$other_service" >/dev/null 2>&1; then
+		other_loaded=1
 	else
-		user_loaded=0
-	fi
-	if launchctl print "$gui_domain" >/dev/null 2>&1; then
-		domain=$gui_domain
-		service=$gui_service
-		loaded=$gui_loaded
-		other_service=$user_service
-		other_loaded=$user_loaded
-	elif launchctl print "$user_domain" >/dev/null 2>&1; then
-		domain=$user_domain
-		service=$user_service
-		loaded=$user_loaded
-		other_service=$gui_service
-		other_loaded=$gui_loaded
-	else
-		activation_failed "launchd has no user domain for UID $launchd_uid"
+		other_loaded=0
 	fi
 
 	if [ "$other_loaded" -eq 1 ]; then

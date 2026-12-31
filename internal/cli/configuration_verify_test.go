@@ -150,7 +150,7 @@ func TestDomainGenerationTwoProcessesAndCrashRecovery(t *testing.T) {
 		if !ok {
 			t.Fatalf("writer did not pause: %s", problems.String())
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("old writer did not reach its pre-commit pause")
 	}
 	publisher := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestDomainGenerationProcessHelper$", "-test.timeout=10s")
@@ -223,7 +223,7 @@ func TestDomainGenerationRetainedDashboardStream(t *testing.T) {
 		return nil
 	})
 	monitor := dashboardMonitor{records: []HostRecord{host}, watcher: NewStateWatcher(dial)}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	changed, cleared := false, false
 	err := monitor.Run(ctx, func(view DashboardHostView) {

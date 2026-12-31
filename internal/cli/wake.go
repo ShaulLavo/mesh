@@ -202,21 +202,14 @@ func (a *application) configureWake(cmd *cobra.Command, allowed bool) error {
 			return err
 		}
 	}
-	ctx, cancel := context.WithTimeout(cmd.Context(), 15*time.Second)
-	defer cancel()
-	response, err := daemonControlRequest(ctx, meshdaemon.SocketPath(stateDir), protocol.Control{
-		Type: protocol.TypeWakeConfigure, RequestID: requestID, WakeAllowed: &allowed,
-	})
+	response, err := requestWakePermission(cmd.Context(), stateDir, requestID, allowed)
+	if err != nil && wired {
+		return errors.Join(printWakeNotes(cmd.ErrOrStderr(), armed),
+			fmt.Errorf("waking is on for %s, but its permission is not confirmed: %w. Run mesh wake allow again, or mesh wake deny to turn waking off", armed.Device, err))
+	}
 	if err != nil {
 		return err
 	}
-	if response.Type == protocol.TypeError {
-		return daemonResponseError("configure wake permission", response.Message, response.ErrorCode)
-	}
-	if response.Type != protocol.TypeWakeConfigured {
-		return errors.New("daemon returned an unexpected wake configuration response")
-	}
-	rememberWakeGrant(ctx, response.WakeGrant)
 	if !allowed {
 		if _, err = fmt.Fprintln(cmd.OutOrStdout(), "Wake permission disabled on this host"); err != nil {
 			return err
@@ -232,6 +225,25 @@ func (a *application) configureWake(cmd *cobra.Command, allowed bool) error {
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Mesh machines may now wake this host on %s\n", armed.Device)
 	return err
+}
+
+func requestWakePermission(ctx context.Context, stateDir, requestID string, allowed bool) (protocol.Control, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	response, err := daemonControlRequest(ctx, meshdaemon.SocketPath(stateDir), protocol.Control{
+		Type: protocol.TypeWakeConfigure, RequestID: requestID, WakeAllowed: &allowed,
+	})
+	if err != nil {
+		return protocol.Control{}, err
+	}
+	if response.Type == protocol.TypeError {
+		return protocol.Control{}, daemonResponseError("configure wake permission", response.Message, response.ErrorCode)
+	}
+	if response.Type != protocol.TypeWakeConfigured {
+		return protocol.Control{}, errors.New("daemon returned an unexpected wake configuration response")
+	}
+	rememberWakeGrant(ctx, response.WakeGrant)
+	return response, nil
 }
 
 // disarmRevoked turns waking off once its permission is gone. A card that still

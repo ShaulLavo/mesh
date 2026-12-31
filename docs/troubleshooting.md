@@ -74,7 +74,7 @@ Folder-access approvals can need renewing after an update for the same reason. [
 
 ## A session shows `unknown`
 
-Mesh can call the session neither running nor over, so `mesh rm` keeps it. `mesh rm ID` says why. The usual reason is a worker that was killed while its command went on: end the process it names, then run `mesh rm ID` again.
+Mesh can call the session neither running nor over, so `mesh rm` keeps it. `mesh rm ID` says why. The usual reason is a worker that was killed while its command went on: end the process it names, then run `mesh rm ID` again. If the host's process list cannot be read for a moment, sessions that have already ended can also show `unknown` until it can be read again.
 
 ## After a reboot a session shows `interrupted`
 

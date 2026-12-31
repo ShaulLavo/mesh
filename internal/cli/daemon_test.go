@@ -334,7 +334,7 @@ func TestCreateViaDaemonCancellationUnblocksRead(t *testing.T) {
 
 	select {
 	case <-requestRead:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("daemon did not receive create request")
 	}
 	cancel()
@@ -343,7 +343,7 @@ func TestCreateViaDaemonCancellationUnblocksRead(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("error = %v, want context.Canceled", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("CreateViaDaemon remained blocked after cancellation")
 	}
 	awaitDaemonServer(t, serverDone)

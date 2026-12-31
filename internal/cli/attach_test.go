@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func TestAttachStopsReadingInputBeforeReturning(t *testing.T) {
@@ -72,7 +73,7 @@ func TestAttachStopsReadingInputBeforeReturning(t *testing.T) {
 		})
 		attached <- err
 	}()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(testenv.HangTimeout)
 	for goroutinesWithStack("internal/cli.relayInput") <= baseline {
 		if time.Now().After(deadline) {
 			t.Fatal("input relay did not block on input")
@@ -130,7 +131,7 @@ func TestResizeRelayStopsWithoutClosingSignalChannel(t *testing.T) {
 	close(done)
 	select {
 	case <-exited:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("resize relay did not stop")
 	}
 }

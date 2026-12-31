@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 const (
@@ -121,7 +122,7 @@ func startCatalogCacheHelper(t *testing.T, stateDir, readyPath, startPath string
 
 func waitForCatalogCacheFile(t *testing.T, path string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testenv.HangTimeout)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); err == nil { //nolint:gosec // marker paths are created under this test's TempDir.
 			return

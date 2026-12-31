@@ -11,6 +11,13 @@ the trash. The cask clears that attribute on install. Homebrew removed
 xattr -d com.apple.quarantine ./mesh
 ```
 
+## Login
+
+Mesh on a Mac runs while its user is logged in on the screen. A locked screen or
+Screen Sharing counts as a login; an SSH connection does not. After a restart,
+Mesh starts when that user logs in. Without a login, `mesh add` and the
+installers stop before they change anything and say so.
+
 ## File access
 
 If macOS asks whether Mesh may access Desktop, Documents, or Downloads, you can
@@ -33,8 +40,7 @@ installed LaunchAgent, run this on the Mac:
 launchctl kickstart -k "gui/$(id -u)/dev.shaulavo.mesh"
 ```
 
-For an installation without a GUI login domain, use `user/$(id -u)` instead of
-`gui/$(id -u)`. Existing detached workers survive a daemon restart, so reattaching
+Existing detached workers survive a daemon restart, so reattaching
 an old session does not restart its processes. For Mesh launched directly in a
 terminal, quit and relaunch it and create a new session.
 

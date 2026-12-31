@@ -19,23 +19,33 @@ import (
 
 const wakeArmTimeout = 20 * time.Second
 
+// discoverWiredCard is a variable so tests don't depend on the machine's network.
+var discoverWiredCard = wake.Discover
+
 // armWake configures this host's own NIC, reporting whether a wired interface
 // was found at all. Wake permission is only ever granted for hardware it has
 // armed, so that a grant cannot promise more than the machine will do.
 func armWake(ctx context.Context, output io.Writer, arm bool) (wake.ArmState, bool, error) {
-	nic, err := wake.Discover(ctx)
-	if err != nil && !arm && wake.LeftSettings() {
-		// The wired NIC isn't in use now, but would wake again once it is.
-		state, err := armNIC(ctx, output, "", false)
-		return state, false, err
+	nic, err := discoverWiredCard(ctx)
+	if err == nil {
+		state, err := armNIC(ctx, output, nic.MAC, arm)
+		return state, true, err
 	}
-	if err != nil {
-		// No wired NIC. The daemon reaches the same conclusion and says so;
-		// there is nothing to arm and nothing to warn about.
-		return wake.ArmState{}, false, nil
+	// No wired card in use is an answer, not an error. The daemon comes to the
+	// same one and says so.
+	err = fmt.Errorf("look for the wired network card: %w", err)
+	if errors.Is(err, wake.ErrNoLAN) || errors.Is(err, wake.ErrUnsupportedNIC) {
+		err = nil
 	}
-	state, err := armNIC(ctx, output, nic.MAC, arm)
-	return state, true, err
+	if arm {
+		return wake.ArmState{}, false, err
+	}
+	if !wake.LeftSettings() {
+		return wake.ArmState{Notes: []string{wake.NoCardNote}}, false, err
+	}
+	// The wired card isn't in use now, but would wake again once it is.
+	state, leftErr := armNIC(ctx, output, "", false)
+	return state, false, errors.Join(err, leftErr)
 }
 
 // armNIC runs the one step that needs root. The kernel gates ethtool wake state
@@ -79,18 +89,13 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 	return state, nil
 }
 
-// nicControls are the two halves of the privileged work on the NIC.
-type nicControls struct {
-	arm, disarm func(ctx context.Context, mac string) (wake.ArmState, error)
-}
-
 // armWakeCommand is the privileged half of "wake allow" and "wake deny". It is
 // hidden because operators run the visible commands; this is what those re-run
 // under sudo.
-func armWakeCommand(arm bool, controls nicControls) *cobra.Command {
-	verb, short, configure := "arm", "Enable wake on magic packet for this host's wired NIC", controls.arm
+func armWakeCommand(arm bool) *cobra.Command {
+	verb, short, configure := "arm", "Enable wake on magic packet for this host's wired NIC", wake.Arm
 	if !arm {
-		verb, short, configure = "disarm", "Disable wake on magic packet for this host's wired NIC", controls.disarm
+		verb, short, configure = "disarm", "Disable wake on magic packet for this host's wired NIC", wake.Disarm
 	}
 	var mac string
 	var emitJSON bool

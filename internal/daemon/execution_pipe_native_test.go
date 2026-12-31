@@ -77,6 +77,10 @@ func runNativePipeDaemon(role string, args []string) error {
 	// take longer than a production worker's readiness budget to publish on a
 	// loaded machine, so a launch here waits up to the hang cap.
 	opts := defaultRunOptions()
+	// The periodic reconcile also settles jobs, and syncs their receipts while
+	// it holds the journal lock. On a slow disk a request beside it is answered
+	// state.unavailable, so here only a test's own requests use the journal.
+	opts.reconcileInterval = time.Hour
 	opts.launch = func(cfg worker.LaunchConfig) (worker.Launched, error) {
 		cfg.ReadyTimeout = testHangCap
 		return worker.LaunchDetached(context.Background(), cfg)

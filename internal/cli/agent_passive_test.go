@@ -11,6 +11,7 @@ import (
 	"github.com/shaul/mesh/internal/agentapi"
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/transport"
 )
 
@@ -122,7 +123,7 @@ func TestAgentPassiveNameRefreshDoesNotWriteCaches(t *testing.T) {
 		t.Error("refresh read a non-host control")
 		return protocol.Control{}
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	resolved, err := resolveAgentHost(ctx, host.MachineName, []HostRecord{host}, true, nil)
 	if err != nil || resolved.ID != id {

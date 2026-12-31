@@ -13,7 +13,13 @@ var (
 	// ErrArmPrivilege reports that arming needs root. Callers re-run themselves
 	// under sudo rather than asking the operator to run ethtool by hand.
 	ErrArmPrivilege = errors.New("arming wake requires root")
+
+	errNoInterface = errors.New("no interface has this MAC")
 )
+
+// NoCardNote is for a "wake deny" that found no card to turn off. Without a
+// stored setting nothing says which cards an earlier "wake allow" turned on.
+const NoCardNote = "Note: no wired network card is in use. If waking was allowed on one before, connect it and run mesh wake deny again."
 
 // ArmState is what the NIC will actually do, not what policy asks of it.
 type ArmState struct {
@@ -35,6 +41,9 @@ type ArmState struct {
 // Ready reports whether a wake grant issued now would be honoured.
 func (s ArmState) Ready() bool { return s.Supported && s.Armed }
 
+// listInterfaces is a variable so tests can name a card that isn't there.
+var listInterfaces = net.Interfaces
+
 // deviceForMAC resolves the interface the discovered NIC describes. Discovery
 // records a MAC rather than a name because names are not stable across boots,
 // so every privileged step has to resolve it again.
@@ -43,7 +52,7 @@ func deviceForMAC(mac string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("wake NIC MAC: %w", err)
 	}
-	interfaces, err := net.Interfaces()
+	interfaces, err := listInterfaces()
 	if err != nil {
 		return "", fmt.Errorf("list interfaces: %w", err)
 	}
@@ -52,5 +61,5 @@ func deviceForMAC(mac string) (string, error) {
 			return candidate.Name, nil
 		}
 	}
-	return "", fmt.Errorf("no interface has MAC %s", address)
+	return "", fmt.Errorf("%w: %s", errNoInterface, address)
 }

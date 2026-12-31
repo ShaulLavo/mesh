@@ -17,6 +17,9 @@ import (
 
 const sopassMax = 6
 
+// controlCard is a variable so tests never change a real card.
+var controlCard = ethtoolWOL
+
 type ethtoolWolInfo struct {
 	Cmd       uint32
 	Supported uint32
@@ -37,9 +40,9 @@ func Inspect(ctx context.Context, mac string) (ArmState, error) {
 		return ArmState{}, err
 	}
 	state := ArmState{Device: device}
-	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
-	if err := ethtoolWOL(device, &info); err != nil {
-		return ArmState{Device: device}, err
+	info, err := readWOL(device)
+	if err != nil {
+		return state, err
 	}
 	state.Supported = info.Supported&unix.WAKE_MAGIC != 0
 	state.Armed = info.Wolopts&unix.WAKE_MAGIC != 0
@@ -78,7 +81,7 @@ func parseACPIWakeup(contents []byte, slot string) string {
 	return ""
 }
 
-// Arm turns on wake for magic packets and stores it for restarts. It is
+// Arm stores wake on magic packet for restarts and then turns it on. It is
 // idempotent, so callers may run it on every "wake allow".
 func Arm(ctx context.Context, mac string) (ArmState, error) {
 	state, err := Inspect(ctx, mac)
@@ -92,72 +95,82 @@ func Arm(ctx context.Context, mac string) (ArmState, error) {
 	if err != nil {
 		return state, err
 	}
-	// Re-read rather than trusting the write: a driver may accept ETHTOOL_SWOL
-	// and silently keep wake off, and a grant must not outrun the hardware.
-	verified, err := Inspect(ctx, mac)
-	verified.Notes = notes
-	if err != nil {
-		return verified, err
-	}
-	if !verified.Ready() {
-		return verified, fmt.Errorf("%w: %s did not keep wake on magic packet", ErrArmUnsupported, verified.Device)
-	}
-	return verified, nil
+	// allow has read the card back, so the grant doesn't outrun the hardware.
+	state.Armed, state.Notes = true, notes
+	return state, nil
 }
 
-// Disarm reverses Arm, also for the other cards Arm reached. It is safe to run
-// twice. Without a card that has this MAC, or without a MAC, it still takes back
-// what Arm stored for restarts.
+// Disarm reverses Arm, also for the other cards Arm reached, and has read each
+// of them back when it succeeds. It is safe to run twice. Without a MAC, or
+// without a card that has it, it still takes back what Arm stored for restarts.
+// The state has only the device and the notes.
 func Disarm(ctx context.Context, mac string) (ArmState, error) {
-	device, missing := deviceForMAC(mac)
+	var device string
+	var err error
+	if mac != "" {
+		device, err = deviceForMAC(mac)
+	}
+	if err != nil && !errors.Is(err, errNoInterface) {
+		return ArmState{}, err
+	}
 	notes, err := systemLinkFiles().deny(ctx, device)
-	state := ArmState{Device: device, Notes: notes}
-	if err != nil || missing != nil {
-		return state, err
-	}
-	state, err = Inspect(ctx, mac)
-	state.Notes = notes
-	return state, err
+	return ArmState{Device: device, Notes: notes}, err
 }
 
-func armWOL(device string) error {
-	before, err := readWOL(device)
-	if err != nil || before.Wolopts&unix.WAKE_MAGIC != 0 {
-		return err
-	}
-	return setWOL(device, ethtoolWolInfo{Wolopts: unix.WAKE_MAGIC})
-}
-
-// clearWOL leaves a card without wake support alone. It reads the card again,
-// because a driver may accept the request and keep waking on.
-func clearWOL(device string) (undo func() error, err error) {
-	before, err := readWOL(device)
-	if errors.Is(err, ErrArmUnsupported) {
-		err = nil
-	}
-	if err != nil || before.Wolopts&unix.WAKE_MAGIC == 0 {
-		return func() error { return nil }, err
-	}
-	if err := setWOL(device, ethtoolWolInfo{Wolopts: before.Wolopts &^ unix.WAKE_MAGIC}); err != nil {
-		return nil, err
-	}
+// turnWOLOn also sets a card that is on: it may wake on more than magic packets.
+// What the card says afterwards counts, not the driver's answer. A driver may
+// accept a request and ignore it, or fail after the change.
+func turnWOLOn(device string) error {
+	refused := setWOL(device, ethtoolWolInfo{Wolopts: unix.WAKE_MAGIC})
 	after, err := readWOL(device)
-	if err == nil && after.Wolopts&unix.WAKE_MAGIC != 0 {
-		err = errors.New("the driver kept wake on magic packet on")
+	switch {
+	case err != nil:
+		return fmt.Errorf("can't tell whether waking is on for %s: %w", device, errors.Join(refused, err))
+	case after.Wolopts&unix.WAKE_MAGIC != 0:
+		return nil
+	case refused != nil:
+		return fmt.Errorf("waking is off for %s: %w", device, refused)
 	}
-	return func() error { return setWOL(device, before) }, err
+	return fmt.Errorf("waking is off for %s: %w: the driver did not keep wake on magic packet", device, ErrArmUnsupported)
+}
+
+// turnWOLOff counts a card without wake support as off. See turnWOLOn for why
+// it reads the card again.
+func turnWOLOff(device string) error {
+	info, err := readWOL(device)
+	if errors.Is(err, ErrArmUnsupported) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("can't tell whether waking is off for %s: %w", device, err)
+	}
+	if info.Wolopts&unix.WAKE_MAGIC == 0 {
+		return nil
+	}
+	info.Wolopts &^= unix.WAKE_MAGIC
+	refused := setWOL(device, info)
+	after, err := readWOL(device)
+	switch {
+	case err != nil:
+		return fmt.Errorf("can't tell whether waking is off for %s: %w", device, errors.Join(refused, err))
+	case after.Wolopts&unix.WAKE_MAGIC == 0:
+		return nil
+	case refused != nil:
+		return fmt.Errorf("waking is still on for %s: %w", device, refused)
+	}
+	return fmt.Errorf("waking is still on for %s: the driver ignored the request", device)
 }
 
 func readWOL(device string) (ethtoolWolInfo, error) {
 	info := ethtoolWolInfo{Cmd: unix.ETHTOOL_GWOL}
-	err := ethtoolWOL(device, &info)
+	err := controlCard(device, &info)
 	return info, err
 }
 
 func setWOL(device string, info ethtoolWolInfo) error {
 	info.Cmd = unix.ETHTOOL_SWOL
-	if err := ethtoolWOL(device, &info); err != nil {
-		return fmt.Errorf("set wake on LAN for %s: %w", device, err)
+	if err := controlCard(device, &info); err != nil {
+		return fmt.Errorf("set wake on LAN: %w", err)
 	}
 	return nil
 }

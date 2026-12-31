@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -61,7 +61,7 @@ func TestQueryContainingSessionWorkerReturnsExactNestedPath(t *testing.T) {
 		})
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), testenv.HangTimeout)
 	defer cancel()
 	got, err := queryContainingSessionWorker(ctx, worker.SessionWorkerLocation{SessionID: "7K3D", Dir: dir})
 	if err != nil {

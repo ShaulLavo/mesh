@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"slices"
 	"strings"
 	"testing"
 
@@ -14,31 +13,54 @@ import (
 	"github.com/shaul/mesh/internal/wake"
 )
 
-// "arm" once turned waking off first, which threw away the settings it was
-// about to look at.
-func TestPrivilegedWakeCommandOnlyConfiguresWhatItsNameSays(t *testing.T) {
-	for _, arm := range []bool{true, false} {
-		var calls []string
-		spy := func(name string) func(context.Context, string) (wake.ArmState, error) {
-			return func(_ context.Context, mac string) (wake.ArmState, error) {
-				calls = append(calls, name+" "+mac)
-				return wake.ArmState{Device: "lan0", Armed: arm, Notes: []string{"Note: Mesh left a file in place."}}, nil
-			}
+// useDiscovery replaces the search for the wired card.
+func useDiscovery(t *testing.T, failure error) {
+	t.Helper()
+	before := discoverWiredCard
+	t.Cleanup(func() { discoverWiredCard = before })
+	discoverWiredCard = func(context.Context) (wake.NIC, error) {
+		return wake.NIC{MAC: "02:00:5e:10:00:01"}, failure
+	}
+}
+
+// Only "there is no wired card in use" may pass as such. After any other failed
+// search, "allow" must not go on to the permission.
+func TestAFailedSearchIsNotAMissingCard(t *testing.T) {
+	broken := errors.New("ip timed out")
+	for _, test := range []struct {
+		failure, want error
+	}{
+		{fmt.Errorf("discover wake route: %w", wake.ErrNoLAN), nil},
+		{fmt.Errorf("%w: target uses Wi-Fi", wake.ErrUnsupportedNIC), nil},
+		{broken, broken},
+	} {
+		useDiscovery(t, test.failure)
+		state, wired, err := armWake(t.Context(), io.Discard, true)
+		if !errors.Is(err, test.want) || wired || state.Armed {
+			t.Errorf("search failed with %v: armWake = %+v, %t, %v; want %v", test.failure, state, wired, err, test.want)
 		}
-		command := armWakeCommand(arm, nicControls{arm: spy("arm"), disarm: spy("disarm")})
-		var stdout, stderr strings.Builder
-		command.SetOut(&stdout)
-		command.SetErr(&stderr)
-		command.SetArgs([]string{"--mac", "c8:7f:54:56:f7:47"})
-		if err := command.ExecuteContext(t.Context()); err != nil {
-			t.Fatal(err)
+	}
+}
+
+// The card is on by the time the daemon is asked, so a failure there must not
+// read as if nothing had happened.
+func TestWakeAllowTellsThatTheCardIsOnWithoutItsPermission(t *testing.T) {
+	t.Setenv("MESH_STATE_DIR", compactSocketTempDir(t))
+	_, stderr, err := executeCommand(t, Dependencies{
+		ArmWake: func(context.Context, io.Writer, bool) (wake.ArmState, bool, error) {
+			return wake.ArmState{Device: "lan0", Supported: true, Armed: true, Notes: []string{"Warning: waking on lan0 ends with the next restart."}}, true, nil
+		},
+	}, "wake", "allow")
+	if err == nil {
+		t.Fatal("allow succeeded without a daemon")
+	}
+	for _, want := range []string{"waking is on for lan0, but its permission is not confirmed", "mesh wake deny"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want %q", err, want)
 		}
-		if want := []string{command.Name() + " c8:7f:54:56:f7:47"}; !slices.Equal(calls, want) {
-			t.Fatalf("calls = %q, want %q", calls, want)
-		}
-		if want := fmt.Sprintf("lan0 armed=%t\n", arm); stdout.String() != want || stderr.String() != "Note: Mesh left a file in place.\n" {
-			t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
-		}
+	}
+	if !strings.Contains(stderr, "ends with the next restart") {
+		t.Errorf("stderr = %q, want the note about the restart", stderr)
 	}
 }
 

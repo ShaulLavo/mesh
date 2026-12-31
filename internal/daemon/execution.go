@@ -94,7 +94,9 @@ func (l *lifecycle) createExecution(ctx context.Context, request protocol.Contro
 	executionBeforeReserve(ctx)
 	r, owner, env, intent, err := reserve()
 	if !owner && (err == nil || errors.Is(err, execution.ErrProgress) || errors.Is(err, execution.ErrUnknown)) {
-		r, err = l.lookupExecution(ctx, journal, key)
+		var found execution.Receipt
+		found, err = l.lookupExecution(ctx, journal, key)
+		r = latestReceipt(found, r)
 	}
 	if err != nil || !owner {
 		return executionResponse(request, r, err)
@@ -138,8 +140,18 @@ func (l *lifecycle) createExecution(ctx context.Context, request protocol.Contro
 	if err := l.publishExecutionCatalog(owned, r.Binding); err != nil {
 		return executionResponse(request, r, err)
 	}
-	r, err = journal.Published(owned, r.Binding)
-	return executionResponse(request, r, err)
+	published, err := journal.Published(owned, r.Binding)
+	return executionResponse(request, latestReceipt(published, r), err)
+}
+
+// latestReceipt is the receipt a journal call returned, or known when the call
+// failed before it read one, as it does when the journal stays busy. The job
+// was accepted either way, so its client still learns which one it is.
+func latestReceipt(returned, known execution.Receipt) execution.Receipt {
+	if returned.Binding != known.Binding {
+		return known
+	}
+	return returned
 }
 
 // publishExecutionCatalog makes a launched terminal job visible in the session
@@ -312,12 +324,14 @@ func (l *lifecycle) lookupExecution(ctx context.Context, journal *execution.Jour
 			return journal.Published(ctx, r.Binding)
 		})
 	}
-	if r.Binding.Mode() == execution.KindPTY {
-		return uncertainExecution(r)
-	}
-	// Finalization may close the socket after the preceding journal read.
-	if settled, err := journal.Lookup(ctx, key); err == nil && settled.Phase == executionTerminalPhase {
+	// The job may have finished after the preceding journal read.
+	settled, err := journal.Lookup(ctx, key)
+	if err == nil && settled.Phase == executionTerminalPhase {
 		return settled, nil
+	}
+	if journalBusy(err) {
+		// The result may be there, so this is not an unknown outcome yet.
+		return r, executionBoundaryError("read execution receipt", err)
 	}
 	return uncertainExecution(r)
 }
@@ -326,7 +340,7 @@ func (l *lifecycle) boundExecutionRunning(ctx context.Context, r execution.Recei
 	if r.Binding.Mode() != execution.KindPTY {
 		return worker.ProbePipe(ctx, l.sessionsDir, r.Binding) == nil
 	}
-	source, err := (worker.RecoveryRuntime{SessionsDir: l.sessionsDir, HostID: string(l.host.ID)}).Inspect(ctx, r.Binding.Reservation.ID)
+	source, err := (worker.RecoveryRuntime{SessionsDir: l.sessionsDir, HostID: string(l.host.ID)}).InspectNow(ctx, r.Binding.Reservation.ID)
 	if err != nil || !source.Published || source.Reservation == nil || *source.Reservation != r.Binding.Reservation {
 		return false
 	}
@@ -353,10 +367,7 @@ func (l *lifecycle) confirmExecutionPublication(ctx context.Context, r execution
 		return r, executionBoundaryError("publish execution catalog observation", err)
 	}
 	published, err := publish(ctx)
-	if published.Binding != r.Binding {
-		published = r
-	}
-	return published, executionBoundaryError("publish execution receipt observation", err)
+	return latestReceipt(published, r), executionBoundaryError("publish execution receipt observation", err)
 }
 
 func executionBoundaryError(operation string, err error) error {

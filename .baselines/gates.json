@@ -2781,16 +2781,6 @@
       "function": "newWakeClient"
     },
     {
-      "key": "[\"golangci\",\"internal/cli/wake_privileged.go\",\"nilerr\",\"error is not nil (line <location>) but it returns nil\",\"armWake\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave nil error on a failed branch. Phase 4 must audit whether the failure is intentionally best-effort.",
-      "gate": "golangci",
-      "file": "internal/cli/wake_privileged.go",
-      "rule": "nilerr",
-      "text": "error is not nil (line <location>) but it returns nil",
-      "function": "armWake"
-    },
-    {
       "key": "[\"golangci\",\"internal/cli/wake_privileged.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func fmt.Fprintf(w io.Writer, format string, a ...any) (n int, err error)\",\"armNIC\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
@@ -5989,16 +5979,6 @@
       "rule": "wrapcheck",
       "text": "error returned from external package is unwrapped: sig: func github.com/shaul/mesh/internal/recovery.ValidateCommand(command *github.com/shaul/mesh/internal/recovery.Command) error",
       "function": "Worker.updateRecoveryCommand"
-    },
-    {
-      "key": "[\"golangci\",\"internal/worker/recovery_runtime.go\",\"gocognit\",\"func `(RecoveryRuntime).Inspect`\",\"RecoveryRuntime.Inspect\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",
-      "gate": "golangci",
-      "file": "internal/worker/recovery_runtime.go",
-      "rule": "gocognit",
-      "text": "func `(RecoveryRuntime).Inspect`",
-      "function": "RecoveryRuntime.Inspect"
     },
     {
       "key": "[\"golangci\",\"internal/worker/recovery_runtime.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func (*github.com/shaul/mesh/internal/protocol.Reader).ReadFrame() (github.com/shaul/mesh/internal/protocol.Frame, error)\",\"RecoveryRuntime.probeRecoveryWorker\",\"\"]",

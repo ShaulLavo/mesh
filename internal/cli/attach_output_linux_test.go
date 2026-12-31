@@ -17,6 +17,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func TestAttachCancellationUnblocksFullOutputAndRestoresPTY(t *testing.T) {
@@ -44,7 +45,7 @@ func TestAttachCancellationUnblocksFullOutputAndRestoresPTY(t *testing.T) {
 		_, err := Attach(ctx, AttachOptions{SessionID: "7K3D", Conn: conn, In: input, Out: output})
 		done <- err
 	}()
-	if err := reader.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+	if err := reader.SetReadDeadline(time.Now().Add(testenv.HangTimeout)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.ReadFull(reader, make([]byte, 1)); err != nil {
@@ -56,7 +57,7 @@ func TestAttachCancellationUnblocksFullOutputAndRestoresPTY(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Errorf("full-output cancellation = %v", err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		_ = reader.SetReadDeadline(time.Time{})
 		drained := make(chan struct{})
 		go func() { _, _ = io.Copy(io.Discard, reader); close(drained) }()
@@ -183,7 +184,7 @@ func TestAttachRestorationToFullOutputIsBounded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		drained := make(chan struct{})
 		go func() { _, _ = io.Copy(io.Discard, reader); close(drained) }()
 		<-done

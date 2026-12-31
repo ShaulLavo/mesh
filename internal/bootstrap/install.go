@@ -213,7 +213,7 @@ func installerDiagnostic(output string) (DiagnosticCode, bool) {
 			continue
 		}
 		switch DiagnosticCode(value) {
-		case DiagnosticNoSystemd, DiagnosticNoUserLingering, DiagnosticServiceInstall:
+		case DiagnosticNoSystemd, DiagnosticNoUserLingering, DiagnosticNoGUILogin, DiagnosticServiceInstall:
 			return DiagnosticCode(value), true
 		default:
 			return DiagnosticServiceInstall, true

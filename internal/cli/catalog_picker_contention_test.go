@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/testenv"
 )
 
 func parentReviewPickerCache(t *testing.T) (*SQLiteCatalogCache, HostRecord, string) {
@@ -134,7 +135,7 @@ func TestCatalogReviewPickerLiveSnapshotNotBlockedByCache(t *testing.T) {
 	picker.selectHost(host)
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(testenv.HangTimeout):
 		t.Fatal("live snapshot never reached cache write")
 	}
 	short, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
@@ -144,7 +145,7 @@ func TestCatalogReviewPickerLiveSnapshotNotBlockedByCache(t *testing.T) {
 		t.Errorf("live watch snapshot is hidden behind advisory writer admission: rows=%#v error=%v", rows, err)
 	}
 	release()
-	follow, cancelFollow := context.WithTimeout(t.Context(), time.Second)
+	follow, cancelFollow := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancelFollow()
 	rows, err = picker.read(follow, host)
 	if err != nil || len(rows.Sessions) != 1 || rows.Sessions[0].ID != "7K3D" {
@@ -192,7 +193,7 @@ func TestCatalogReviewServiceCacheFailureRemainsVisible(t *testing.T) {
 		return &protocol.Control{Type: protocol.TypeStateSnapshot, StateSnapshot: &protocol.StateSnapshot{Seq: 1, Services: []protocol.ServiceInfo{{Name: "live", Kind: "proxy", Target: "3000"}}, Current: map[string]protocol.Observation{protocol.TopicServices: {}}}}
 	})
 	monitor := &pickerServiceMonitor{hosts: []HostRecord{host}, cache: cache, watcher: NewStateWatcher(dial)}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), testenv.HangTimeout)
 	defer cancel()
 	sawLive, sawProblem := false, false
 	err := monitor.Run(ctx, func(update PickerServicesUpdate) {
