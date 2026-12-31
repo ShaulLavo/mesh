@@ -546,22 +546,19 @@ func (j *Journal) refresh(ctx context.Context, snapshot Receipt) (Receipt, error
 }
 
 func (j *Journal) refreshEvidence(ctx context.Context, snapshot Receipt) (Result, error) {
-	var result Result
-	resultErr := errResultPending
-	if snapshot.Phase != phaseTerminal {
-		result, resultErr = j.result(ctx, snapshot.Binding)
-		if resultErr != nil && !IsResultPending(resultErr) {
-			return result, resultErr
-		}
+	if snapshot.Phase == phaseTerminal {
+		// The compact receipt outlives the payload it already confirmed.
+		return Result{}, errResultPending
 	}
-	if IsResultPending(resultErr) && snapshot.Binding.Mode() != KindPTY && snapshot.Binding.Reservation.BootID != j.boot && j.startedBeforeReboot(snapshot) {
-		result, err := j.interruptedPipe(ctx, snapshot.Binding)
-		if err != nil {
-			return result, fmt.Errorf("confirm interrupted execution: %w", err)
-		}
-		return result, nil
+	result, err := j.result(ctx, snapshot.Binding)
+	if !IsResultPending(err) || snapshot.Binding.Reservation.BootID == j.boot || !j.startedBeforeReboot(snapshot) {
+		return result, err
 	}
-	return result, resultErr
+	result, err = j.interruptedResult(ctx, snapshot.Binding)
+	if err != nil {
+		return result, fmt.Errorf("confirm interrupted execution: %w", err)
+	}
+	return result, nil
 }
 
 func (j *Journal) applyRefresh(r Receipt, result Result, resultErr error) (Receipt, error) {
@@ -581,6 +578,11 @@ func (j *Journal) applyRefresh(r Receipt, result Result, resultErr error) (Recei
 	return r, nil
 }
 func (j *Journal) startedBeforeReboot(r Receipt) bool {
+	if r.Binding.Mode() == KindPTY {
+		// PTY workers prepare capture before starting the child. Only the
+		// exact worker's publication proves it started, even after an unknown outcome.
+		return r.Publication == publicationPublished
+	}
 	if r.LaunchOutcome == outcomeStarted {
 		return true
 	}
