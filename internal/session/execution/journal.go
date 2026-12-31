@@ -571,12 +571,12 @@ func (j *Journal) applyRefresh(r Receipt, result Result, resultErr error) (Recei
 	if resultErr == nil {
 		return j.terminal(r, result)
 	}
+	if r.Phase == phaseReserved {
+		return j.abandonReserved(r)
+	}
 	if r.Binding.Reservation.BootID != j.boot {
 		r.Phase, r.LaunchOutcome = phaseUncertain, outcomeUnknown
 		return j.save(r)
-	}
-	if r.Phase == phaseReserved {
-		return j.abandonReserved(r)
 	}
 	return r, nil
 }
@@ -596,7 +596,7 @@ func (j *Journal) abandonReserved(r Receipt) (Receipt, error) {
 		r.LaunchOutcome = outcomeUnknown
 		return j.save(r)
 	}
-	if r.Owner == j.owner {
+	if r.Owner == j.owner && r.Binding.Reservation.BootID == j.boot {
 		return r, nil
 	}
 	return j.terminal(r, Result{Binding: r.Binding, Termination: Termination{Kind: notStarted, Reason: "coordinator_replaced"}, Capture: CaptureNotRecorded})
