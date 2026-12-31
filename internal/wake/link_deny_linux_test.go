@@ -7,9 +7,12 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 const otherFile = "10-dock.link"
@@ -120,23 +123,38 @@ func TestDenyIsRepeatableAfterAFailureAtEachStep(t *testing.T) {
 }
 
 // Mesh's drop-in is the only record of the other cards, so it stays when the new
-// one can't be written, as on a full disk.
+// one can't be written, as on a full disk. Files can still be moved then.
 func TestAFailedWriteKeepsTheDropIn(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root can write everywhere")
-	}
 	m := denyMachine(t)
-	dir := filepath.Dir(m.dropInPath(stockName))
-	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // a directory needs its x bit
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // see above
+	restore := refuseBytes(t)
 	_, err := m.deny(t.Context(), testCard)
-	requireText(t, fmt.Sprint(err), dir, "No card was changed, but these files ask for waking to stay off", otherFile)
-	m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents, otherFile + ".d/" + dropInFile: wakeOffContents})
+	restore()
+	requireText(t, fmt.Sprint(err), otherFile, unix.EFBIG.Error()+". No card was changed")
+	m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents, otherFile + ".d/" + dropInFile: wakeOnContents})
 	if m.awakeCards() != 3 {
 		t.Fatalf("cards that wake = %v, want all", m.awake)
 	}
+}
+
+// refuseBytes lets this process create and move files, but not write into them.
+func refuseBytes(t *testing.T) (restore func()) {
+	t.Helper()
+	var before unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &before); err != nil {
+		t.Fatal(err)
+	}
+	signal.Ignore(unix.SIGXFSZ)
+	restore = func() {
+		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &before); err != nil {
+			t.Fatal(err)
+		}
+		signal.Reset(unix.SIGXFSZ)
+	}
+	t.Cleanup(restore)
+	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: 0, Max: before.Max}); err != nil {
+		t.Fatal(err)
+	}
+	return restore
 }
 
 // A new file under Mesh's name may decide a card's name, wherever it lies. It is
@@ -285,7 +303,7 @@ func TestDenyFindsTheCardOfTheOldFileBeforeARestart(t *testing.T) {
 	m.applied["lan1"], m.applied["lan2"] = m.applied[testCard], m.applied[testCard]
 	m.macs = map[string]string{testCard: "02:00:5e:10:00:01", "lan1": "02:00:5e:10:00:02", "lan2": "02:00:5e:10:00:03"}
 	m.awake["lan1"], m.awake["lan2"] = true, true
-	writeFixture(t, m.oldPath(), "[Match]\n# MACAddress=02:00:5e:10:00:03\n macaddress = 02:00:5E:10:00:01 02:00:5e:10:00:02\n\n[Link]\nWakeOnLan=magic\n")
+	writeFixture(t, m.oldPath(), "[Match]\n# MACAddress=02:00:5e:10:00:03\n macaddress = 02:00:5E:10:00:01 02:00:5e:10:00:02\n\n[Link]\nMACAddress=02:00:5e:10:00:03\nWakeOnLan=magic\n")
 	_, err := m.deny(t.Context(), "")
 	requireText(t, fmt.Sprint(err), "waking is off now for lan0, lan1, but Mesh can't tell", m.oldPath())
 	if want := map[string]bool{testCard: false, "lan1": false, "lan2": true}; !maps.Equal(m.awake, want) {

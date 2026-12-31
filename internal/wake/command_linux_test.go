@@ -147,6 +147,59 @@ func TestTheCardIsReadBack(t *testing.T) {
 	}
 }
 
+// Mesh sends no SecureOn password, so a card that wants one doesn't wake for it.
+func TestACardThatWantsAPasswordIsNotReady(t *testing.T) {
+	const secured = wake.WakeOnMagic | wake.WakeOnSecureOn
+	for _, refuses := range []bool{true, false} {
+		m := newMachine(t)
+		m.card.Modes, m.card.Refuses, m.card.Keeps = secured, refuses, true
+		_, err := m.run(t, "arm", cardMAC)
+		requireText(t, fmt.Sprint(err), "mesh-test0 still wants a SecureOn password for waking, and Mesh sends none", m.dropIn+" asks for waking on")
+		_, err = m.run(t, "disarm", cardMAC)
+		requireText(t, fmt.Sprint(err), "waking is still on for mesh-test0")
+		m.require(t, secured, wake.WakeOffSetting)
+
+		m.card.Refuses, m.card.Keeps = false, false
+		m.mustRun(t, "arm", cardMAC)
+		m.require(t, wake.WakeOnMagic, wake.WakeOnSetting)
+		m.card.Modes = secured | wake.WakeOnPhy
+		m.mustRun(t, "disarm", cardMAC)
+		m.require(t, wake.WakeOnPhy, "")
+	}
+}
+
+// A card that has just appeared has no complete record yet. Taking that for "no
+// file" would skip the card and delete the only trace of it.
+func TestAnUnfinishedUdevRecordChangesNothing(t *testing.T) {
+	for _, unfinished := range []string{"INTERFACE=mesh-test0", "USEC_INITIALIZED=1\nID_PROCESSING=1"} {
+		m := newMachine(t)
+		m.mustRun(t, "arm", cardMAC)
+		udevSays(t, unfinished)
+		for _, mac := range []string{cardMAC, ""} {
+			_, err := m.run(t, "disarm", mac)
+			requireText(t, fmt.Sprint(err), "udev is still setting up mesh-test0")
+			m.require(t, wake.WakeOnMagic, wake.WakeOnSetting)
+		}
+		udevNames(t, m.stock)
+		m.mustRun(t, "disarm", "")
+		m.require(t, 0, "")
+
+		udevSays(t, unfinished)
+		_, err := m.run(t, "arm", cardMAC)
+		requireText(t, fmt.Sprint(err), "udev is still setting up mesh-test0")
+		m.require(t, 0, "")
+	}
+}
+
+func TestACardWithoutALinkFileIsTurnedOnUntilTheRestart(t *testing.T) {
+	m := newMachine(t)
+	udevSays(t, "USEC_INITIALIZED=1")
+	requireText(t, m.mustRun(t, "arm", cardMAC), "ends with the next restart, because no systemd .link file applies to it")
+	m.require(t, wake.WakeOnMagic, "")
+	m.mustRun(t, "disarm", cardMAC)
+	m.require(t, 0, "")
+}
+
 func requireOutcome(t *testing.T, err error, want string) {
 	t.Helper()
 	if want == "" && err != nil {
@@ -189,10 +242,12 @@ func TestWithoutUdevadmNothingStoredIsTouched(t *testing.T) {
 	path := os.Getenv("PATH")
 	m.mustRun(t, "arm", cardMAC)
 	t.Setenv("PATH", t.TempDir())
-	if _, err := m.run(t, "disarm", ""); err == nil {
-		t.Fatal("disarm succeeded without udev")
+	for _, mac := range []string{cardMAC, ""} {
+		if _, err := m.run(t, "disarm", mac); err == nil {
+			t.Fatal("disarm succeeded without udev")
+		}
+		m.require(t, wake.WakeOnMagic, wake.WakeOnSetting)
 	}
-	m.require(t, wake.WakeOnMagic, wake.WakeOnSetting)
 	t.Setenv("PATH", path)
 	m.mustRun(t, "disarm", "")
 	m.require(t, 0, "")
@@ -200,8 +255,13 @@ func TestWithoutUdevadmNothingStoredIsTouched(t *testing.T) {
 
 func udevNames(t *testing.T, linkFile string) {
 	t.Helper()
+	udevSays(t, "USEC_INITIALIZED=1\nID_NET_LINK_FILE="+linkFile)
+}
+
+func udevSays(t *testing.T, record string) {
+	t.Helper()
 	dir := t.TempDir()
-	script := "#!/bin/sh\ncase $1 in --version) echo '262 (262.1)' ;; info) echo 'ID_NET_LINK_FILE=" + linkFile + "' ;; esac\n"
+	script := "#!/bin/sh\ncase $1 in --version) echo '262 (262.1)' ;; info) echo '" + record + "' ;; esac\n"
 	path := filepath.Join(dir, "udevadm")
 	write(t, path, script)
 	if err := os.Chmod(path, 0o700); err != nil { //nolint:gosec // the stand-in has to run

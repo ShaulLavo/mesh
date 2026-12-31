@@ -43,11 +43,15 @@ func systemdVersion(ctx context.Context) (int, error) {
 }
 
 // recordedLinkFile is the file that applied when the card last appeared. A
-// machine without udevadm is exec.ErrNotFound.
+// machine without udevadm is exec.ErrNotFound. While udev still works on a card,
+// a missing file means nothing, so that is an error too.
 func recordedLinkFile(ctx context.Context, device string) (string, error) {
 	contents, err := udevadm(ctx, "info", "--query=property", "--path="+filepath.Join(networkClass, device))
 	if err != nil {
 		return "", fmt.Errorf("inspect udev link file for %s: %w", device, err)
+	}
+	if outputValue(contents, "USEC_INITIALIZED") == "" || outputValue(contents, "ID_PROCESSING") != "" {
+		return "", fmt.Errorf("udev is still setting up %s. Run the command again in a moment", device)
 	}
 	return outputValue(contents, "ID_NET_LINK_FILE"), nil
 }

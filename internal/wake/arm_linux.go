@@ -45,7 +45,7 @@ func Inspect(ctx context.Context, mac string) (ArmState, error) {
 		return state, err
 	}
 	state.Supported = info.Supported&unix.WAKE_MAGIC != 0
-	state.Armed = info.Wolopts&unix.WAKE_MAGIC != 0
+	state.Armed = wakesForMesh(info)
 	state.Firmware = firmwareWakeState(device)
 	return state, nil
 }
@@ -117,6 +117,15 @@ func Disarm(ctx context.Context, mac string) (ArmState, error) {
 	return ArmState{Device: device, Notes: notes}, err
 }
 
+// wakeMagicSecure is WAKE_MAGICSECURE in linux/ethtool.h: a magic packet with a
+// password in it.
+const wakeMagicSecure = 1 << 6
+
+const magicModes = unix.WAKE_MAGIC | wakeMagicSecure
+
+// wakesForMesh is false for a card that wants a password: Mesh sends none.
+func wakesForMesh(info ethtoolWolInfo) bool { return info.Wolopts&magicModes == unix.WAKE_MAGIC }
+
 // turnWOLOn also sets a card that is on: it may wake on more than magic packets.
 // What the card says afterwards counts, not the driver's answer. A driver may
 // accept a request and ignore it, or fail after the change.
@@ -126,12 +135,15 @@ func turnWOLOn(device string) error {
 	switch {
 	case err != nil:
 		return fmt.Errorf("can't tell whether waking is on for %s: %w", device, errors.Join(refused, err))
-	case after.Wolopts&unix.WAKE_MAGIC != 0:
+	case wakesForMesh(after):
 		return nil
-	case refused != nil:
-		return fmt.Errorf("waking is off for %s: %w", device, refused)
+	case refused == nil:
+		refused = fmt.Errorf("%w: the driver did not keep wake on magic packet", ErrArmUnsupported)
 	}
-	return fmt.Errorf("waking is off for %s: %w: the driver did not keep wake on magic packet", device, ErrArmUnsupported)
+	if after.Wolopts&wakeMagicSecure != 0 {
+		return fmt.Errorf("%s still wants a SecureOn password for waking, and Mesh sends none: %w", device, refused)
+	}
+	return fmt.Errorf("waking is off for %s: %w", device, refused)
 }
 
 // turnWOLOff counts a card without wake support as off. See turnWOLOn for why
@@ -144,16 +156,16 @@ func turnWOLOff(device string) error {
 	if err != nil {
 		return fmt.Errorf("can't tell whether waking is off for %s: %w", device, err)
 	}
-	if info.Wolopts&unix.WAKE_MAGIC == 0 {
+	if info.Wolopts&magicModes == 0 {
 		return nil
 	}
-	info.Wolopts &^= unix.WAKE_MAGIC
+	info.Wolopts &^= magicModes
 	refused := setWOL(device, info)
 	after, err := readWOL(device)
 	switch {
 	case err != nil:
 		return fmt.Errorf("can't tell whether waking is off for %s: %w", device, errors.Join(refused, err))
-	case after.Wolopts&unix.WAKE_MAGIC == 0:
+	case after.Wolopts&magicModes == 0:
 		return nil
 	case refused != nil:
 		return fmt.Errorf("waking is still on for %s: %w", device, refused)

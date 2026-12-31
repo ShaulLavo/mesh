@@ -46,7 +46,11 @@ card as it was, and Mesh never has to put a card's old setting back.
 drop-ins only when every card was read back as off. Until then the drop-ins are the only
 record of the cards they reach, so a failed run can be repeated in full. For the same
 reason Mesh replaces its drop-in in one step, and stops when udev can't say which cards
-a file is for.
+a file is for. That includes a card that udev is still setting up: its record then has
+no file, and the card would be missed.
+
+A card can want a SecureOn password in the packet. Mesh sends none, so `mesh wake allow`
+fails for a card that stays that way, and `mesh wake deny` turns that mode off too.
 
 ## Rejected
 

@@ -330,6 +330,34 @@ func (l *linkFiles) store(name, contents string) error {
 // denied looks at every .link file whose cards may wake because of Mesh, and at
 // the one of device.
 func (l *linkFiles) denied(ctx context.Context, device string) ([]findings, error) {
+	names, err := l.ownNames()
+	if err != nil {
+		return nil, err
+	}
+	var file string
+	var noUdev error
+	if device != "" {
+		file, err = l.recorded(ctx, device)
+	}
+	if errors.Is(err, exec.ErrNotFound) {
+		noUdev, err = err, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(file, ".link") {
+		names = append(names, filepath.Base(file))
+	}
+	files, err := l.lookAll(append(names, oldLinkFile))
+	// Without files there is nothing that udev has to be asked about.
+	if err == nil && len(files) != 0 {
+		err = noUdev
+	}
+	return files, err
+}
+
+// ownNames lists the .link files that have Mesh's drop-in.
+func (l *linkFiles) ownNames() ([]string, error) {
 	paths, err := l.ownPaths()
 	if err != nil {
 		return nil, err
@@ -338,16 +366,11 @@ func (l *linkFiles) denied(ctx context.Context, device string) ([]findings, erro
 	for _, path := range paths {
 		names = append(names, strings.TrimSuffix(filepath.Base(filepath.Dir(path)), ".d"))
 	}
-	if device != "" {
-		file, err := l.recorded(ctx, device)
-		if err != nil && !errors.Is(err, exec.ErrNotFound) {
-			return nil, err
-		}
-		if strings.HasSuffix(file, ".link") {
-			names = append(names, filepath.Base(file))
-		}
-	}
-	names = append(names, oldLinkFile)
+	return names, nil
+}
+
+// lookAll leaves out the files that Mesh has nothing to do or to say about.
+func (l *linkFiles) lookAll(names []string) ([]findings, error) {
 	slices.Sort(names)
 	var files []findings
 	for _, name := range slices.Compact(names) {
@@ -546,9 +569,15 @@ func (l *linkFiles) oldAddresses() ([]string, error) {
 		return nil, fmt.Errorf("read the network file of an earlier version: %w", err)
 	}
 	var addresses []string
+	matching := false
 	for line := range strings.Lines(strings.ToLower(string(contents))) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			// In [Link], the same key gives a card a new address.
+			matching = line == "[match]"
+		}
 		key, value, _ := strings.Cut(line, "=")
-		if strings.TrimSpace(key) == "macaddress" {
+		if matching && strings.TrimSpace(key) == "macaddress" {
 			addresses = append(addresses, strings.Fields(value)...)
 		}
 	}

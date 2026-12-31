@@ -13,6 +13,7 @@ import (
 // The tests in wake_test run the command line, which imports this package.
 const (
 	WakeOnMagic    = unix.WAKE_MAGIC
+	WakeOnSecureOn = wakeMagicSecure
 	WakeOnPhy      = 1 << 0 // WAKE_PHY in linux/ethtool.h
 	DropInFile     = dropInFile
 	OldLinkFile    = oldLinkFile

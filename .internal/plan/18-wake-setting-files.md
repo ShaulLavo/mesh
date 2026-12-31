@@ -104,6 +104,10 @@ card in use. udev's record then gives every card of these files. For the old fil
 a card also counts when a `MACAddress=` line of the file lists its address (finding
 11). A comment doesn't count. The line may list several.
 
+**A card that udev is still setting up** has a record without its file. Both commands
+stop then, before anything has changed. A finished record has `USEC_INITIALIZED` and no
+`ID_PROCESSING`.
+
 **Without `udevadm`** there is no record to ask. If any of these files is there, `deny`
 stops before it changes anything (finding 10). Without such a file it turns off the
 card in use. `allow` stores nothing then and says that it can't tell what a restart brings.
@@ -144,6 +148,10 @@ this run left a drop-in with `magic`, which it doesn't on systemd 247, without a
 file or beside a foreign one, the error also says so and names `mesh wake deny` as the
 way back. A failed reload gets the same words. The notes that say "waking is on now"
 are only returned when it is.
+
+A card with SecureOn wants a password that Mesh doesn't send. It counts as on for `allow`
+only when it takes a plain magic packet, and as off for `deny` only without both modes.
+Other modes may stay on: they add to what wakes the machine.
 
 After the card, `allow` asks the daemon to save the permission. If that fails, the card
 is on already. The error says so, says that the permission isn't confirmed, and names
