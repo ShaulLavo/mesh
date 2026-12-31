@@ -132,10 +132,8 @@ func (a sshApplication) nextAttachment(ctx context.Context, client sshd.Session,
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range windowSessionRows(catalog.Sessions) {
-		if row.State == worker.StateDetached {
-			return &sshAttachment{id: row.ID, ifDetached: true}, nil
-		}
+	if rows := resumableRows(catalog.Sessions); len(rows) > 0 {
+		return &sshAttachment{id: rows[0].ID, ifDetached: true}, nil
 	}
 	return nil, errors.New("this host has no detached sessions; select a session to take over")
 }

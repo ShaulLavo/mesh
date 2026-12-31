@@ -667,10 +667,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			if err != nil {
 				return err
 			}
-			for _, row := range windowSessionRows(refreshed.Sessions) {
-				if row.State != worker.StateDetached {
-					continue
-				}
+			for _, row := range resumableRows(refreshed.Sessions) {
 				resolved := resolvedSession{host: &refreshed.Host, remote: row}
 				if refreshed.Local {
 					current, err := Find(row.ID)
@@ -876,7 +873,7 @@ func (a *application) runHostWithContainment(
 			return rows[i].LastActiveAt().After(rows[j].LastActiveAt())
 		})
 		for _, row := range rows {
-			if row.State == string(storage.StateRunning) || row.State == string(storage.StateDetached) {
+			if liveState(row.State) && row.UnknownReason == "" {
 				containingSessions := containment(cmd.Context())
 				resolved := resolvedSession{host: &host, remote: row}
 				err := a.attachResolvedWithContainment(cmd, resolved, detachKey, raw, nil, containingSessions)
@@ -1694,6 +1691,9 @@ func (a *application) removeSession(cmd *cobra.Command, hosts []HostRecord, id s
 			return fmt.Errorf("session %s is still running; kill it before removing it", resolved.local.ID)
 		}
 		return forgetLocalSession(cmd.Context(), *resolved.local)
+	}
+	if resolved.remote.UnknownReason != "" {
+		return fmt.Errorf("session %s on %s is kept because it may still run: %s", resolved.remote.ID, HostLabel(*resolved.host), resolved.remote.UnknownReason)
 	}
 	if resolved.remote.State == string(storage.StateRunning) || resolved.remote.State == string(storage.StateDetached) {
 		return fmt.Errorf("session %s on %s is still %s; kill it before removing it", resolved.remote.ID, HostLabel(*resolved.host), resolved.remote.State)

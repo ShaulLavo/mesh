@@ -99,6 +99,7 @@ type SessionSummary struct {
 	HostID          string     `json:"hostId"`
 	Kind            string     `json:"kind"`
 	State           string     `json:"state"`
+	UnknownReason   string     `json:"unknownReason,omitempty"` // State is then the last live one.
 	Hibernated      bool       `json:"hibernated"`
 	RecoveryPending bool       `json:"recoveryPending"`
 	Label           string     `json:"label,omitempty"`
