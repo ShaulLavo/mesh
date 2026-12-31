@@ -356,15 +356,30 @@ func BenchmarkSocket(b *testing.B) { panic("benchmarks must not run") }
 
 
 class SelectionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_full_daemon_inventory_shares_one_binary_across_isolated_shards(self):
+        names = [f"TestDaemon{index}" for index in range(17)]
+        inventory = b"fixture/daemon\t/daemon\tdaemon\n"
+        responses = [inventory, b"", b"/go/test2json", "\n".join(names).encode()]
+        with tempfile.TemporaryDirectory(prefix="native-daemon-") as directory:
+            root = Path(directory)
+            with patch.object(runner, "command", AsyncMock(side_effect=responses)) as commands:
+                shards = await runner.prepare(root, root / "bin", {}, ("daemon",), must_pass=names[:2])
+        self.assertEqual(len(shards), 4)
+        self.assertEqual(len({shard["environmentRoot"] for shard in shards}), len(shards))
+        self.assertEqual(len({shard["binary"] for shard in shards}), 1)
+        self.assertEqual(sum(call.args[0][:2] == ("go", "test") for call in commands.call_args_list), 1)
+        self.assertCountEqual([name for shard in shards for name in shard["tests"]], names)
+        self.assertCountEqual([name for shard in shards for name in shard["mustPass"]], names[:2])
+
     async def test_focused_selection_reaches_each_package(self):
         with tempfile.TemporaryDirectory(prefix="native-selection-") as directory:
             root = Path(directory)
             inventory = b"fixture/daemon\t/daemon\tdaemon\nfixture/worker\t/worker\tworker\n"
-            responses = [inventory, b"", b"/go/test2json", b"TestDaemon\nTestOther\n", b"TestWorker\n"]
-            tests = {"daemon": ("TestDaemon",), "worker": ("TestWorker",)}
+            responses = [inventory, b"", b"/go/test2json", b"TestDaemon\nTestOther\nTestMore\n", b"TestWorker\n"]
+            tests = {"daemon": ("TestDaemon", "TestMore"), "worker": ("TestWorker",)}
             with patch.object(runner, "command", AsyncMock(side_effect=responses)):
                 result = await runner.prepare(root, root / "binaries", {}, tuple(tests), tests=tests, must_pass=("TestWorker",))
-        self.assertEqual([shard["tests"] for shard in result], [["TestDaemon"], ["TestWorker"]])
+        self.assertEqual([shard["tests"] for shard in result], [["TestDaemon", "TestMore"], ["TestWorker"]])
         self.assertEqual([shard["mustPass"] for shard in result], [[], ["TestWorker"]])
 
 
