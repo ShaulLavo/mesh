@@ -50,7 +50,7 @@ func (a *application) recoverCommand() *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("shell", "command", "agent")
 	cmd.Flags().BoolVar(&raw, "raw", false, "attach without changing terminal mode")
 	cmd.Flags().BoolVar(&takeover, "takeover", false, "take over if the recovered session is already attached")
-	cmd.Flags().StringVar(&detachKey, "detach-key", "ctrl+]", "key that detaches from the session")
+	cmd.Flags().StringVar(&detachKey, "detach-key", "", "key that detaches, such as ctrl+] or none")
 	return cmd
 }
 
