@@ -19,7 +19,6 @@ var nextActionHints = map[agentapi.Code]string{
 	agentapi.RequestOutcomeUnknown:    "mesh_run keeps no receipt, so the command may or may not have run; check its effects before retrying.",
 	agentapi.ContextNotFound:          "Verify the context handle and active --identity, or run mesh context ls.",
 	agentapi.ContextClosed:            "Open a new context with mesh context open.",
-	agentapi.ResourceLimit:            "Too many concurrent runs for this host; wait for one to finish.",
 }
 
 func renderOutcomeText(envelope agentapi.Envelope, isError bool) string {
@@ -47,7 +46,7 @@ func renderErrors(b *strings.Builder, errs []agentapi.Error) {
 			b.WriteByte('\n')
 		}
 		fmt.Fprintf(b, "[%s] %s", item.Code, escapeControlText(item.Message))
-		if hint := nextActionHints[item.Code]; hint != "" && (item.Code != agentapi.ResourceLimit || item.Operation == RunOperation) {
+		if hint := nextActionHints[item.Code]; hint != "" {
 			b.WriteString(" Next: " + hint)
 		}
 	}

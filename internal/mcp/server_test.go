@@ -803,12 +803,16 @@ func waitClosed(t *testing.T, ch <-chan struct{}, message string) {
 	}
 }
 
-func TestSessionLimitHint(t *testing.T) {
-	for _, operation := range []string{"sessions.list", RunOperation} {
-		diagnostic := agentapi.Fail(agentapi.ResourceLimit, operation, "7K3D", "limit reached").Err
-		text := renderOutcomeText(agentapi.Envelope{Operation: operation, Errors: []agentapi.Error{diagnostic}}, operation == RunOperation)
-		if !strings.Contains(text, diagnostic.Message) || strings.Contains(text, "concurrent runs") != (operation == RunOperation) {
-			t.Errorf("unexpected advice for %s: %s", operation, text)
+func TestResourceLimitPreservesTheReasonAndAdvice(t *testing.T) {
+	for _, tc := range []struct{ operation, message string }{
+		{"sessions.list", "session command exceeds the detail limit"},
+		{RunOperation, "execution.run: run rate limit exceeded; retry shortly"},
+		{RunOperation, "execution.run: too many runs in progress; retry when one finishes"},
+	} {
+		diagnostic := agentapi.Fail(agentapi.ResourceLimit, tc.operation, "7K3D", tc.message).Err
+		text := renderOutcomeText(agentapi.Envelope{Operation: tc.operation, Errors: []agentapi.Error{diagnostic}}, tc.operation == RunOperation)
+		if !strings.Contains(text, tc.message) || strings.Contains(text, "concurrent runs") {
+			t.Errorf("unexpected advice for %s: %s", tc.operation, text)
 		}
 	}
 }
