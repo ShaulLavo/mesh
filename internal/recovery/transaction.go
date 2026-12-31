@@ -28,10 +28,6 @@ const (
 
 var ErrUncertain = errors.New("recovery: replacement launch is uncertain; retry to reconcile its reserved session")
 
-// ErrReplacementForgotten reports a conversation whose replacement session
-// ended and was forgotten.
-var ErrReplacementForgotten = errors.New("that session was forgotten")
-
 // Source contains process facts supplied by the worker adapter, never inferred
 // from a PID that another process could have reused.
 type Source struct {
@@ -40,6 +36,8 @@ type Source struct {
 	ID, State, Cwd, BootID, RecoveredFrom, Shell string
 	Command                                      []string
 	Published                                    bool
+	// Unlaunched marks an unpublished reservation that never started a worker.
+	Unlaunched bool
 }
 
 type Runtime interface {
@@ -137,7 +135,7 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, recoveryBoundaryError("transaction.go Recover", err)
 	}
-	live := source.State == "running" || source.State == "detached"
+	live := liveSource(source)
 	if live && request.RequireInterrupted {
 		return Result{}, fmt.Errorf("session %s is %s: %w", source.ID, source.State, ErrSourceLive)
 	}
@@ -148,7 +146,7 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if request.Action == ActionAgent && record.Agent != nil && record.Agent.Lifecycle != agentresume.Closed && (source.State == "running" || source.State == "detached") {
+	if request.Action == ActionAgent && record.Agent != nil && record.Agent.Lifecycle != agentresume.Closed && liveSource(source) {
 		return Result{SessionID: source.ID, Cwd: source.Cwd, Existing: true, State: source.State}, nil
 	}
 	claim, err := recoveryClaim(ctx, cfg, dir, record, request)
@@ -171,6 +169,9 @@ func reserveReplacement(ctx context.Context, cfg Config, dir string, choice retr
 	if !source.Published {
 		return Result{}, fmt.Errorf("session %s: %w", request.SessionID, ErrUncertain)
 	}
+	if later, err := continuation(ctx, cfg, source, ""); err != nil || later != nil {
+		return resultOrZero(later), err
+	}
 	if record.Remote != nil && request.Action == ActionDefault {
 		return Result{RecoveredFrom: source.ID, Remote: record.Remote}, nil
 	}
@@ -191,6 +192,9 @@ func reserveReplacement(ctx context.Context, cfg Config, dir string, choice retr
 	launch.ID = ref.ID
 	launch.Reservation = ref
 	next := intent{Version: 1, HostID: cfg.HostID, SourceID: source.ID, Action: request.Action, Phase: "reserved", Launch: launch, OriginalCwd: originalCwd}
+	if err := writeLineage(cfg, source, ref.ID); err != nil {
+		return Result{}, err
+	}
 	if err := writeAgentReference(cfg.SessionsDir, next); err != nil {
 		return Result{}, err
 	}
@@ -241,7 +245,7 @@ func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent, ret
 		return Result{}, recoveryBoundaryError("transaction.go resumeIntent", inspectErr)
 	}
 	if inspectErr != nil && saved.Phase == "complete" {
-		return replaceForgotten(ctx, cfg, dir, saved, *retry)
+		return reserveReplacement(ctx, cfg, dir, *retry)
 	}
 	var err error
 	saved, err = renewRecoveryIntent(ctx, cfg, dir, saved)
@@ -254,19 +258,13 @@ func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent, ret
 	if err := ctx.Err(); err != nil {
 		return Result{}, recoveryBoundaryError("transaction.go resumeIntent", err)
 	}
-	return dispatchIntent(ctx, cfg, dir, saved, retry)
-}
-
-// replaceForgotten answers for a source whose replacement ran and was then
-// forgotten, which Mesh allows only once a session has ended. An agent claim
-// stays spent: a later attempt may still hold its conversation, and the record
-// that led there went with the replacement.
-func replaceForgotten(ctx context.Context, cfg Config, dir string, saved intent, choice retryChoice) (Result, error) {
-	if saved.Launch.Agent != nil {
-		return Result{}, fmt.Errorf("session %s resumed its conversation in session %s: %w; run mesh recover %s --shell to open a shell in its saved directory",
-			saved.SourceID, saved.Launch.ID, ErrReplacementForgotten, saved.SourceID)
+	if retry == nil {
+		return dispatchIntent(ctx, cfg, dir, saved, nil)
 	}
-	return reserveReplacement(ctx, cfg, dir, choice)
+	if later, err := continuation(ctx, cfg, retry.source, saved.Launch.ID); err != nil || later != nil {
+		return resultOrZero(later), err
+	}
+	return dispatchIntent(ctx, cfg, dir, saved, retry)
 }
 
 func dispatchIntent(ctx context.Context, cfg Config, dir string, saved intent, retry *retryChoice) (Result, error) {
@@ -474,7 +472,7 @@ func ConfigureCommand(ctx context.Context, cfg Config, id string, command *Comma
 	if err != nil {
 		return err
 	}
-	if source.State == "running" || source.State == "detached" {
+	if liveSource(source) {
 		return cfg.Runtime.ConfigureCommand(ctx, id, command)
 	}
 	return writeTransaction(dir, "recovery-command.json", struct {
@@ -483,7 +481,7 @@ func ConfigureCommand(ctx context.Context, cfg Config, id string, command *Comma
 }
 
 func ReplacementID(dir, hostID, id string) (string, error) {
-	standard, standardErr := replacementForClaim(dir, hostID, id, "recovery-intent.json")
+	standard, standardErr := replacementForClaim(dir, hostID, id, ordinaryClaim)
 	record, err := Read(dir)
 	if err != nil || record.HostID != hostID || record.SessionID != id {
 		return standard, standardErr
@@ -510,11 +508,6 @@ func ReplacementID(dir, hostID, id string) (string, error) {
 	return agent, nil
 }
 
-func sessionRemoved(sessionsDir, id string) bool {
-	_, err := os.Lstat(filepath.Join(sessionsDir, id))
-	return errors.Is(err, os.ErrNotExist)
-}
-
 func replacementForClaim(dir, hostID, id, claim string) (string, error) {
 	saved, err := readIntentNamed(dir, hostID, id, claim)
 	if errors.Is(err, os.ErrNotExist) {
@@ -538,7 +531,7 @@ func validateOperation(cfg Config, id string) error {
 }
 
 func readIntent(dir, hostID, id string) (intent, error) {
-	return readIntentNamed(dir, hostID, id, "recovery-intent.json")
+	return readIntentNamed(dir, hostID, id, ordinaryClaim)
 }
 
 func readIntentNamed(dir, hostID, id, name string) (intent, error) {

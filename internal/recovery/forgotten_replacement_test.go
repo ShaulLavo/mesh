@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -71,37 +70,40 @@ func TestRecoveryUncertainLaunchStaysProtectedWithoutItsSession(t *testing.T) {
 	}
 }
 
-func TestForgottenConversationIsNotResumedTwiceButAllowsAShell(t *testing.T) {
-	cfg, runtime, record := agentTransactionFixture(t)
-	first, err := Recover(t.Context(), cfg, Request{SessionID: "7K3D"})
-	if err != nil {
-		t.Fatal(err)
+func TestForgottenConversationResumesAgainOnlyAfterItEnded(t *testing.T) {
+	for _, action := range []Action{ActionDefault, ActionAgent, ActionShell} {
+		t.Run(string(action), func(t *testing.T) { testForgottenConversation(t, action) })
 	}
+}
+
+func testForgottenConversation(t *testing.T, action Action) {
+	t.Helper()
+	cfg, runtime, record := agentTransactionFixture(t)
+	cfg.BootID = runtime.boot
+	first := mustRecover(t, cfg, "7K3D", ActionDefault)
 	resumed := runtime.sources[first.SessionID]
-	resumed.State = "exited"
 	resumed.AgentResume = &agentresume.Receipt{SourceSessionID: "7K3D", Provider: record.Agent.Provider,
 		ConversationID: record.Agent.ConversationID, InvocationToken: "replacement-token", VerifiedAt: time.Now()}
+	resumed.State = "interrupted"
 	runtime.sources[first.SessionID] = resumed
-	if verified, err := Recover(t.Context(), cfg, Request{SessionID: "7K3D"}); err != nil || verified.AgentStatus != "verified" {
-		t.Fatalf("verified replacement = %+v %v", verified, err)
+	if verified := mustRecover(t, cfg, "7K3D", ActionDefault); verified.AgentStatus != "verified" {
+		t.Fatalf("verified replacement = %+v", verified)
 	}
 	if _, err := Recover(t.Context(), cfg, Request{SessionID: "7K3D", Action: ActionShell}); err == nil {
 		t.Fatal("a shell started beside the source's agent replacement")
 	}
-
+	later := mustRecover(t, cfg, first.SessionID, ActionCommand)
 	forgetReplacement(t, cfg, runtime, first.SessionID)
-	for _, action := range []Action{ActionDefault, ActionAgent} {
-		_, err := Recover(t.Context(), cfg, Request{SessionID: "7K3D", Action: action})
-		if !errors.Is(err, ErrReplacementForgotten) || !strings.Contains(err.Error(), "mesh recover 7K3D --shell") {
-			t.Fatalf("%q after forget = %v", action, err)
-		}
+	if got := mustRecover(t, cfg, "7K3D", action); got.SessionID != later.SessionID || len(runtime.launches) != 2 {
+		t.Fatalf("recovery beside the live conversation = %+v, launches=%d", got, len(runtime.launches))
 	}
-	shell, err := Recover(t.Context(), cfg, Request{SessionID: "7K3D", Action: ActionShell})
-	if err != nil || shell.Existing || len(runtime.launches) != 2 || runtime.launches[1].Agent != nil {
-		t.Fatalf("shell after forget = %+v %v", shell, err)
+
+	forgetReplacement(t, cfg, runtime, later.SessionID)
+	next := mustRecover(t, cfg, "7K3D", action)
+	if next.Existing || len(runtime.launches) != 3 || (runtime.launches[2].Agent == nil) != (action == ActionShell) {
+		t.Fatalf("recovery after every attempt was forgotten = %+v", next)
 	}
-	id, err := ReplacementID(filepath.Join(cfg.SessionsDir, "7K3D"), cfg.HostID, "7K3D")
-	if err != nil || id != shell.SessionID {
-		t.Fatalf("source points at %q (%v), want the shell %s", id, err, shell.SessionID)
+	if id, err := ReplacementID(filepath.Join(cfg.SessionsDir, "7K3D"), cfg.HostID, "7K3D"); err != nil || id != next.SessionID {
+		t.Fatalf("source points at %q (%v), want %s", id, err, next.SessionID)
 	}
 }

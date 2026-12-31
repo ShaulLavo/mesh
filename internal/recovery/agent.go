@@ -31,12 +31,12 @@ func intentName(saved intent) string {
 	if saved.Launch.Agent != nil {
 		return agentIntentName(saved.Launch.Agent.InvocationToken)
 	}
-	return "recovery-intent.json"
+	return ordinaryClaim
 }
 
 func recoveryClaim(ctx context.Context, cfg Config, dir string, record Record, request Request) (string, error) {
 	if record.Agent == nil {
-		return "recovery-intent.json", nil
+		return ordinaryClaim, nil
 	}
 	action := request.Action
 	name := agentIntentName(record.Agent.InvocationToken)
@@ -48,7 +48,7 @@ func recoveryClaim(ctx context.Context, cfg Config, dir string, record Record, r
 	if action == ActionAgent || action == ActionDefault && record.Agent.Lifecycle != agentresume.Closed {
 		return name, nil
 	}
-	return "recovery-intent.json", nil
+	return ordinaryClaim, nil
 }
 
 // agentClaimBlocksShell keeps a shell from starting beside the source's agent
