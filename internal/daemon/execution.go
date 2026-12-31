@@ -94,7 +94,9 @@ func (l *lifecycle) createExecution(ctx context.Context, request protocol.Contro
 	executionBeforeReserve(ctx)
 	r, owner, env, intent, err := reserve()
 	if !owner && (err == nil || errors.Is(err, execution.ErrProgress) || errors.Is(err, execution.ErrUnknown)) {
-		r, err = l.lookupExecution(ctx, journal, key)
+		var found execution.Receipt
+		found, err = l.lookupExecution(ctx, journal, key)
+		r = latestReceipt(found, r)
 	}
 	if err != nil || !owner {
 		return executionResponse(request, r, err)
@@ -142,14 +144,14 @@ func (l *lifecycle) createExecution(ctx context.Context, request protocol.Contro
 	return executionResponse(request, latestReceipt(published, r), err)
 }
 
-// latestReceipt is the receipt a journal write returned, or known when the
-// write failed before it read one, as it does when the journal stays busy. The
-// job was accepted either way, so its client still learns which one it is.
-func latestReceipt(written, known execution.Receipt) execution.Receipt {
-	if written.Binding != known.Binding {
+// latestReceipt is the receipt a journal call returned, or known when the call
+// failed before it read one, as it does when the journal stays busy. The job
+// was accepted either way, so its client still learns which one it is.
+func latestReceipt(returned, known execution.Receipt) execution.Receipt {
+	if returned.Binding != known.Binding {
 		return known
 	}
-	return written
+	return returned
 }
 
 // publishExecutionCatalog makes a launched terminal job visible in the session
@@ -322,10 +324,7 @@ func (l *lifecycle) lookupExecution(ctx context.Context, journal *execution.Jour
 			return journal.Published(ctx, r.Binding)
 		})
 	}
-	if r.Binding.Mode() == execution.KindPTY {
-		return uncertainExecution(r)
-	}
-	// Finalization may close the socket after the preceding journal read.
+	// The job may have finished after the preceding journal read.
 	settled, err := journal.Lookup(ctx, key)
 	if err == nil && settled.Phase == executionTerminalPhase {
 		return settled, nil
