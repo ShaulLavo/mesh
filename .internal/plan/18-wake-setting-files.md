@@ -102,13 +102,12 @@ only case where a repeated run would find nothing left to repeat.
 **What a repeated run needs:** each of Mesh's drop-ins in `/etc/systemd/network`, with
 `magic` or `off`, the old `90-mesh-wake.link`, and the file that udev recorded for the
 card in use. udev's record then gives every card of these files. For the old file,
-a card also counts when the file mentions its address (finding 11). That is a search
-for the address in the text, so several addresses in one line are no special case.
+a card also counts when a `MACAddress=` line of the file lists its address (finding
+11). A comment doesn't count. The line may list several.
 
 **Without `udevadm`** there is no record to ask. If any of these files is there, `deny`
 stops before it changes anything (finding 10). Without such a file it turns off the
-card in use. `allow` stores nothing then and says that waking ends with the next
-restart.
+card in use. `allow` stores nothing then and says that it can't tell what a restart brings.
 
 **Writing a drop-in** never leaves a moment without one (finding 8). The new text is
 complete and on the disk in a temporary file first. The last look at the other
@@ -147,6 +146,11 @@ file or beside a foreign one, the error also says so and names `mesh wake deny` 
 way back. A failed reload gets the same words. The notes that say "waking is on now"
 are only returned when it is.
 
+After the card, `allow` asks the daemon to save the permission. If that fails, the card
+is on already. The error says so, says that the permission isn't confirmed, and names
+both ways on: `mesh wake allow` again, or `mesh wake deny`. The notes about the next
+restart are printed then as well.
+
 What `deny` says about now names the cards it read back. When it found none, it says
 that, and not that waking is off.
 
@@ -154,8 +158,8 @@ that, and not that waking is off.
 `Disarm` goes away: every card was read back by then, and a failure there would report
 an error after all work was done.
 
-Finding 7 ends with the code that compares the `MACAddress=` line. Nothing copies or
-parses a `.link` file any more, and `Persisted` goes with it.
+Finding 7 ends with the code that compared the whole line. Nothing copies a `.link` file
+any more, and `Persisted` goes with it.
 
 ### Threat model and non-goals
 
@@ -214,7 +218,9 @@ The tests with `linkMachine` stay, except where they expect a card to be put bac
   card in use.
 - A full disk while `magic` becomes `off`: the drop-in still says `magic`.
 - `deny` without `udevadm` while a drop-in is there, then again with it.
-- `deny` on Wi-Fi with the file of v0.1.374, before the first restart.
+- `deny` on Wi-Fi with the file of v0.1.374, before the first restart: with several
+  addresses in the line, and with another card's address in a comment.
+- `allow` when the daemon can't save the permission, with and without a stored drop-in.
 - `allow` with a card that doesn't stay on, with and without a stored drop-in: the
   error mentions the drop-in only when it is there.
 - A driver that reports success and keeps the old value, and one that reports an error
