@@ -46,6 +46,7 @@ func TestResultConfirmsNothingPastAFailedSegmentBarrier(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer stopTestCaptures(captures...)
 	for _, c := range captures {
 		c.Offer([]byte("output"))
 		stream, err := c.Finish(t.Context(), captureEOF)
