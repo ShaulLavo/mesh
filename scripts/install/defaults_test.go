@@ -17,16 +17,17 @@ import (
 	"testing"
 )
 
-// installFixture stands in for the released binary.
-func installFixture(goos string) string {
-	command := Command(goos, `"$script"`)
-	return strings.ReplaceAll(installFixtureBinary, "@COMMAND@", strings.Join(command, " "))
+// Each archive reports its own version even when a later installer starts it.
+func (f installerDefaultsFixture) binary() string {
+	command := Command(f.goos, `"$script"`)
+	return strings.NewReplacer("@COMMAND@", strings.Join(command, " "), "@VERSION@", f.version).Replace(installFixtureBinary)
 }
 
 const installFixtureBinary = `#!/bin/sh
 set -eu
 case "$*" in
   'install-locked '*) shift 4; script=$(cat); exec @COMMAND@ "$@" ;;
+  --version) echo '@VERSION@' ;;
   'device approve '*) printf '{"changed":false}\n' ;;
   'daemon prepare-updates '*|'daemon installation-check '*)
     printf 'retired helper command: %s\n' "$*" >> "$INSTALL_LOG"
@@ -36,13 +37,13 @@ esac
 
 type installerDefaultsFixture struct {
 	home, tools, log, active string
-	goos                     string
+	goos, version            string
 }
 
 func newInstallerDefaultsFixture(t *testing.T, goos string) installerDefaultsFixture {
 	t.Helper()
 	root := t.TempDir()
-	f := installerDefaultsFixture{home: filepath.Join(root, "home"), tools: filepath.Join(root, "tools"), log: filepath.Join(root, "log"), active: filepath.Join(root, "active"), goos: goos}
+	f := installerDefaultsFixture{home: filepath.Join(root, "home"), tools: filepath.Join(root, "tools"), log: filepath.Join(root, "log"), active: filepath.Join(root, "active"), goos: goos, version: "v0.1.400"}
 	if err := os.MkdirAll(f.tools, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,8 @@ case "$*" in
   '--user is-active '*) test -f "$INSTALL_ACTIVE" ;;
   '--user start mesh.service'|'--user restart mesh.service')
     test "${FAIL_ACTIVATION:-0}" != 1
-    printf 'daemon\n' >> "$INSTALL_LOG"; touch "$INSTALL_ACTIVE" ;;
+    "$HOME/.local/bin/mesh" --version >> "$INSTALL_LOG"
+    touch "$INSTALL_ACTIVE" ;;
 esac
 `)
 	f.write(t, filepath.Join(f.tools, "launchctl"), `#!/bin/sh
@@ -67,9 +69,10 @@ case "$1" in
       gui/501/dev.shaulavo.mesh) test -f "$INSTALL_ACTIVE" ;;
       *) exit 113 ;;
     esac ;;
-  bootstrap)
+  bootstrap|kickstart)
     test "${FAIL_ACTIVATION:-0}" != 1
-    printf 'daemon\n' >> "$INSTALL_LOG"; touch "$INSTALL_ACTIVE" ;;
+    "$HOME/.local/bin/mesh" --version >> "$INSTALL_LOG"
+    touch "$INSTALL_ACTIVE" ;;
   bootout) rm -f "$INSTALL_ACTIVE" ;;
 esac
 `)
@@ -90,7 +93,7 @@ func (f installerDefaultsFixture) run(t *testing.T, failActivation bool) (string
 		t.Fatal(err)
 	}
 	source := filepath.Join(filepath.Dir(f.home), "upload")
-	f.write(t, source, installFixture(f.goos))
+	f.write(t, source, f.binary())
 	script, _ := Script(f.goos)
 	command := Command(f.goos, script, source, "8444", "2223", "/custom", base64.StdEncoding.EncodeToString([]byte("fixture-key")), base64.StdEncoding.EncodeToString([]byte(service)))
 	run := exec.CommandContext(t.Context(), command[0], command[1:]...) //nolint:gosec // embedded installer and isolated test arguments
@@ -121,7 +124,7 @@ func TestInstallersStartDaemonWithoutHelper(t *testing.T) {
 			if output, err := f.run(t, false); err != nil {
 				t.Fatalf("install: %v\n%s", err, output)
 			}
-			checkDaemonStartedOnce(t, f)
+			checkDaemonStarts(t, f, f.version)
 		})
 	}
 }
@@ -153,17 +156,17 @@ func checkActivationRetry(t *testing.T, f installerDefaultsFixture, run func(boo
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("successful activation retained retry marker: %v", err)
 	}
-	checkDaemonStartedOnce(t, f)
+	checkDaemonStarts(t, f, f.version)
 }
 
-func checkDaemonStartedOnce(t *testing.T, f installerDefaultsFixture) {
+func checkDaemonStarts(t *testing.T, f installerDefaultsFixture, versions ...string) {
 	t.Helper()
 	log, err := os.ReadFile(f.log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(log) != "daemon\n" {
-		t.Fatalf("expected one daemon start and no retired helper calls, got %q", log)
+	if want := strings.Join(versions, "\n") + "\n"; string(log) != want {
+		t.Fatalf("daemon starts = %q, want %q", log, want)
 	}
 }
 
@@ -185,10 +188,11 @@ func (f installerDefaultsFixture) rootRelease(t *testing.T) string {
 	}
 	compressed := gzip.NewWriter(file)
 	archive := tar.NewWriter(compressed)
-	if err := archive.WriteHeader(&tar.Header{Name: "mesh", Size: int64(len(installFixture(f.goos))), Mode: 0700}); err != nil {
+	binary := []byte(f.binary())
+	if err := archive.WriteHeader(&tar.Header{Name: "mesh", Size: int64(len(binary)), Mode: 0700}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := archive.Write([]byte(installFixture(f.goos))); err != nil {
+	if _, err := archive.Write(binary); err != nil {
 		t.Fatal(err)
 	}
 	for _, close := range []func() error{archive.Close, compressed.Close, file.Close} {
@@ -217,7 +221,7 @@ func (f installerDefaultsFixture) runRoot(t *testing.T, failActivation bool, cli
 		t.Fatal(err)
 	}
 	run := exec.CommandContext(t.Context(), "/bin/sh", "../install.sh")
-	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, "MESH_INSTALL_YES=1", "MESH_VERSION=v0.1.400", "MESH_RELEASE_DIR="+release, "MESH_SERVICE_ASSET_DIR="+assets, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)), fmt.Sprintf("MESH_SKIP_SERVICE=%d", boolToInstallInt(clientOnly)))
+	run.Env = append(os.Environ(), "HOME="+f.home, "PATH="+f.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "INSTALL_LOG="+f.log, "INSTALL_ACTIVE="+f.active, "MESH_INSTALL_YES=1", "MESH_VERSION="+f.version, "MESH_RELEASE_DIR="+release, "MESH_SERVICE_ASSET_DIR="+assets, fmt.Sprintf("FAIL_ACTIVATION=%d", boolToInstallInt(failActivation)), fmt.Sprintf("MESH_SKIP_SERVICE=%d", boolToInstallInt(clientOnly)))
 	run.Env = append(run.Env, environment...)
 	return f.output(run)
 }
@@ -242,7 +246,46 @@ func checkRootInstallerActivation(t *testing.T, goos string) {
 	if output, err := f.runRoot(t, false, false); err != nil {
 		t.Fatalf("unchanged root installation: %v\n%s", err, output)
 	}
-	checkDaemonStartedOnce(t, f)
+	checkDaemonStarts(t, f, f.version)
+}
+
+func TestRootInstallerActivatesClientOnlyUpgradeOnce(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) { checkClientOnlyUpgrade(t, goos) })
+	}
+}
+
+func checkClientOnlyUpgrade(t *testing.T, goos string) {
+	t.Helper()
+	f := newInstallerDefaultsFixture(t, goos)
+	f.installRoot(t)
+	first := f.version
+	f.version = "v0.1.401"
+	if output, err := f.runRoot(t, false, true, "MESH_BIN_DIR="+t.TempDir()); err != nil {
+		t.Fatalf("separate client: %v\n%s", err, output)
+	}
+	checkNoPendingActivation(t, f)
+	if output, err := f.runRoot(t, false, true); err != nil {
+		t.Fatalf("client-only upgrade: %v\n%s", err, output)
+	}
+	installed, err := os.ReadFile(filepath.Join(f.home, ".local", "bin", "mesh")) //nolint:gosec // executable in the fixture home
+	if err != nil || string(installed) != f.binary() {
+		t.Fatalf("client-only install did not publish %s: %v", f.version, err)
+	}
+	checkDaemonStarts(t, f, first)
+
+	f.installRoot(t)
+	checkDaemonStarts(t, f, first, f.version)
+	checkNoPendingActivation(t, f)
+	f.installRoot(t)
+	checkDaemonStarts(t, f, first, f.version)
+}
+
+func checkNoPendingActivation(t *testing.T, f installerDefaultsFixture) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(f.home, ".local", "state", "mesh", "activation.pending")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected pending activation: %v", err)
+	}
 }
 
 func TestRootClientOnlyInstallerDoesNotStartServices(t *testing.T) {
@@ -260,6 +303,7 @@ func checkRootClientOnlyInstaller(t *testing.T, goos string) {
 	if _, err := os.Stat(f.log); !os.IsNotExist(err) {
 		t.Fatalf("client-only install reached a service: %v", err)
 	}
+	checkNoPendingActivation(t, f)
 }
 
 func assertDarwinInstallerInteractivePlist(
