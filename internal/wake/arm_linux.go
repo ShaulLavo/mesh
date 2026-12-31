@@ -3,6 +3,7 @@ package wake
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -121,6 +122,8 @@ func Disarm(ctx context.Context, mac string) (ArmState, error) {
 // password in it.
 const wakeMagicSecure = 1 << 6
 
+var errIgnored = errors.New("the driver ignored the request")
+
 const magicModes = unix.WAKE_MAGIC | wakeMagicSecure
 
 // wakesForMesh is false for a card that wants a password: Mesh sends none.
@@ -137,13 +140,12 @@ func turnWOLOn(device string) error {
 		return fmt.Errorf("can't tell whether waking is on for %s: %w", device, errors.Join(refused, err))
 	case wakesForMesh(after):
 		return nil
-	case refused == nil:
-		refused = fmt.Errorf("%w: the driver did not keep wake on magic packet", ErrArmUnsupported)
+	case after.Wolopts&wakeMagicSecure != 0:
+		return fmt.Errorf("%s still wants a SecureOn password for waking, and Mesh sends none: %w", device, cmp.Or(refused, errIgnored))
+	case refused != nil:
+		return fmt.Errorf("waking is off for %s: %w", device, refused)
 	}
-	if after.Wolopts&wakeMagicSecure != 0 {
-		return fmt.Errorf("%s still wants a SecureOn password for waking, and Mesh sends none: %w", device, refused)
-	}
-	return fmt.Errorf("waking is off for %s: %w", device, refused)
+	return fmt.Errorf("waking is off for %s: %w: the driver did not keep wake on magic packet", device, ErrArmUnsupported)
 }
 
 // turnWOLOff counts a card without wake support as off. See turnWOLOn for why
@@ -167,10 +169,8 @@ func turnWOLOff(device string) error {
 		return fmt.Errorf("can't tell whether waking is off for %s: %w", device, errors.Join(refused, err))
 	case after.Wolopts&magicModes == 0:
 		return nil
-	case refused != nil:
-		return fmt.Errorf("waking is still on for %s: %w", device, refused)
 	}
-	return fmt.Errorf("waking is still on for %s: the driver ignored the request", device)
+	return fmt.Errorf("waking is still on for %s: %w", device, cmp.Or(refused, errIgnored))
 }
 
 func readWOL(device string) (ethtoolWolInfo, error) {

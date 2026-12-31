@@ -19,7 +19,7 @@ var (
 
 // NoCardNote is for a "wake deny" that found no card to turn off. Without a
 // stored setting nothing says which cards an earlier "wake allow" turned on.
-const NoCardNote = "Note: no wired network card is in use. If waking was allowed on one before, connect it and run mesh wake deny again."
+const NoCardNote = "Note: Mesh found no wired network card in use. If waking was allowed on one before, connect it and run mesh wake deny again."
 
 // ArmState is what the NIC will actually do, not what policy asks of it.
 type ArmState struct {

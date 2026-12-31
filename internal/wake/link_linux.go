@@ -150,7 +150,8 @@ func (l *linkFiles) storeAllowed(ctx context.Context, device, file string) ([]st
 	if err != nil {
 		return nil, err
 	}
-	if err := l.store(name, wakeOnContents); err != nil {
+	found, err = l.store(name, wakeOnContents)
+	if err != nil {
 		return nil, err
 	}
 	if err := l.reload(ctx); err != nil {
@@ -166,7 +167,7 @@ func (l *linkFiles) allowNotes(name string, cards []string, found findings) []st
 	open = slices.Compact(open)
 	switch {
 	case len(open) != 0:
-		notes = append(notes, fmt.Sprintf("Warning: waking is on now, but Mesh can't tell whether it is on for %s after a restart, because of %s. %s", strings.Join(cards, ", "), strings.Join(open, ", "), howToLook(cards)))
+		notes = append(notes, fmt.Sprintf("Warning: waking is on now, but Mesh can't tell whether it is on for %s after a restart, because of %s. %s", strings.Join(cards, ", "), strings.Join(open, ", "), howToLook(cards[0], "on if the line Wake-on has a g and no s")))
 	case len(cards) > 1:
 		notes = append(notes, fmt.Sprintf("Note: from the next restart, the setting also applies to %s, because %s is for them as well.", strings.Join(cards[1:], ", "), name))
 	}
@@ -176,8 +177,10 @@ func (l *linkFiles) allowNotes(name string, cards []string, found findings) []st
 	return append(notes, fmt.Sprintf("Note: %[1]s is from an earlier version of Mesh. Mesh leaves it in place, because the name %[2]s can depend on it. Before you remove it, make sure that you can reach this machine another way, and look at its other settings and at its drop-ins in %[1]s.d: the names and other settings of cards can depend on them.", l.oldPath(), cards[0]))
 }
 
-func howToLook(cards []string) string {
-	return fmt.Sprintf("To see it then, run sudo ethtool %s: waking is on if the line Wake-on has a g.", cards[0])
+// howToLook ends with what the letters mean. An s stands for SecureOn: with it, a
+// card wants a password that Mesh doesn't send, but can still wake.
+func howToLook(card, meaning string) string {
+	return fmt.Sprintf("To see it then, run sudo ethtool %s: waking is %s.", card, meaning)
 }
 
 // deny turns waking off, for restarts and now, for device and for every other
@@ -187,10 +190,11 @@ func howToLook(cards []string) string {
 // Until every card is off, each drop-in stays and says off: it is the only
 // record of the cards for the next run.
 func (l *linkFiles) deny(ctx context.Context, device string) ([]string, error) {
-	files, err := l.denied(ctx, device)
+	looked, err := l.denied(ctx, device)
 	if err != nil {
 		return nil, err
 	}
+	files := slices.DeleteFunc(slices.Clone(looked), findings.nothing)
 	var names []string
 	for _, file := range files {
 		names = append(names, file.name)
@@ -209,12 +213,12 @@ func (l *linkFiles) deny(ctx context.Context, device string) ([]string, error) {
 	if err := l.turnOffAll(cards); err != nil {
 		return nil, err
 	}
-	notes, err := l.cleanUp(names, cards)
+	notes, err := l.cleanUp(looked, cards)
 	switch {
 	case len(cards) == 0:
 		notes = append(notes, NoCardNote)
 	case device == "":
-		notes = append(notes, fmt.Sprintf("Note: no wired network card is in use. What Mesh stored before is for %s, so waking is off there now.", strings.Join(others, ", ")))
+		notes = append(notes, fmt.Sprintf("Note: Mesh found no wired network card in use. What Mesh stored before is for %s, so waking is off there now.", strings.Join(others, ", ")))
 	case len(others) != 0:
 		notes = append(notes, fmt.Sprintf("Note: this also turned waking off for %s, because the same files are for them.", strings.Join(others, ", ")))
 	}
@@ -230,7 +234,7 @@ func (l *linkFiles) storeOff(ctx context.Context, files []findings) error {
 		if err != nil || len(file.foreign) != 0 {
 			continue
 		}
-		err = l.store(file.name, wakeOffContents)
+		_, err = l.store(file.name, wakeOffContents)
 		if l.says(file.name, wakeOffContents) {
 			stored = append(stored, l.dropInPath(file.name))
 		}
@@ -265,12 +269,14 @@ func (l *linkFiles) turnOffAll(cards []string) error {
 }
 
 // cleanUp removes each of Mesh's drop-ins that nothing else makes necessary. The
-// look here alone decides. udev isn't told: until it reads the files again it
+// look here alone decides, also for the files that had nothing in them at first:
+// something may have been saved there since. udev isn't told: until it reads the files again it
 // goes on with "off", which is what the user asked for.
-func (l *linkFiles) cleanUp(names, cards []string) (notes []string, err error) {
+func (l *linkFiles) cleanUp(looked []findings, cards []string) (notes []string, err error) {
 	var open []string
 	var failed []error
-	for _, name := range names {
+	for _, before := range looked {
+		name := before.name
 		found, err := l.look(name)
 		if err == nil && found.stored && len(found.foreign)+len(found.others) == 0 {
 			err = remove(l.dropInPath(name))
@@ -299,7 +305,7 @@ func (l *linkFiles) leftOpen(cards, files []string, failed error) error {
 		return failed
 	}
 	return errors.Join(failed, fmt.Errorf("%sMesh can't tell whether waking is off after a restart, because of %s. To be sure, delete the %s lines there and run mesh wake deny again. Keep the other lines, because the names of cards can depend on them. %s%s",
-		now, strings.Join(files, ", "), wakeKey, l.volatileAdvice(files), howToLook(append(cards, "CARD"))))
+		now, strings.Join(files, ", "), wakeKey, l.volatileAdvice(files), howToLook(append(cards, "CARD")[0], "off if the line Wake-on has neither a g nor an s")))
 }
 
 // volatileAdvice is for files that are in the way even without a wake line.
@@ -313,10 +319,11 @@ func (l *linkFiles) volatileAdvice(files []string) string {
 func (l *linkFiles) isVolatile(path string) bool { return strings.HasPrefix(path, l.volatile+"/") }
 
 // store writes Mesh's drop-in for a .link file. It looks at all directories again
-// right before the change: Mesh's file would hide a new one of the same name.
-func (l *linkFiles) store(name, contents string) error {
-	return store(l.dropInPath(name), contents, func() error {
-		found, err := l.look(name)
+// right before the change: Mesh's file would hide a new one of the same name. The
+// findings are from that look.
+func (l *linkFiles) store(name, contents string) (found findings, err error) {
+	err = store(l.dropInPath(name), contents, func() error {
+		found, err = l.look(name)
 		if err != nil {
 			return err
 		}
@@ -325,6 +332,7 @@ func (l *linkFiles) store(name, contents string) error {
 		}
 		return nil
 	})
+	return found, err
 }
 
 // denied looks at every .link file whose cards may wake because of Mesh, and at
@@ -350,7 +358,7 @@ func (l *linkFiles) denied(ctx context.Context, device string) ([]findings, erro
 	}
 	files, err := l.lookAll(append(names, oldLinkFile))
 	// Without files there is nothing that udev has to be asked about.
-	if err == nil && len(files) != 0 {
+	if err == nil && slices.ContainsFunc(files, func(file findings) bool { return !file.nothing() }) {
 		err = noUdev
 	}
 	return files, err
@@ -369,7 +377,6 @@ func (l *linkFiles) ownNames() ([]string, error) {
 	return names, nil
 }
 
-// lookAll leaves out the files that Mesh has nothing to do or to say about.
 func (l *linkFiles) lookAll(names []string) ([]findings, error) {
 	slices.Sort(names)
 	var files []findings
@@ -378,9 +385,7 @@ func (l *linkFiles) lookAll(names []string) ([]findings, error) {
 		if err != nil {
 			return nil, err
 		}
-		if found.stored || len(found.foreign)+len(found.others) != 0 {
-			files = append(files, found)
-		}
+		files = append(files, found)
 	}
 	return files, nil
 }
@@ -446,6 +451,9 @@ type findings struct {
 	// others have a say in waking, or are gone after a restart.
 	others []string
 }
+
+// nothing says that Mesh has nothing to do or to say here.
+func (f findings) nothing() bool { return !f.stored && len(f.foreign)+len(f.others) == 0 }
 
 func (f findings) foreignNotes() []string {
 	if len(f.foreign) == 0 {

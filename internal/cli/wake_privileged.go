@@ -41,7 +41,10 @@ func armWake(ctx context.Context, output io.Writer, arm bool) (wake.ArmState, bo
 		return wake.ArmState{}, false, err
 	}
 	if !wake.LeftSettings() {
-		return wake.ArmState{Notes: []string{wake.NoCardNote}}, false, err
+		if err != nil {
+			return wake.ArmState{}, false, err
+		}
+		return wake.ArmState{Notes: []string{wake.NoCardNote}}, false, nil
 	}
 	// The wired card isn't in use now, but would wake again once it is.
 	state, leftErr := armNIC(ctx, output, "", false)

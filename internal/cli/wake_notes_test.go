@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,6 +40,23 @@ func TestAFailedSearchIsNotAMissingCard(t *testing.T) {
 		if !errors.Is(err, test.want) || wired || state.Armed {
 			t.Errorf("search failed with %v: armWake = %+v, %t, %v; want %v", test.failure, state, wired, err, test.want)
 		}
+	}
+}
+
+func TestAFailedSearchIsReportedByDeny(t *testing.T) {
+	if wake.LeftSettings() {
+		t.Skip("this machine has wake settings, and deny would ask for root")
+	}
+	broken := errors.New("ip timed out")
+	useDiscovery(t, broken)
+	state, _, err := armWake(t.Context(), io.Discard, false)
+	if !errors.Is(err, broken) || len(state.Notes) != 0 {
+		t.Errorf("notes = %q, error = %v; want only the failed search", state.Notes, err)
+	}
+	useDiscovery(t, wake.ErrNoLAN)
+	state, _, err = armWake(t.Context(), io.Discard, false)
+	if err != nil || !slices.Contains(state.Notes, wake.NoCardNote) {
+		t.Errorf("notes = %q, error = %v; want the note that there is no card", state.Notes, err)
 	}
 }
 

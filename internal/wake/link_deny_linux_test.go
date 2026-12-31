@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -126,35 +125,15 @@ func TestDenyIsRepeatableAfterAFailureAtEachStep(t *testing.T) {
 // one can't be written, as on a full disk. Files can still be moved then.
 func TestAFailedWriteKeepsTheDropIn(t *testing.T) {
 	m := denyMachine(t)
-	restore := refuseBytes(t)
+	write := writeText
+	t.Cleanup(func() { writeText = write })
+	writeText = func(*os.File, string) (int, error) { return 0, unix.ENOSPC }
 	_, err := m.deny(t.Context(), testCard)
-	restore()
-	requireText(t, fmt.Sprint(err), otherFile, unix.EFBIG.Error()+". No card was changed")
+	requireText(t, fmt.Sprint(err), otherFile, unix.ENOSPC.Error()+". No card was changed")
 	m.requireFiles(t, map[string]string{stockDropIn: wakeOnContents, otherFile + ".d/" + dropInFile: wakeOnContents})
 	if m.awakeCards() != 3 {
 		t.Fatalf("cards that wake = %v, want all", m.awake)
 	}
-}
-
-// refuseBytes lets this process create and move files, but not write into them.
-func refuseBytes(t *testing.T) (restore func()) {
-	t.Helper()
-	var before unix.Rlimit
-	if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &before); err != nil {
-		t.Fatal(err)
-	}
-	signal.Ignore(unix.SIGXFSZ)
-	restore = func() {
-		if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &before); err != nil {
-			t.Fatal(err)
-		}
-		signal.Reset(unix.SIGXFSZ)
-	}
-	t.Cleanup(restore)
-	if err := unix.Setrlimit(unix.RLIMIT_FSIZE, &unix.Rlimit{Cur: 0, Max: before.Max}); err != nil {
-		t.Fatal(err)
-	}
-	return restore
 }
 
 // A new file under Mesh's name may decide a card's name, wherever it lies. It is
@@ -227,6 +206,29 @@ func TestASaveWhileMeshWorksIsKept(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A wake setting saved under a name of its own is no reason to stop, but it
+// leaves the answer open, also where the first look found nothing.
+func TestAWakeSettingSavedMeanwhileIsNamed(t *testing.T) {
+	const saved = stockName + ".d/99-local.conf"
+	t.Run("allow", func(t *testing.T) {
+		m := newLinkMachine(t)
+		cards := m.cards
+		m.cards = func() ([]wiredCard, error) { m.write(t, 0, saved, "[Link]\nWakeOnLan=off\n"); return cards() }
+		requireText(t, m.mustAllow(t), "can't tell whether it is on for lan0 after a restart", saved, "has a g and no s")
+	})
+	t.Run("deny", func(t *testing.T) {
+		m := newLinkMachine(t)
+		m.turnedOff = func() { m.write(t, 0, saved, "[Link]\nWakeOnLan=magic\n") }
+		for range 2 {
+			_, err := m.deny(t.Context(), testCard)
+			requireText(t, fmt.Sprint(err), "waking is off now for lan0, but Mesh can't tell", saved, "has neither a g nor an s")
+			if m.awake[testCard] {
+				t.Fatal("the card still wakes")
+			}
+		}
+	})
 }
 
 // The order of the review of 5625b195: a card fails and a new file appears, and

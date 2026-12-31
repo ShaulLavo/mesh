@@ -60,7 +60,8 @@ All other settings stay in their own files, including those that name the card.
   Mesh names it and says that it can't tell whether waking is on after a restart.
   `mesh wake deny` then stores `WakeOnLan=off` and exits with an error.
 - To look after a restart, run `sudo ethtool CARD`. Waking is on if the line
-  `Wake-on` has a `g`.
+  `Wake-on` has a `g` and no `s`, and off if it has neither. An `s` means that the
+  card wants a SecureOn password, which Mesh doesn't send.
 - Mesh never replaces or hides a file that it didn't write. If one already has the
   name `90-mesh-wake.conf` in any of systemd's directories, or if you edited Mesh's,
   Mesh names it and changes nothing.

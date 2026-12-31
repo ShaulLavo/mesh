@@ -155,6 +155,9 @@ func TestACardThatWantsAPasswordIsNotReady(t *testing.T) {
 		m.card.Modes, m.card.Refuses, m.card.Keeps = secured, refuses, true
 		_, err := m.run(t, "arm", cardMAC)
 		requireText(t, fmt.Sprint(err), "mesh-test0 still wants a SecureOn password for waking, and Mesh sends none", m.dropIn+" asks for waking on")
+		if errors.Is(err, wake.ErrArmUnsupported) {
+			t.Errorf("error = %v, but the card can wake", err)
+		}
 		_, err = m.run(t, "disarm", cardMAC)
 		requireText(t, fmt.Sprint(err), "waking is still on for mesh-test0")
 		m.require(t, secured, wake.WakeOffSetting)

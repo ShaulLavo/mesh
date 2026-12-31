@@ -473,7 +473,7 @@ func TestDenyWithoutAKnownCardTakesBackWhatWasStored(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireText(t, strings.Join(notes, "\n"), "no wired network card is in use", "waking is off there now", testCard)
+	requireText(t, strings.Join(notes, "\n"), "Mesh found no wired network card in use", "waking is off there now", testCard)
 	if m.awake[testCard] || m.leftSettings() {
 		t.Fatalf("wakes=%t left=%t, want neither", m.awake[testCard], m.leftSettings())
 	}

@@ -82,6 +82,9 @@ func changedMeanwhile(path string) error {
 	return fmt.Errorf("%s was changed while Mesh was working, so Mesh left it as it is. Run the command again", path)
 }
 
+// writeText is a variable so tests can fill the disk.
+var writeText = (*os.File).WriteString
+
 // writeBeside writes a complete file next to path and returns where.
 func writeBeside(path, contents string) (string, error) {
 	dir := filepath.Dir(path)
@@ -94,7 +97,7 @@ func writeBeside(path, contents string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create %s: %w", path, err)
 	}
-	_, err = file.WriteString(contents)
+	_, err = writeText(file, contents)
 	if err = errors.Join(err, file.Chmod(0o644), file.Sync(), file.Close()); err != nil {
 		return "", fmt.Errorf("write %s: %w", path, errors.Join(err, os.Remove(file.Name())))
 	}
