@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -54,6 +55,54 @@ func TestLabelledLaunchFailureOwnsNoWorker(t *testing.T) {
 	id, err := lifecycle.startLabelled(context.Background(), "serve /dev", []string{"sh", "-lc", "vite"}, "/work", nil)
 	if !errors.Is(err, launchErr) || id != "" {
 		t.Fatalf("startLabelled = %q, %v; want no session and the launch failure", id, err)
+	}
+}
+
+func TestSetupWaitReadsExitPublishedDuringFinalPoll(t *testing.T) {
+	for _, want := range []int{0, 23} {
+		t.Run(fmt.Sprintf("exit-%d", want), func(t *testing.T) {
+			life := labelledTestLifecycle(t, &lifecycleTestCatalog{}, nil)
+			const id = "7K3D"
+			dir := filepath.Join(life.sessionsDir, id)
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Hold the old file open while the worker replaces it with the final record.
+			if err := syscall.Mkfifo(paths.Meta(dir), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				code int
+				err  error
+			}
+			done := make(chan result, 1)
+			go func() {
+				code, err := waitForSessionExit(t.Context(), life, id)
+				done <- result{code, err}
+			}()
+			old, err := os.OpenFile(paths.Meta(dir), os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			meta := worker.Meta{ID: id, State: worker.StateDetached, PID: 1 << 30}
+			final := meta
+			final.State = worker.StateExited
+			final.ExitCode = &want
+			if err := worker.WriteMeta(dir, final); err != nil {
+				_ = old.Close()
+				t.Fatal(err)
+			}
+			if err := json.NewEncoder(old).Encode(meta); err != nil {
+				_ = old.Close()
+				t.Fatal(err)
+			}
+			if err := old.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-done; got.err != nil || got.code != want {
+				t.Fatalf("waitForSessionExit = %d, %v, want status %d", got.code, got.err, want)
+			}
+		})
 	}
 }
 
