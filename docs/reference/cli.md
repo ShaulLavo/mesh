@@ -283,7 +283,7 @@ FLAGS
 
   --agent       Resume the exact saved agent conversation
   --command     Explicitly restart the saved command
-  --detach-key  Key that detaches from the session (ctrl+])
+  --detach-key  Key that detaches, such as ctrl+] or none
   --forget      Drop this terminal's binding and return
   -h --help     Help for back
   --leave-key   Key that leaves all nested sessions, or none (ctrl+^)
@@ -590,7 +590,7 @@ FLAGS
 
   --agent       Resume the exact saved agent conversation
   --command     Explicitly restart the saved command
-  --detach-key  Key that detaches from the session (ctrl+])
+  --detach-key  Key that detaches, such as ctrl+] or none
   -h --help     Help for recover
   --leave-key   Key that leaves all nested sessions, or none (ctrl+^)
   --privacy     Mask personal data for recording and screen sharing (MESH_PRIVACY)

@@ -76,7 +76,7 @@ func (a *application) backCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&raw, "raw", false, "attach without changing terminal mode")
 	cmd.Flags().BoolVar(&takeover, "takeover", false, "take over if the session is already attached")
 	cmd.Flags().BoolVar(&forget, "forget", false, "drop this terminal's binding and return")
-	cmd.Flags().StringVar(&detachKey, "detach-key", "ctrl+]", "key that detaches from the session")
+	cmd.Flags().StringVar(&detachKey, "detach-key", "", "key that detaches, such as ctrl+] or none")
 	return cmd
 }
 

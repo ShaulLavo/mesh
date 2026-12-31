@@ -588,6 +588,14 @@ def nested_detach(fixture):
     os.kill(outer_pid, 0)
     os.kill(inner_pid, 0)
 
+    # Coming back must hand ctrl+] to the inner session again.
+    returned = fixture.tab("nested-return", [fixture.binary, "recover", outer_id])
+    require(fixture.shell_identity(returned) == (inner_id, inner_pid), "the return did not reach the nested session")
+    start = len(returned.drain())
+    returned.send(b"\x1d")
+    returned.expect(PROMPT, since=start)
+    require(fixture.shell_identity(returned) == (outer_id, outer_pid), "ctrl+] after the return did not detach only the nested session")
+
 
 def nested_resize(fixture):
     terminal, _, _, _, _ = fixture.nested()
