@@ -283,6 +283,71 @@ func TestInputRelayDetachesAfterATakeoverCutOffAPaste(t *testing.T) {
 	}
 }
 
+// The inner client may read the key in pieces, however its terminal cut it.
+func TestInputRelayDetachesFromACutOffPasteWhereverAReadEnds(t *testing.T) {
+	const paste = "\x1b[200~text"
+	for _, key := range []string{"\x1b[93;5u", "\x1b[27;5;93~"} {
+		for _, chunks := range splits([]byte(key)) {
+			synctest.Test(t, func(t *testing.T) {
+				relay, _ := scannerRelay()
+				relay.forward([]byte(paste), false)
+				// A press while the paste could still go on must not keep it alive.
+				time.Sleep(abandonedPasteWait - time.Millisecond)
+				if forwardAll(relay, chunks) {
+					t.Fatalf("%q detached while the paste could still go on", chunks)
+				}
+				time.Sleep(keySequenceWait)
+				if !forwardAll(relay, chunks) {
+					t.Fatalf("%q did not detach after the paste was cut off", chunks)
+				}
+			})
+		}
+	}
+}
+
+// Pieces of a key that arrive apart are pasted text, and so end the silence.
+func TestInputRelayKeepsPastedKeyPiecesWhole(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		pause  time.Duration
+		chunks []string
+	}{
+		{name: "rest too late", pause: keySequenceWait, chunks: []string{"\x1b[93;", "5u"}},
+		{name: "key after a lone start", pause: keySequenceWait, chunks: []string{"\x1b[93;", "\x1b[93;5u"}},
+		{name: "more text in the last read", chunks: []string{"\x1b[93;", "5u more"}},
+		{name: "text before the start", chunks: []string{"more \x1b[93;", "5u"}},
+		{name: "another key", chunks: []string{"\x1b[93;", "6u", "\x1d"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				relay, sent := scannerRelay()
+				relay.forward([]byte("\x1b[200~text"), false)
+				time.Sleep(2 * abandonedPasteWait)
+				for _, chunk := range test.chunks {
+					if relay.forward([]byte(chunk), false) {
+						t.Fatalf("%q of the paste %q detached", chunk, test.chunks)
+					}
+					time.Sleep(test.pause)
+				}
+				relay.forward([]byte("\x1b[201~"), false)
+				sent.expect(t, "\x1b[200~text"+strings.Join(test.chunks, "")+"\x1b[201~")
+				if !relay.forward([]byte{DefaultDetachKey}, false) {
+					t.Fatal("the detach key stayed off after the paste")
+				}
+			})
+		})
+	}
+}
+
+func forwardAll(relay *attachmentInputRelay, chunks [][]byte) bool {
+	for _, chunk := range chunks {
+		if len(chunk) > 0 && relay.forward(chunk, false) {
+			return true
+		}
+	}
+	return false
+}
+
 func TestInputRelayKeepsASlowPasteWhole(t *testing.T) {
 	for _, chunks := range [][]string{
 		{"\x1b[200~first", "\x1d second", "third \x1b[93;5u", "\x1d\x1d", "\x1b[93;5u\x1b[201~"},
