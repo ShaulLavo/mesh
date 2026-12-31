@@ -501,6 +501,11 @@ func (m *model) attachSelected() {
 		m.notice = fmt.Sprintf("%s is %s; use mesh logs %s", selected.session.id, selected.session.state, selected.session.id)
 		return
 	}
+	if m.currentHost().stale {
+		// The row may be out of date. Takeover and recovery need a live one.
+		m.selection = attachSelection{hostID: m.currentHost().id, sessionID: selected.session.id}
+		return
+	}
 	m.selection = attachSelection{
 		hostID: m.currentHost().id, sessionID: selected.session.id,
 		relaunch: endedSession(selected.session), takeOver: m.selectedSessionAttached(),

@@ -626,6 +626,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 				return a.attachPickerSession(cmd, resolvedSession{local: &current}, selection.TakeOver, detachKey, raw, containingIdentities)
 			}
 			selectionCatalog := catalog
+			var lookupErr error
 			if selection.HostID != "" {
 				refreshContext, cancel := context.WithTimeout(cmd.Context(), 2*defaultCatalogTimeout)
 				refreshed, refreshErr := refreshSessions(refreshContext, selection.HostID)
@@ -633,7 +634,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 				if refreshErr != nil {
 					return refreshErr
 				}
-				selectionCatalog = []HostSessions{refreshed}
+				selectionCatalog, lookupErr = []HostSessions{refreshed}, refreshed.Err
 			}
 			resolved, err := findCatalogSession(selectionCatalog, selection.SessionID, selection.HostID)
 			if err != nil {
@@ -642,7 +643,15 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			if selection.Relaunch {
 				return a.relaunchSession(cmd, resolved, detachKey, raw, selection.RecoveryAction)
 			}
-			return a.attachPickerSession(cmd, resolved, selection.TakeOver, detachKey, raw, containingIdentities)
+			if resolved.stale && remoteSessionEnded(resolved) && lookupErr != nil {
+				return lookupErr
+			}
+			changed, err := a.attachRemotePickerSession(cmd, resolved, selection.TakeOver, detachKey, raw, containingIdentities)
+			if !changed {
+				return err
+			}
+			openHostID, openSessionID = resolved.host.ID, resolved.remote.ID
+			continue
 		}
 		if selection.New && selection.Local {
 			if selection.HostID != local.Host.ID {
@@ -704,6 +713,23 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			},
 		)
 	}
+}
+
+// attachRemotePickerSession reports changed when the session now needs a takeover
+// or a recovery that the picker did not offer. The user chooses that on a live row.
+func (a *application) attachRemotePickerSession(cmd *cobra.Command, resolved resolvedSession, takeOver bool, detachKey string, raw bool, containing []protocol.SessionIdentity) (changed bool, err error) {
+	if !resolved.stale && remoteSessionEnded(resolved) {
+		return true, nil
+	}
+	err = a.attachPickerSession(cmd, resolved, takeOver, detachKey, raw, containing)
+	if errors.Is(err, ErrSessionAttached) || errors.Is(err, ErrSessionUnavailable) {
+		return true, nil
+	}
+	return false, err
+}
+
+func remoteSessionEnded(resolved resolvedSession) bool {
+	return resolved.remote.State == worker.StateInterrupted || resolved.remote.State == worker.StateExited
 }
 
 const pickerContainingSessionCaptureTimeout = 1500 * time.Millisecond
