@@ -6,6 +6,7 @@ import (
 	"github.com/shaul/mesh/internal/session"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 )
@@ -140,6 +141,76 @@ func TestRecoveryProvenSpawnFailureRetriesSameReservation(t *testing.T) {
 	}
 	if len(runtime.launches) != 2 || runtime.launches[0].ID != result.SessionID || runtime.launches[1].ID != result.SessionID {
 		t.Fatalf("retry used a different reservation: %+v", runtime.launches)
+	}
+}
+
+func TestRecoveryRetryUsesCurrentActionAndRecipe(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		action Action
+		edit   bool
+	}{
+		{"shell after clear", ActionShell, false},
+		{"default after clear", ActionDefault, false},
+		{"command after clear", ActionCommand, false},
+		{"command after edit", ActionCommand, true},
+	} {
+		t.Run(test.name, func(t *testing.T) { checkRecoveryRetry(t, test.action, test.edit) })
+	}
+}
+
+func checkRecoveryRetry(t *testing.T, action Action, edit bool) {
+	t.Helper()
+	cfg, runtime := transactionFixture(t)
+	source := runtime.sources["7K3D"]
+	old := &Command{Argv: []string{"npm", "run", "dev"}, Cwd: filepath.Join(cfg.SessionsDir, source.ID)}
+	if err := ConfigureCommand(t.Context(), cfg, source.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	runtime.launchError = &LaunchFailure{Err: os.ErrPermission}
+	_, err := Recover(t.Context(), cfg, Request{SessionID: source.ID, Action: ActionCommand})
+	if !errors.Is(err, os.ErrPermission) || len(runtime.launches) != 1 || !slices.Equal(runtime.launches[0].Command, old.Argv) {
+		t.Fatalf("first attempt = %+v, %v", runtime.launches, err)
+	}
+	var recipe *Command
+	want := []string{source.Shell}
+	if action == ActionCommand {
+		want = source.Command
+	}
+	if edit {
+		want = []string{"npm", "test"}
+		recipe = &Command{Argv: want, Cwd: source.Cwd}
+	}
+	if err := ConfigureCommand(t.Context(), cfg, source.ID, recipe); err != nil {
+		t.Fatal(err)
+	}
+	runtime.launchError = nil
+	result, err := Recover(t.Context(), cfg, Request{SessionID: source.ID, Action: action})
+	if err != nil || len(runtime.launches) != 2 {
+		t.Fatalf("retry = %+v, %v, launches=%d", result, err, len(runtime.launches))
+	}
+	got := runtime.launches[1]
+	if got.Reservation != runtime.launches[0].Reservation || result.SessionID != got.ID || !slices.Equal(got.Command, want) || got.Cwd != source.Cwd {
+		t.Fatalf("retry = %+v, want %q in %s on the same reservation", got, want, source.Cwd)
+	}
+}
+
+func TestRecoveryShellAfterUncertainCommandWaitsForReplacement(t *testing.T) {
+	cfg, runtime := transactionFixture(t)
+	runtime.launchError = errors.New("reply lost")
+	if _, err := Recover(t.Context(), cfg, Request{SessionID: "7K3D", Action: ActionCommand}); !errors.Is(err, ErrUncertain) {
+		t.Fatalf("first result = %v", err)
+	}
+	runtime.launchError = nil
+	shell := Request{SessionID: "7K3D", Action: ActionShell}
+	if _, err := Recover(t.Context(), cfg, shell); !errors.Is(err, ErrUncertain) || len(runtime.launches) != 1 {
+		t.Fatalf("pending retry = %v, launches=%d", err, len(runtime.launches))
+	}
+	first := runtime.launches[0]
+	runtime.sources[first.ID] = Source{ID: first.ID, RecoveredFrom: first.SourceID, Reservation: &first.Reservation, State: "detached", Published: true}
+	result, err := Recover(t.Context(), cfg, shell)
+	if err != nil || !result.Existing || result.SessionID != first.ID || len(runtime.launches) != 1 {
+		t.Fatalf("late publication = %+v, %v, launches=%d", result, err, len(runtime.launches))
 	}
 }
 
