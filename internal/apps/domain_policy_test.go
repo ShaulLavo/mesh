@@ -8,8 +8,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	cleanup := testdomains.Setup()
-	code := m.Run()
-	cleanup()
-	os.Exit(code)
+	testdomains.Setup()
+	os.Exit(m.Run())
 }

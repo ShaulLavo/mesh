@@ -15,8 +15,6 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(m.Run())
 	}
-	cleanup := testdomains.Setup()
-	code := m.Run()
-	cleanup()
-	os.Exit(code)
+	testdomains.Setup()
+	os.Exit(m.Run())
 }
