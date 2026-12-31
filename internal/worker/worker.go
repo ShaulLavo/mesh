@@ -104,7 +104,9 @@ type Config struct {
 
 // Worker owns one PTY and serves clients over a Unix socket.
 type Worker struct {
-	operationMu      sync.Mutex
+	operationMu sync.Mutex
+	// A delivered kill is recorded under operationMu and cannot change after reap.
+	killDelivered    bool
 	capture          *execution.Capture
 	captureReason    string
 	pipe             *pipeExecution
@@ -731,7 +733,7 @@ func Run(cfg Config) (int, error) {
 		if captureErr != nil {
 			return code, fmt.Errorf("worker: finalize capture: %w", captureErr)
 		}
-		result := execution.Result{Binding: *cfg.Execution, Termination: executionTermination(state, code), EndedAt: &ended, Capture: captureStatus(summary), Streams: []execution.StreamResult{summary}}
+		result := execution.Result{Binding: *cfg.Execution, Termination: w.executionTermination(state, code), EndedAt: &ended, Capture: captureStatus(summary), Streams: []execution.StreamResult{summary}}
 		executionBoundary(cfg.Dir, "before_result")
 		if err := attempt.Finish(result); err != nil {
 			return code, fmt.Errorf("worker: publish durable result: %w", err)

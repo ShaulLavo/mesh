@@ -621,10 +621,6 @@ func (j *Journal) terminal(r Receipt, result Result) (Receipt, error) {
 		outputUntil := now.Add(7 * 24 * time.Hour)
 		r.OutputRetainUntil = &outputUntil
 	}
-	if r.KillRequested && (result.Termination.Kind == "signal" || result.Termination.Kind == "exit") {
-		result.Termination.Kind = "killed"
-		r.Result = &result
-	}
 	r.RetainUntil = &until
 	r.Anchor = &anchor
 	if result.Termination.Kind == notStarted {
