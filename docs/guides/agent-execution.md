@@ -39,6 +39,10 @@ with an operational diagnostic has status `partial` and CLI exit 3. Keep its
 binding and query the original key. A command's exit code is result data, not the
 Mesh CLI's exit code.
 
+`state.unavailable` means that the host could not read or save the record in
+time, for example because its disk is slow. It says nothing about the command.
+Repeat the request with the same key. Mesh never starts a second command for it.
+
 The receipt keeps publication separate from launch outcome. Catalog failure does
 not cancel accepted work. A terminal result records its actual exit code or
 signal. Durable wait and instance-bound controls use the saved binding. Use
