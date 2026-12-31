@@ -206,6 +206,9 @@ func validDigest(s string) bool {
 	return err == nil && len(raw) == 32 && hex.EncodeToString(raw) == s
 }
 
+// TerminationKilled records an explicit kill delivered by the worker.
+const TerminationKilled = "killed"
+
 type Termination struct {
 	Kind   string `json:"kind"`
 	Code   *int   `json:"code"`
@@ -236,7 +239,7 @@ func validateTermination(t Termination) error {
 		if t.Code == nil || t.Signal != nil || *t.Code < 0 {
 			return fmt.Errorf("execution: invalid exit")
 		}
-	case "killed":
+	case TerminationKilled:
 		return validateKilledTermination(t)
 	case "signal":
 		if t.Signal == nil || *t.Signal <= 0 || t.Code != nil {

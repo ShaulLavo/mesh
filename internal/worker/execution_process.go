@@ -18,7 +18,7 @@ func (w *Worker) waitChild() (*os.ProcessState, error) {
 func (w *Worker) reapChild() (*os.ProcessState, error) {
 	w.operationMu.Lock()
 	defer w.operationMu.Unlock()
-	if w.pipe != nil && w.pipe.cancelling.Load() {
+	if w.pipe != nil && w.killDelivered {
 		// The exited but unreaped leader still fences its process-group ID.
 		_ = syscall.Kill(-w.cmd.Process.Pid, syscall.SIGKILL)
 	}
@@ -35,13 +35,21 @@ func (w *Worker) waitLegacyChild() (*os.ProcessState, error) {
 	w.mu.Unlock()
 	return state, workerExecutionError("wait child", err)
 }
+
 func (w *Worker) deliverSignal(instance, name string) (string, error) {
+	return w.deliverProcessSignal(instance, name, false, syscall.Kill)
+}
+
+func (w *Worker) deliverProcessSignal(instance, name string, kill bool, send func(int, syscall.Signal) error) (string, error) {
 	w.operationMu.Lock()
 	defer w.operationMu.Unlock()
 	if instance != "" && (w.cfg.Execution == nil || w.cfg.Execution.Reservation.Instance != instance) {
 		return deliveryFailed, fmt.Errorf("worker: execution instance mismatch")
 	}
 	sig, ok := signals[name]
+	if kill {
+		sig, ok = syscall.SIGHUP, true
+	}
 	if !ok || w.cmd == nil || w.cmd.Process == nil {
 		return deliveryFailed, fmt.Errorf("worker: invalid signal target")
 	}
@@ -49,11 +57,14 @@ func (w *Worker) deliverSignal(instance, name string) (string, error) {
 	retired := w.reaped
 	w.mu.Unlock()
 	if retired {
-		return "already_retired", nil
+		return deliveryRetired, nil
 	}
-	err := syscall.Kill(-w.cmd.Process.Pid, sig)
+	err := send(-w.cmd.Process.Pid, sig)
 	if err == nil {
-		return "delivered", nil
+		if kill {
+			w.killDelivered = true
+		}
+		return deliverySent, nil
 	}
 	// Ordinary callers retain the existing direct-child fallback while the identifier is fenced.
 	if instance == "" {
@@ -62,4 +73,8 @@ func (w *Worker) deliverSignal(instance, name string) (string, error) {
 	return deliveryFailed, workerExecutionError("deliver process group signal", err)
 }
 
-const deliveryFailed = "failed"
+const (
+	deliveryFailed  = "failed"
+	deliveryRetired = "already_retired"
+	deliverySent    = "delivered"
+)
