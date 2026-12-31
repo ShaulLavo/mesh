@@ -379,7 +379,7 @@ func validateAgentSessionRow(hostID string, row protocol.SessionInfo) error {
 	if err := validateDaemonSession(row); err != nil {
 		return err
 	}
-	if len(row.Command) > recovery.MaxCommandArgs || len(row.Cwd) > recovery.MaxFieldBytes || len(row.Label) > recovery.MaxFieldBytes {
+	if len(row.Command) > session.MaxExecutionArgs || len(row.Cwd) > recovery.MaxFieldBytes || len(row.Label) > recovery.MaxFieldBytes {
 		return errors.New("session metadata exceeds text limits")
 	}
 	size := 0

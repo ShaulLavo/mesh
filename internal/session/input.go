@@ -2,6 +2,9 @@ package session
 
 import "fmt"
 
+// MaxExecutionArgs counts the executable and all arguments carried in a session listing.
+const MaxExecutionArgs = 1024
+
 const MaxInputBytes = 1 << 20
 const MaxLineBytes = (7 << 19) + 1 // includes the newline delimiter
 

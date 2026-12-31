@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/recovery"
+	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/storage"
 	"github.com/shaul/mesh/internal/transport"
 )
@@ -120,6 +122,50 @@ func TestAgentSessionPagingAndBounds(t *testing.T) {
 	for _, token := range []string{"!", strings.Repeat("x", 1025), base64.RawURLEncoding.EncodeToString([]byte(`{"hostId":"a","createdAt":"2026-11-06T10:00:00Z","id":"../x"}`)), base64.RawURLEncoding.EncodeToString([]byte(`{"hostId":"a","createdAt":"2026-11-06T10:00:00Z","id":"7K3D","extra":1}`))} {
 		if _, err := parseAgentSessionCursor(token); err == nil {
 			t.Error("invalid cursor accepted")
+		}
+	}
+}
+
+func TestAgentSessionListWithLongCommand(t *testing.T) {
+	host := sessionCacheHost(t)
+	rows := sessionCacheRows(host, "")[:2]
+	exited, active := &rows[0], rows[1]
+	exited.Command = slices.Repeat([]string{"file"}, 257)
+	exited.Command[0] = "/bin/echo"
+	dial := serviceRemoteDial(host, func(req protocol.Control) protocol.Control {
+		if req.Type == protocol.TypeInspect {
+			return protocol.Control{Type: protocol.TypeInspected, SessionID: active.ID, Inspection: &protocol.SessionInspection{ObservedAt: commandTestTime}}
+		}
+		return protocol.Control{Type: protocol.TypeListed, Sessions: rows}
+	})
+	deps := Dependencies{DialPassive: dial}
+	stdout, stderr, err := executeCommand(t, deps, "session", "list", "--host", host.ID, "--json")
+	assertCacheCommandStatus(t, stdout, stderr, err, 0)
+	var page struct{ Data agentapi.SessionPage }
+	if err := json.Unmarshal([]byte(stdout), &page); err != nil || len(page.Data.Sessions) != 1 || page.Data.Sessions[0].ID != active.ID {
+		t.Fatalf("live list = %s, %v", stdout, err)
+	}
+	stdout, stderr, err = executeCommand(t, deps, "session", "inspect", active.ID, "--host", host.ID, "--json")
+	assertCacheCommandStatus(t, stdout, stderr, err, 0)
+	var detail struct{ Data agentapi.SessionDetail }
+	if err := json.Unmarshal([]byte(stdout), &detail); err != nil || detail.Data.Session.ID != active.ID || detail.Data.Live == nil {
+		t.Fatalf("inspect = %s, %v", stdout, err)
+	}
+	all, _ := sessionCacheList(t, host, cacheOffline, 3, "--detail")
+	if len(all.Sessions) != 2 || all.Sessions[1].ID != exited.ID || !slices.Equal(all.Sessions[1].Command, exited.Command) {
+		t.Fatalf("cached launch command changed: %+v", all.Sessions)
+	}
+}
+
+func TestAgentSessionCommandArgumentBounds(t *testing.T) {
+	row := protocol.SessionInfo{ID: "7K3D", HostID: "host", State: "detached", Cwd: "/work", CreatedAt: commandTestTime}
+	for _, count := range []int{256, 257, 1024, 1025} {
+		row.Command = slices.Repeat([]string{"x"}, count)
+		_, launchErr := execution.Normalize(execution.Intent{Kind: execution.KindPTY, Cwd: row.Cwd, Command: row.Command})
+		listErr := validateAgentSessionRow(row.HostID, row)
+		wantOK := count <= 1024
+		if (launchErr == nil) != wantOK || (listErr == nil) != wantOK {
+			t.Errorf("%d words: launch = %v, list = %v", count, launchErr, listErr)
 		}
 	}
 }

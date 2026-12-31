@@ -383,8 +383,8 @@ func validateIntentInput(i Intent) error {
 	if err := validateIntentTerminal(i); err != nil {
 		return err
 	}
-	if len(i.Command) == 0 || len(i.Command) > 1024 || i.Command[0] == "" {
-		return fmt.Errorf("execution: require 1 to 1024 command arguments")
+	if len(i.Command) == 0 || len(i.Command) > session.MaxExecutionArgs || i.Command[0] == "" {
+		return fmt.Errorf("execution: require 1 to %d command arguments", session.MaxExecutionArgs)
 	}
 	if len(i.Cwd) > 4096 || !filepath.IsAbs(i.Cwd) || filepath.Clean(i.Cwd) != i.Cwd {
 		return fmt.Errorf("execution: cwd must be an absolute clean target path")
