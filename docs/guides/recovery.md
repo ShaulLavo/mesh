@@ -99,7 +99,10 @@ recover them in the full picker. The compact window prompt excludes exited
 sessions and previous attempts with an existing replacement.
 
 Select a finished attempt and press `x` to forget it. Recovery does not delete the
-source record automatically. `mesh --window --take` considers detached workers
+source record automatically. After you forget a replacement, its interrupted source
+returns to the compact window prompt and recovery starts a fresh replacement. If the
+forgotten replacement had resumed an agent conversation, only `--shell` works on
+the source. `mesh --window --take` considers detached workers
 only and starts a fresh shell when none can be claimed.
 
 ## Check the saved directory

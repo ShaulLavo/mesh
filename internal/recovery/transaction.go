@@ -28,6 +28,10 @@ const (
 
 var ErrUncertain = errors.New("recovery: replacement launch is uncertain; retry to reconcile its reserved session")
 
+// ErrReplacementForgotten reports a conversation whose replacement session
+// ended and was forgotten.
+var ErrReplacementForgotten = errors.New("that session was forgotten")
+
 // Source contains process facts supplied by the worker adapter, never inferred
 // from a PID that another process could have reused.
 type Source struct {
@@ -147,17 +151,23 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	if request.Action == ActionAgent && record.Agent != nil && record.Agent.Lifecycle != agentresume.Closed && (source.State == "running" || source.State == "detached") {
 		return Result{SessionID: source.ID, Cwd: source.Cwd, Existing: true, State: source.State}, nil
 	}
-	claim, err := recoveryClaim(dir, cfg.HostID, request.SessionID, record, request.Action)
+	claim, err := recoveryClaim(ctx, cfg, dir, record, request)
 	if err != nil {
 		return Result{}, err
 	}
+	choice := retryChoice{source, record, request}
 	previous, err := readIntentNamed(dir, cfg.HostID, request.SessionID, claim)
 	if err == nil {
-		return resumeIntent(ctx, cfg, dir, previous, &retryChoice{source, record, request})
+		return resumeIntent(ctx, cfg, dir, previous, &choice)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
 	}
+	return reserveReplacement(ctx, cfg, dir, choice)
+}
+
+func reserveReplacement(ctx context.Context, cfg Config, dir string, choice retryChoice) (Result, error) {
+	source, record, request := choice.source, choice.record, choice.request
 	if !source.Published {
 		return Result{}, fmt.Errorf("session %s: %w", request.SessionID, ErrUncertain)
 	}
@@ -170,10 +180,10 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	}
 	ref, err := cfg.Runtime.Reserve(ctx)
 	if err != nil {
-		return Result{}, recoveryBoundaryError("transaction.go Recover", err)
+		return Result{}, recoveryBoundaryError("transaction.go reserveReplacement", err)
 	}
 	if err := ref.Validate(); err != nil {
-		return Result{}, recoveryBoundaryError("transaction.go Recover", err)
+		return Result{}, recoveryBoundaryError("transaction.go reserveReplacement", err)
 	}
 	if ref.Purpose != session.Recovery {
 		return Result{}, ErrUncertain
@@ -230,6 +240,9 @@ func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent, ret
 	if inspectErr != nil && !errors.Is(inspectErr, os.ErrNotExist) {
 		return Result{}, recoveryBoundaryError("transaction.go resumeIntent", inspectErr)
 	}
+	if inspectErr != nil && saved.Phase == "complete" {
+		return replaceForgotten(ctx, cfg, dir, saved, *retry)
+	}
 	var err error
 	saved, err = renewRecoveryIntent(ctx, cfg, dir, saved)
 	if err != nil {
@@ -242,6 +255,18 @@ func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent, ret
 		return Result{}, recoveryBoundaryError("transaction.go resumeIntent", err)
 	}
 	return dispatchIntent(ctx, cfg, dir, saved, retry)
+}
+
+// replaceForgotten answers for a source whose replacement ran and was then
+// forgotten, which Mesh allows only once a session has ended. An agent claim
+// stays spent: a later attempt may still hold its conversation, and the record
+// that led there went with the replacement.
+func replaceForgotten(ctx context.Context, cfg Config, dir string, saved intent, choice retryChoice) (Result, error) {
+	if saved.Launch.Agent != nil {
+		return Result{}, fmt.Errorf("session %s resumed its conversation in session %s: %w; run mesh recover %s --shell to open a shell in its saved directory",
+			saved.SourceID, saved.Launch.ID, ErrReplacementForgotten, saved.SourceID)
+	}
+	return reserveReplacement(ctx, cfg, dir, choice)
 }
 
 func dispatchIntent(ctx context.Context, cfg Config, dir string, saved intent, retry *retryChoice) (Result, error) {
@@ -476,10 +501,18 @@ func ReplacementID(dir, hostID, id string) (string, error) {
 		return standard, standardErr
 	}
 	agent, err := replacementForClaim(dir, hostID, id, agentIntentName(record.Agent.InvocationToken))
-	if err != nil || agent != "" {
-		return agent, err
+	if err != nil {
+		return "", err
 	}
-	return standard, standardErr
+	if agent == "" || standard != "" && sessionRemoved(filepath.Dir(dir), agent) {
+		return standard, standardErr
+	}
+	return agent, nil
+}
+
+func sessionRemoved(sessionsDir, id string) bool {
+	_, err := os.Lstat(filepath.Join(sessionsDir, id))
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func replacementForClaim(dir, hostID, id, claim string) (string, error) {
