@@ -42,7 +42,9 @@ func TestCaptureReaderProgressesWhileWriterIsSaturated(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = files.Close() }()
-	writer := &Capture{store: newStreamStore(files, b, "stdout")}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	writer := &Capture{store: newStreamStore(files, b, "stdout"), writeCtx: ctx}
 	if err := initializeStreams([]*streamStore{writer.store}); err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +66,8 @@ func TestCaptureReaderProgressesWhileWriterIsSaturated(t *testing.T) {
 	go func() { written <- saturate(writer, &commits) }()
 	for hang := time.Now().Add(time.Minute); commits.Load() < 3; time.Sleep(time.Millisecond) {
 		if time.Now().After(hang) {
+			cancel()
+			<-written
 			t.Fatal("writer never got busy")
 		}
 	}

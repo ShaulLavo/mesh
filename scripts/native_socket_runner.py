@@ -27,7 +27,7 @@ LINUX_TESTS = {
     "paths": ("TestSocketPathNativeBoundary",),
     "testenv": ("TestSocketScratchCanonicalizesCallerRoot", "TestSocketScratchRejectsLongOverrideAndUsesShortRoot"),
 }
-CLI_PARTITIONS = 4
+SUITE_PARTITIONS = 4
 CONCURRENCY = 4
 ALARM = "350s"
 
@@ -205,7 +205,9 @@ async def prepare(repo, binaries, env, packages, runtime_root=None, tests=None, 
         listing = await command((binary, "-test.list=.", f"-test.timeout={ALARM}"), cwd,
                                 isolated_environment(env, runtime_root / f"{name}-inventory"))
         selected_names = selected_tests(name, inventory(listing), tests)
-        groups = partition(selected_names, CLI_PARTITIONS if name == "cli" else 1)
+        # The full daemon suite can exhaust one test process's alarm. Linux selects only two cases.
+        split = name == "cli" or (name == "daemon" and tests is None)
+        groups = partition(selected_names, SUITE_PARTITIONS if split else 1)
         for index, group in enumerate(groups):
             required = remaining.intersection(group)
             remaining.difference_update(required)

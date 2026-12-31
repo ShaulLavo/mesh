@@ -1,9 +1,11 @@
 package worker
 
 import (
-	"github.com/shaul/mesh/internal/protocol"
 	"net"
+	"syscall"
 	"time"
+
+	"github.com/shaul/mesh/internal/protocol"
 )
 
 func (w *Worker) executionControl(conn net.Conn, req protocol.Control) {
@@ -15,7 +17,8 @@ func (w *Worker) executionControl(conn net.Conn, req protocol.Control) {
 		_ = protocol.NewWriter(conn).WriteControlMsg(response)
 		return
 	}
-	if req.Type == protocol.TypeExecutionKill {
+	kill := req.Type == protocol.TypeExecutionKill
+	if kill {
 		w.mu.Lock()
 		waiting := !w.finished
 		if waiting {
@@ -26,20 +29,13 @@ func (w *Worker) executionControl(conn net.Conn, req protocol.Control) {
 			defer w.killResponders.Done()
 		}
 	}
-	name := req.Signal
-	if req.Type == protocol.TypeExecutionKill {
-		name = "hup"
-		if w.pipe != nil {
-			w.pipe.cancelling.Store(true)
-		}
-	}
-	delivery, err := w.deliverSignal(req.Instance, name)
+	delivery, err := w.deliverProcessSignal(req.Instance, req.Signal, kill, syscall.Kill)
 	response.ExecutionDelivery = delivery
 	if err != nil {
 		response.Type = protocol.TypeError
 		response.Message = err.Error()
 	}
-	if err == nil && req.Type == protocol.TypeExecutionKill && delivery == "delivered" {
+	if err == nil && kill && delivery == deliverySent {
 		if w.pipe == nil {
 			w.kill()
 		} else {

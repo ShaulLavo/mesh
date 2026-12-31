@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -261,6 +262,9 @@ func TestExchangeRunRefusesAFullRunBudget(t *testing.T) {
 	failure := runTransportFailure(errRunPoolFull, host.ID, nil)
 	if failure.Envelope.Errors[0].Code != "resource.limit" {
 		t.Fatalf("full budget outcome = %+v", failure.Envelope.Errors)
+	}
+	if message := failure.Envelope.Errors[0].Message; !strings.Contains(message, "Retry when a slot is free") {
+		t.Fatalf("missing retry advice: %s", message)
 	}
 }
 

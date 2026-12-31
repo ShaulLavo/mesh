@@ -20,8 +20,7 @@ import (
 )
 
 type pipeExecution struct {
-	input      *pipeInput
-	cancelling atomic.Bool
+	input *pipeInput
 }
 
 type pipeReader struct {
@@ -326,7 +325,7 @@ func (w *Worker) finishPipe(attempt *execution.Attempt, readers []*pipeReader, s
 		return code, err
 	}
 	ended := time.Now().UTC()
-	result := execution.Result{Binding: *w.cfg.Execution, Termination: executionTermination(state, code), EndedAt: &ended, Capture: captureComplete}
+	result := execution.Result{Binding: *w.cfg.Execution, Termination: w.executionTermination(state, code), EndedAt: &ended, Capture: captureComplete}
 	finishPipeCaptures(readers, reasons, &result)
 	if err := attempt.Finish(result); err != nil {
 		return code, workerExecutionError("record pipe result", err)

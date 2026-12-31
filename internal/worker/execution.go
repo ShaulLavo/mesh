@@ -54,7 +54,16 @@ func prepareExecution(cfg Config) (*execution.Attempt, error) {
 	result, err := execution.StartAttempt(context.Background(), filepath.Dir(filepath.Dir(cfg.Dir)), *cfg.Execution, intent, cfg.Env)
 	return result, workerExecutionError("claim worker execution", err)
 }
-func executionTermination(state *os.ProcessState, code int) execution.Termination {
+
+func (w *Worker) executionTermination(state *os.ProcessState, code int) execution.Termination {
+	term := childTermination(state, code)
+	if w.killDelivered && (term.Code != nil || term.Signal != nil) {
+		term.Kind = execution.TerminationKilled
+	}
+	return term
+}
+
+func childTermination(state *os.ProcessState, code int) execution.Termination {
 	if state != nil {
 		if status, ok := state.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 			signal := int(status.Signal())
