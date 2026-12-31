@@ -65,6 +65,11 @@ Checking the plan against the code found two more:
    fails, for example on a full disk, the drop-in is gone while the cards still wake.
    With the files first this matters, because the next run can't find those cards.
 9. `allow` returns the note "waking is on now" together with an error from the card.
+10. Without `udevadm`, both the question for a card's file and the reload count as done.
+    `deny` then finds no other card, removes the drop-in and with it the record.
+11. The file of v0.1.374 is there, but the machine hasn't restarted since. udev still
+    names `99-default.link` for the card. If that card isn't in use, `deny` doesn't
+    find it and still says that waking is off now.
 
 ## Design
 
@@ -96,10 +101,18 @@ only case where a repeated run would find nothing left to repeat.
 
 **What a repeated run needs:** each of Mesh's drop-ins in `/etc/systemd/network`, with
 `magic` or `off`, the old `90-mesh-wake.link`, and the file that udev recorded for the
-card in use. udev's record then gives every card of these files.
+card in use. udev's record then gives every card of these files. For the old file,
+a card also counts when the file mentions its address (finding 11). That is a search
+for the address in the text, so several addresses in one line are no special case.
+
+**Without `udevadm`** there is no record to ask. If any of these files is there, `deny`
+stops before it changes anything (finding 10). Without such a file it turns off the
+card in use. `allow` stores nothing then and says that waking ends with the next
+restart.
 
 **Writing a drop-in** never leaves a moment without one (finding 8). The new text is
-complete in a temporary file first. Where nothing is, that file gets the name with
+complete and on the disk in a temporary file first. The last look at the other
+directories comes after that, right before the change. Where nothing is, that file gets the name with
 `RENAME_NOREPLACE`. Where Mesh's drop-in is, the two change places with
 `RENAME_EXCHANGE`, and Mesh compares what it got. If that isn't Mesh's, they change
 places again and the command stops. Removing keeps the way it has: move aside, compare,
@@ -128,16 +141,21 @@ with root rights looks and reports.
 
 `allow` keeps its order and sets the card to magic packets only, as main does. The card
 is read back before anything is said about it, whether or not the driver reported an
-error (finding 6). If the card isn't on then, the error says what was read, that the
-drop-in already says `magic`, and names `mesh wake deny` as the way back. The notes
-that say "waking is on now" are only returned when it is.
+error (finding 6). If the card isn't on then, the error says what was read. Only when
+this run left a drop-in with `magic`, which it doesn't on systemd 247, without an active
+file or beside a foreign one, the error also says so and names `mesh wake deny` as the
+way back. A failed reload gets the same words. The notes that say "waking is on now"
+are only returned when it is.
+
+What `deny` says about now names the cards it read back. When it found none, it says
+that, and not that waking is off.
 
 `Inspect` runs once, before the first change. The last `Inspect` of `Arm` and of
 `Disarm` goes away: every card was read back by then, and a failure there would report
 an error after all work was done.
 
-Finding 7 ends with the code that reads `MACAddress=`. Nothing copies or parses a
-`.link` file any more, and `Persisted` goes with it.
+Finding 7 ends with the code that compares the `MACAddress=` line. Nothing copies or
+parses a `.link` file any more, and `Persisted` goes with it.
 
 ### Threat model and non-goals
 
@@ -147,8 +165,11 @@ that can't be read; a full disk; a command that is stopped between two steps.
 
 Not covered: another process with root rights that works against Mesh; two wake
 commands at the same moment; a power cut before the disk has the new file; what other
-programs do to the card after boot. For a file saved in the instant between Mesh's
-exchange and its comparison, nothing is lost, but the command may have to run again.
+programs do to the card after boot. A file that someone saves in the instant before
+Mesh's exchange goes back to its place, and the command has to run again. If Mesh is
+also killed between those two system calls, that file stays beside it as
+`.mesh-wake-…`. This takes a save and a kill within microseconds of each other, so it
+gets no recovery of its own.
 
 ### Prior art
 
@@ -158,6 +179,10 @@ exchange and its comparison, nothing is lost, but the command may have to run ag
   `networkctl` can be missing where systemd-networkd is packaged on its own.
 - NetworkManager (`802-3-ethernet.wake-on-lan`) and TLP (`WOL_DISABLE`) hold the setting
   for their own users. Mesh can't rely on either being there.
+- Mesh's own file editing (`internal/daemon/files_write.go`) exchanges, compares and
+  puts back in the same way. The order of steps is taken from there. The code isn't
+  shared, because it carries the daemon's rules for open files and a fallback for file
+  systems without the exchange, which would be wrong here.
 - `ethtool -s` in a unit at boot is the common recipe. ADR 015 says why not.
 
 ## What can be kept
@@ -188,6 +213,10 @@ The tests with `linkMachine` stay, except where they expect a card to be put bac
   with `off` already stored, and an unreadable or looping drop-in directory without a
   card in use.
 - A full disk while `magic` becomes `off`: the drop-in still says `magic`.
+- `deny` without `udevadm` while a drop-in is there, then again with it.
+- `deny` on Wi-Fi with the file of v0.1.374, before the first restart.
+- `allow` with a card that doesn't stay on, with and without a stored drop-in: the
+  error mentions the drop-in only when it is there.
 - A driver that reports success and keeps the old value, and one that reports an error
   and has changed it, for both commands.
 - A card without wake support, and a driver error of a card that isn't Mesh's.
