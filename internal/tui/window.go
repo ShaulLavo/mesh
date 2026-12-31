@@ -66,7 +66,7 @@ func newWindowModel(ctx context.Context, input cli.WindowInput, now time.Time) w
 
 func (m *windowModel) selectAvailable() {
 	for index, current := range m.picker.currentHost().sessions {
-		if current.state == worker.StateRunning {
+		if current.state == worker.StateRunning || current.uncertain {
 			continue
 		}
 		m.picker.list.Select(index)
@@ -163,7 +163,7 @@ func (m *windowModel) choose() {
 		return
 	}
 	m.selection = &cli.WindowSelection{SessionID: current.id, Relaunch: current.state == worker.StateInterrupted}
-	if current.state == worker.StateRunning || m.picker.selectedSessionAttached() {
+	if current.state == worker.StateRunning || current.uncertain || m.picker.selectedSessionAttached() {
 		m.selection.FullPicker = true
 	}
 }
@@ -235,7 +235,7 @@ func (m windowModel) View() tea.View {
 	} else if _, current, ok := picker.currentSession(); ok {
 		if current.state == worker.StateInterrupted {
 			action = recoveryActionLabel(current)
-		} else if current.state == worker.StateRunning || picker.selectedSessionAttached() {
+		} else if current.state == worker.StateRunning || current.uncertain || picker.selectedSessionAttached() {
 			action = "open picker"
 		}
 	}

@@ -2641,16 +2641,6 @@
       "function": "application.shellInitCommand"
     },
     {
-      "key": "[\"golangci\",\"internal/cli/ssh.go\",\"gocognit\",\"func `(sshApplication).nextAttachment`\",\"sshApplication.nextAttachment\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",
-      "gate": "golangci",
-      "file": "internal/cli/ssh.go",
-      "rule": "gocognit",
-      "text": "func `(sshApplication).nextAttachment`",
-      "function": "sshApplication.nextAttachment"
-    },
-    {
       "key": "[\"golangci\",\"internal/cli/ssh.go\",\"gocognit\",\"func `(sshApplication).run`\",\"sshApplication.run\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave complex function. Phase 4 must split responsibilities while preserving lifecycle and error behavior.",

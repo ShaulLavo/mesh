@@ -48,10 +48,7 @@ func (a *application) runWindow(cmd *cobra.Command, take bool, detachKey string,
 		}
 		rows := windowSessionRows(local.Sessions)
 		if take {
-			for _, row := range rows {
-				if row.State != worker.StateDetached {
-					continue
-				}
+			for _, row := range resumableRows(local.Sessions) {
 				err := a.attachWindowSession(cmd, row.ID, detachKey, raw)
 				if errors.Is(err, ErrSessionAttached) || errors.Is(err, ErrAttachDetachedUnsupported) || errors.Is(err, ErrSessionUnavailable) {
 					continue
@@ -61,7 +58,7 @@ func (a *application) runWindow(cmd *cobra.Command, take bool, detachKey string,
 			return a.startWindowSession(cmd, detachKey, raw)
 		}
 		if !slices.ContainsFunc(rows, func(row protocol.SessionInfo) bool {
-			return row.State == worker.StateDetached || row.State == worker.StateInterrupted
+			return resumableRow(row) || row.State == worker.StateInterrupted
 		}) {
 			return a.startWindowSession(cmd, detachKey, raw)
 		}
@@ -156,6 +153,16 @@ func (a *application) legacyRelaunchSession(cmd *cobra.Command, resolved resolve
 	return a.attachResolved(cmd, resolvedSession{host: resolved.host, ifDetached: true, remote: protocol.SessionInfo{
 		ID: id, HostID: resolved.host.ID, State: worker.StateRunning,
 	}}, detachKey, raw, &initial)
+}
+
+// resumableRow reports a detached session whose worker can take a client. A row
+// with an unknown reason keeps its last live state after its worker is gone.
+func resumableRow(row protocol.SessionInfo) bool {
+	return row.State == worker.StateDetached && row.UnknownReason == ""
+}
+
+func resumableRows(rows []protocol.SessionInfo) []protocol.SessionInfo {
+	return slices.DeleteFunc(windowSessionRows(rows), func(row protocol.SessionInfo) bool { return !resumableRow(row) })
 }
 
 func windowSessionRows(source []protocol.SessionInfo) []protocol.SessionInfo {

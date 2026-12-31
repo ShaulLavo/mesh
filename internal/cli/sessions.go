@@ -195,7 +195,7 @@ func Latest() (Session, error) {
 		return Session{}, err
 	}
 	for _, s := range all {
-		if s.Liveness != LivenessGone && liveState(s.State()) {
+		if s.Liveness != LivenessGone && s.UnknownReason == "" && liveState(s.State()) {
 			return s, nil
 		}
 	}

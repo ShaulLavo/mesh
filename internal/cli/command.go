@@ -626,6 +626,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 				return a.attachPickerSession(cmd, resolvedSession{local: &current}, selection.TakeOver, detachKey, raw, containingIdentities)
 			}
 			selectionCatalog := catalog
+			var lookupErr error
 			if selection.HostID != "" {
 				refreshContext, cancel := context.WithTimeout(cmd.Context(), 2*defaultCatalogTimeout)
 				refreshed, refreshErr := refreshSessions(refreshContext, selection.HostID)
@@ -633,7 +634,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 				if refreshErr != nil {
 					return refreshErr
 				}
-				selectionCatalog = []HostSessions{refreshed}
+				selectionCatalog, lookupErr = []HostSessions{refreshed}, refreshed.Err
 			}
 			resolved, err := findCatalogSession(selectionCatalog, selection.SessionID, selection.HostID)
 			if err != nil {
@@ -642,7 +643,15 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			if selection.Relaunch {
 				return a.relaunchSession(cmd, resolved, detachKey, raw, selection.RecoveryAction)
 			}
-			return a.attachPickerSession(cmd, resolved, selection.TakeOver, detachKey, raw, containingIdentities)
+			if resolved.stale && remoteSessionEnded(resolved) && lookupErr != nil {
+				return lookupErr
+			}
+			changed, err := a.attachRemotePickerSession(cmd, resolved, selection.TakeOver, detachKey, raw, containingIdentities)
+			if !changed {
+				return err
+			}
+			openHostID, openSessionID = resolved.host.ID, resolved.remote.ID
+			continue
 		}
 		if selection.New && selection.Local {
 			if selection.HostID != local.Host.ID {
@@ -658,10 +667,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			if err != nil {
 				return err
 			}
-			for _, row := range windowSessionRows(refreshed.Sessions) {
-				if row.State != worker.StateDetached {
-					continue
-				}
+			for _, row := range resumableRows(refreshed.Sessions) {
 				resolved := resolvedSession{host: &refreshed.Host, remote: row}
 				if refreshed.Local {
 					current, err := Find(row.ID)
@@ -707,6 +713,23 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			},
 		)
 	}
+}
+
+// attachRemotePickerSession reports changed when the session now needs a takeover
+// or a recovery that the picker did not offer. The user chooses that on a live row.
+func (a *application) attachRemotePickerSession(cmd *cobra.Command, resolved resolvedSession, takeOver bool, detachKey string, raw bool, containing []protocol.SessionIdentity) (changed bool, err error) {
+	if !resolved.stale && remoteSessionEnded(resolved) {
+		return true, nil
+	}
+	err = a.attachPickerSession(cmd, resolved, takeOver, detachKey, raw, containing)
+	if errors.Is(err, ErrSessionAttached) || errors.Is(err, ErrSessionUnavailable) {
+		return true, nil
+	}
+	return false, err
+}
+
+func remoteSessionEnded(resolved resolvedSession) bool {
+	return resolved.remote.State == worker.StateInterrupted || resolved.remote.State == worker.StateExited
 }
 
 const pickerContainingSessionCaptureTimeout = 1500 * time.Millisecond
@@ -850,7 +873,7 @@ func (a *application) runHostWithContainment(
 			return rows[i].LastActiveAt().After(rows[j].LastActiveAt())
 		})
 		for _, row := range rows {
-			if row.State == string(storage.StateRunning) || row.State == string(storage.StateDetached) {
+			if liveState(row.State) && row.UnknownReason == "" {
 				containingSessions := containment(cmd.Context())
 				resolved := resolvedSession{host: &host, remote: row}
 				err := a.attachResolvedWithContainment(cmd, resolved, detachKey, raw, nil, containingSessions)
@@ -1668,6 +1691,9 @@ func (a *application) removeSession(cmd *cobra.Command, hosts []HostRecord, id s
 			return fmt.Errorf("session %s is still running; kill it before removing it", resolved.local.ID)
 		}
 		return forgetLocalSession(cmd.Context(), *resolved.local)
+	}
+	if resolved.remote.UnknownReason != "" {
+		return fmt.Errorf("session %s on %s is kept because it may still run: %s", resolved.remote.ID, HostLabel(*resolved.host), resolved.remote.UnknownReason)
 	}
 	if resolved.remote.State == string(storage.StateRunning) || resolved.remote.State == string(storage.StateDetached) {
 		return fmt.Errorf("session %s on %s is still %s; kill it before removing it", resolved.remote.ID, HostLabel(*resolved.host), resolved.remote.State)

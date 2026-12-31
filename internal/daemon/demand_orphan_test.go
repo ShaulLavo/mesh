@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/paths"
+	"github.com/shaul/mesh/internal/protocol"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/worker"
 )
@@ -99,7 +100,7 @@ func TestDiscoveryBlocksDamagedAndIncompleteSessions(t *testing.T) {
 }
 
 func TestDiscoveryBlocksUnpublishedKeyedJob(t *testing.T) {
-	l := labelledTestLifecycle(t, &lifecycleTestCatalog{}, nil)
+	l := executionCatalogLifecycle(t, &lifecycleTestCatalog{})
 	ref, err := worker.Reserve(l.sessionsDir, session.Execution)
 	if err != nil {
 		t.Fatal(err)
@@ -107,6 +108,62 @@ func TestDiscoveryBlocksUnpublishedKeyedJob(t *testing.T) {
 	dir := filepath.Join(l.sessionsDir, ref.ID)
 	ageSessionDirectory(t, dir)
 	requireDiscoveryBlocked(t, l)
+}
+
+func TestDiscoveryBlocksReservedKeyedJob(t *testing.T) {
+	l := executionCatalogLifecycle(t, &lifecycleTestCatalog{})
+	// Before dispatch, the launch outcome is also not_started.
+	id := reserveTerminalJob(t, l, busyJournalKey(l))
+	ageSessionDirectory(t, filepath.Join(l.sessionsDir, id))
+	requireDiscoveryBlocked(t, l)
+}
+
+func TestDiscoverySkipsKeyedJobThatNeverStarted(t *testing.T) {
+	f := newReservationFixture(t)
+	l := f.lifecycle
+	l.sessionsDir = filepath.Join(l.sessionsDir, "s")
+	t.Cleanup(l.closeExecution)
+	l.launch = func(cfg worker.LaunchConfig) (worker.Launched, error) {
+		requireDiscoveryBlocked(t, l)
+		cfg.Executable = "/bin/echo"
+		return l.launchDetached(cfg)
+	}
+	ctx := localServerContext(t.Context())
+	req := busyJournalJob(filepath.Join(filepath.Dir(l.sessionsDir), "missing"))
+	req.RequestKey, req.RequestID = "missing-cwd", "create"
+	reply, err := l.executionControl(ctx, req)
+	job := reply.ExecutionReceipt
+	if !errors.Is(err, os.ErrNotExist) || job == nil || job.Phase != executionTerminalPhase || job.LaunchOutcome != "not_started" {
+		t.Fatalf("missing working directory: receipt %+v, error %v", job, err)
+	}
+
+	dir := filepath.Join(l.sessionsDir, job.SessionID)
+	t.Run("conflicting worker socket", func(t *testing.T) {
+		listener, err := net.Listen("unix", paths.Socket(dir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = listener.Close() })
+		requireDiscoveryBlocked(t, l)
+	})
+
+	l.launch = f.launch
+	f.service.Listens = nil
+	f.sync(t)
+	if status := f.manager.Status(f.service.Name); status.State != protocol.DemandRunning || f.launches.Load() != 1 {
+		t.Errorf("new route: %+v, launches %d", status, f.launches.Load())
+	}
+	f.supervise(t)
+	if status := f.manager.Status(f.service.Name); status.State != protocol.DemandRunning || f.launches.Load() != 1 {
+		t.Errorf("after supervision: %+v, launches %d", status, f.launches.Load())
+	}
+	if _, err := os.Stat(paths.Log(dir)); err != nil {
+		t.Fatalf("failed launch log: %v", err)
+	}
+	replay, err := l.executionControl(ctx, req)
+	if r := replay.ExecutionReceipt; err != nil || r == nil || r.Instance != job.Instance || r.LaunchOutcome != "not_started" {
+		t.Fatalf("replayed job: %+v, error %v", r, err)
+	}
 }
 
 func TestDiscoveryRequiresMatchingReservationFromAnotherBoot(t *testing.T) {

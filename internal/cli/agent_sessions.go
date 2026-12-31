@@ -255,7 +255,7 @@ func afterAgentSessionCursor(row protocol.SessionInfo, cursor agentSessionCursor
 
 func (snapshot *agentSessionSnapshot) summary(observed agentSessionRow, detail bool, operation string) agentapi.SessionSummary {
 	row, facts := observed.info, observed.facts
-	value := agentapi.SessionSummary{ID: row.ID, HostID: row.HostID, Kind: "pty", State: row.State, Hibernated: facts.Hibernated, RecoveryPending: facts.RecoveryPending, Label: cleanAgentSessionText(facts.Label), CreatedAt: row.CreatedAt.UTC(), LastAttachedAt: agentSessionTime(row.LastAttachedAt), DetachedAt: agentSessionTime(facts.DetachedAt), ExitCode: cloneInt(row.ExitCode)}
+	value := agentapi.SessionSummary{ID: row.ID, HostID: row.HostID, Kind: "pty", State: row.State, UnknownReason: cleanAgentSessionText(row.UnknownReason), Hibernated: facts.Hibernated, RecoveryPending: facts.RecoveryPending, Label: cleanAgentSessionText(facts.Label), CreatedAt: row.CreatedAt.UTC(), LastAttachedAt: agentSessionTime(row.LastAttachedAt), DetachedAt: agentSessionTime(facts.DetachedAt), ExitCode: cloneInt(row.ExitCode)}
 	if !detail {
 		return value
 	}
