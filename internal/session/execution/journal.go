@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -27,6 +28,7 @@ type Journal struct {
 	maxActive        int
 	maintenanceAfter string
 	maintenanceMu    sync.Mutex
+	failedStarts     atomic.Uint64
 	// Context quotas: open contexts per owner and per host, retained in all.
 	contextOwnerLimit, contextHostLimit, contextRetainLimit int
 }
@@ -481,9 +483,33 @@ func (j *Journal) NotStarted(ctx context.Context, b Binding, reason string) (Rec
 	if r.Binding != b {
 		return Receipt{}, ErrUnknown
 	}
-	// The launcher can use this only when exec.Start proved no worker was created.
+	// A failed final sync may still have published the receipt. Signal after
+	// publication so a pending wait can check its own binding.
+	defer j.failedStarts.Add(1)
 	return j.terminal(r, Result{Binding: b, Termination: Termination{Kind: notStarted, Reason: reason}, Capture: CaptureNotRecorded})
 }
+
+// CheckLaunch checks a pending wait for a result saved only by the launcher.
+// Only this coordinator can still fail its own launches. Each wait starts
+// with seen at zero so a failure just after admission is observed too.
+func (j *Journal) CheckLaunch(ctx context.Context, admitted Receipt, seen *uint64) (Receipt, error) {
+	if admitted.Owner != j.owner || admitted.LaunchOutcome == outcomeStarted {
+		return admitted, nil
+	}
+	version := j.failedStarts.Load()
+	if version == *seen {
+		return admitted, nil
+	}
+	*seen = version
+	// An unrelated launch failure must not put this wait behind the journal
+	// lock. Only confirm a terminal record, and never return the unlocked read.
+	current, err := j.readRecord(admitted.Binding.RequestHash)
+	if err == nil && current.Phase != phaseTerminal {
+		return admitted, nil
+	}
+	return j.Peek(ctx, admitted.Binding)
+}
+
 func (j *Journal) snapshot(ctx context.Context, hash string) (Receipt, error) {
 	gate, err := j.lock(ctx)
 	if err != nil {
