@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +69,47 @@ func TestBoundExecutionLockTimeoutIsNotADenial(t *testing.T) {
 	got := control(local, protocol.TypeExecutionInspect, alice)
 	if got.ErrorCode != "" || got.ExecutionReceipt == nil || got.ExecutionReceipt.KillRequested {
 		t.Fatalf("owner after release = %+v (the busy kill must not have been recorded)", got)
+	}
+}
+
+// The worker can finish after admission while another request holds the journal.
+// A new wait still needs admission before it can learn anything about the job.
+func TestWaitKeepsItsAdmittedReceiptWhenTheJournalIsBusy(t *testing.T) {
+	l := executionCatalogLifecycle(t, &lifecycleTestCatalog{})
+	ctx := localServerContext(t.Context())
+	id := reserveTerminalJob(t, l, busyJournalKey(l))
+	instance := reservedInstance(t, l.sessionsDir, id)
+	req := protocol.Control{Type: protocol.TypeExecutionWait, RequestID: "wait", SessionID: id, Instance: instance, TimeoutMillis: 10000}
+	job, _, err := l.admitBoundExecution(ctx, req)
+	if err != nil || job.journal == nil {
+		t.Fatalf("admit wait: %v", err)
+	}
+	finishTerminalCapture(t, l, id, instance, "done")
+	release := holdJournalLock(t, filepath.Dir(l.sessionsDir))
+	_, err = l.actOnBoundExecution(ctx, req, job)
+	if err == nil {
+		t.Fatal("wait completed with the journal locked")
+	}
+	got := clientRequestError(req, err)
+	if got.ErrorCode != stateUnavailableCode || !reflect.DeepEqual(got.ExecutionReceipt, executionWireReceipt(job.receipt)) {
+		t.Errorf("admitted wait: code %q, receipt %+v", got.ErrorCode, got.ExecutionReceipt)
+	}
+
+	busy, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	_, err = l.boundExecutionControl(busy, req)
+	cancel()
+	release()
+	if err == nil {
+		t.Fatal("admitted a new wait with the journal locked")
+	}
+	got = clientRequestError(req, err)
+	if got.ErrorCode != stateUnavailableCode || got.ExecutionReceipt != nil {
+		t.Fatalf("new wait: code %q, receipt %+v", got.ErrorCode, got.ExecutionReceipt)
+	}
+	retry, err := l.boundExecutionControl(ctx, req)
+	r := retry.ExecutionReceipt
+	if err != nil || retry.ExecutionWait != executionWaitCompleted || r == nil || r.Instance != instance || r.Result == nil {
+		t.Fatalf("wait after release: %q, receipt %+v, error %v", retry.ExecutionWait, r, err)
 	}
 }
 
