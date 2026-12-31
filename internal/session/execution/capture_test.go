@@ -48,6 +48,24 @@ func TestCaptureExactIndependentPages(t *testing.T) {
 	}
 }
 
+func openTestCapture(t *testing.T, root string, b Binding, stream string) *Capture {
+	t.Helper()
+	c, err := OpenCapture(root, b, stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stopTestCaptures(c) })
+	return c
+}
+
+// Abort requests cancellation. Only done guarantees the writer has closed its files.
+func stopTestCaptures(captures ...*Capture) {
+	for _, c := range captures {
+		c.Abort()
+		<-c.done
+	}
+}
+
 func captureTestBinding(t *testing.T) (string, Binding) {
 	t.Helper()
 	root := t.TempDir()

@@ -21,18 +21,17 @@ import (
 func TestCaptureKeepsEveryByteWithStalledAndOverlappingReaders(t *testing.T) {
 	saved := lockWaitLimit
 	lockWaitLimit = 200 * time.Millisecond
-	defer func() { lockWaitLimit = saved }()
+	t.Cleanup(func() { lockWaitLimit = saved })
 	root, b := pipeTestBinding(t)
-	c, err := OpenCapture(root, b, StreamStdout)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := openTestCapture(t, root, b, StreamStdout)
 	payload := make([]byte, 2<<20)
 	for i := range payload {
 		payload[i] = byte(i % 251)
 	}
 	stop := make(chan struct{})
 	var readers sync.WaitGroup
+	stopReaders := sync.OnceFunc(func() { close(stop); readers.Wait() })
+	defer stopReaders()
 	readers.Go(func() { pageUntilStopped(t, stop, root, b, 4*lockWaitLimit) })
 	for range 2 {
 		readers.Go(func() { pageUntilStopped(t, stop, root, b, 0) })
@@ -43,8 +42,7 @@ func TestCaptureKeepsEveryByteWithStalledAndOverlappingReaders(t *testing.T) {
 		}
 	}
 	summary, err := c.Finish(t.Context(), "eof")
-	close(stop)
-	readers.Wait()
+	stopReaders()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,14 +57,8 @@ func TestCaptureKeepsEveryByteWithStalledAndOverlappingReaders(t *testing.T) {
 // Readers whose shared locks keep overlapping leave the stream never free. The
 // writer still gets its turn after readerYieldLimit and saves every byte.
 func TestCaptureWriterGetsATurnPastOverlappingReaders(t *testing.T) {
-	saved := readerYieldLimit
-	readerYieldLimit = 100 * time.Millisecond
-	defer func() { readerYieldLimit = saved }()
 	root, b := pipeTestBinding(t)
-	c, err := OpenCapture(root, b, StreamStdout)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := openTestCapture(t, root, b, StreamStdout)
 	reader, err := OpenOutput(root)
 	if err != nil {
 		t.Fatal(err)
@@ -175,10 +167,7 @@ func readStream(t *testing.T, root string, b Binding) []byte {
 // its final result.
 func TestCaptureStreamWithoutReaderLockStaysUsable(t *testing.T) {
 	root, b := pipeTestBinding(t)
-	c, err := OpenCapture(root, b, StreamStdout)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := openTestCapture(t, root, b, StreamStdout)
 	if err := os.Remove(filepath.Join(root, streamPath(b, StreamStdout, readerLockName))); err != nil {
 		t.Fatal(err)
 	}

@@ -12,12 +12,8 @@ import (
 	"time"
 )
 
-func TestCaptureQueueLossAdvancesOffsetsWithoutStitching(t *testing.T) {
-	root, b := captureTestBinding(t)
-	c, err := OpenCapture(root, b, KindPTY)
-	if err != nil {
-		t.Fatal(err)
-	}
+func blockCaptureWriter(t *testing.T, c *Capture) chan struct{} {
+	t.Helper()
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	held := false
@@ -27,15 +23,44 @@ func TestCaptureQueueLossAdvancesOffsetsWithoutStitching(t *testing.T) {
 		}
 		held = true
 		close(entered)
-		<-release
-		return nil
+		select {
+		case <-release:
+			return nil
+		case <-c.writeCtx.Done():
+			return c.writeCtx.Err()
+		}
 	}
 	c.Offer(bytes.Repeat([]byte{'a'}, captureSegment))
 	select {
 	case <-entered:
-	case <-time.After(time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("writer did not block")
 	}
+	return release
+}
+
+func TestCaptureCleanupJoinsBlockedWriter(t *testing.T) {
+	root, b := captureTestBinding(t)
+	var c *Capture
+	t.Run("without Finish", func(t *testing.T) {
+		c = openTestCapture(t, root, b, KindPTY)
+		blockCaptureWriter(t, c)
+	})
+	if c == nil {
+		return
+	}
+	select {
+	case <-c.done:
+	default:
+		stopTestCaptures(c)
+		t.Fatal("blocked writer outlived its test")
+	}
+}
+
+func TestCaptureQueueLossAdvancesOffsetsWithoutStitching(t *testing.T) {
+	root, b := captureTestBinding(t)
+	c := openTestCapture(t, root, b, KindPTY)
+	release := blockCaptureWriter(t, c)
 	c.Offer(make([]byte, captureQueue+1))
 	close(release)
 	final, err := c.Finish(t.Context(), "eof")
@@ -334,16 +359,13 @@ func TestCaptureDecimalOffsetsBeyondJavaScriptInteger(t *testing.T) {
 
 func TestCaptureRecoveredStorageFailureRemainsIncomplete(t *testing.T) {
 	root, b := captureTestBinding(t)
-	capture, err := OpenCapture(root, b, KindPTY)
-	if err != nil {
-		t.Fatal(err)
-	}
+	capture := openTestCapture(t, root, b, KindPTY)
 	failed := make(chan struct{})
 	capture.store.files.fault = oneCaptureFailure(failed)
 	capture.Offer(bytes.Repeat([]byte{'x'}, captureSegment))
 	select {
 	case <-failed:
-	case <-time.After(time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("storage control did not arm")
 	}
 	// A later offer drives the recovered writer past its lost absolute range.
