@@ -229,7 +229,7 @@ func Receive(ctx context.Context, archive *os.File, info Info, destination strin
 		return err
 	}
 
-	parent, target, destinationExists, err := resolveDestination(destination, info.Name)
+	parent, target, destinationExists, err := resolveDestination(destination, info)
 	if err != nil {
 		return err
 	}
@@ -256,7 +256,7 @@ func Receive(ctx context.Context, archive *os.File, info Info, destination strin
 	return publishFile(ctx, stage, target, destinationExists, modes["."])
 }
 
-func resolveDestination(destination, name string) (string, string, bool, error) {
+func resolveDestination(destination string, source Info) (string, string, bool, error) {
 	abs, err := filepath.Abs(destination)
 	if err != nil {
 		return "", "", false, fmt.Errorf("transfer destination path: %w", err)
@@ -275,13 +275,13 @@ func resolveDestination(destination, name string) (string, string, bool, error) 
 	if err != nil {
 		return "", "", false, err
 	}
-	if stat == nil {
-		return parent, filepath.Join(parent, target), false, nil
+	if stat == nil || !stat.IsDir() {
+		if !source.Directory && strings.HasSuffix(destination, string(filepath.Separator)) {
+			return "", "", false, fmt.Errorf("transfer destination %s must be an existing directory", destination)
+		}
+		return parent, filepath.Join(parent, target), stat != nil, nil
 	}
-	if !stat.IsDir() {
-		return parent, filepath.Join(parent, target), true, nil
-	}
-	target = filepath.Join(target, name)
+	target = filepath.Join(target, source.Name)
 	stat, err = inspectDestination(root, target)
 	if err != nil {
 		return "", "", false, err
