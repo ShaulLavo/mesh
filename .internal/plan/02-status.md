@@ -383,6 +383,10 @@ plan 14's binary rollout.
 Approved for later: [15: preview a worktree from a link](15-worktree-previews.md).
 It starts when the owner says Fregat has left its greenfield phase.
 
+Approved for after the next release:
+[18: keep a network card's name when waking is stored](18-wake-setting-files.md).
+On Linux, a second `mesh wake allow` can rename the card at the next restart.
+
 - Read `CLAUDE.md` and `docs/plan/01-decisions.md` first.
 - All integration scripts must still pass. Add one if you add behaviour worth
   protecting.

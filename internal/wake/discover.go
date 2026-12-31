@@ -54,7 +54,7 @@ func discoverNIC(ctx context.Context, wiredOnly bool) (NIC, error) {
 	}
 	nic := NIC{MAC: iface.HardwareAddr.String(), Address: address.String(), Prefix: prefix.String(), GatewayMAC: mac}
 	if err := validateNIC(nic); err != nil {
-		return NIC{}, err
+		return NIC{}, errors.Join(ErrUnsupportedNIC, err)
 	}
 	return nic, nil
 }
@@ -75,7 +75,11 @@ func interfaceAddress(iface *net.Interface, gateway netip.Addr) (netip.Addr, net
 }
 
 func runCommand(ctx context.Context, command string, args ...string) ([]byte, error) {
-	commandCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	return runCommandWithin(ctx, 2*time.Second, command, args...)
+}
+
+func runCommandWithin(ctx context.Context, limit time.Duration, command string, args ...string) ([]byte, error) {
+	commandCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := exec.CommandContext(commandCtx, command, args...) //nolint:gosec // platform callers select fixed network utilities; network values remain separate arguments
 	output := &commandOutput{}
@@ -84,7 +88,7 @@ func runCommand(ctx context.Context, command string, args ...string) ([]byte, er
 	cmd.WaitDelay = 100 * time.Millisecond
 	err := cmd.Run()
 	if commandCtx.Err() != nil {
-		return nil, commandCtx.Err()
+		return nil, fmt.Errorf("run %s: %w", command, commandCtx.Err())
 	}
 	if output.overflow {
 		return nil, errors.New("wake discovery command output exceeds 64 KiB")

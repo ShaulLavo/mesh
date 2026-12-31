@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,18 +19,36 @@ import (
 
 const wakeArmTimeout = 20 * time.Second
 
+// discoverWiredCard is a variable so tests don't depend on the machine's network.
+var discoverWiredCard = wake.Discover
+
 // armWake configures this host's own NIC, reporting whether a wired interface
 // was found at all. Wake permission is only ever granted for hardware it has
 // armed, so that a grant cannot promise more than the machine will do.
 func armWake(ctx context.Context, output io.Writer, arm bool) (wake.ArmState, bool, error) {
-	nic, err := wake.Discover(ctx)
-	if err != nil {
-		// No wired NIC. The daemon reaches the same conclusion and says so;
-		// there is nothing to arm and nothing to warn about.
-		return wake.ArmState{}, false, nil
+	nic, err := discoverWiredCard(ctx)
+	if err == nil {
+		state, err := armNIC(ctx, output, nic.MAC, arm)
+		return state, true, err
 	}
-	state, err := armNIC(ctx, output, nic.MAC, arm)
-	return state, true, err
+	// No wired card in use is an answer, not an error. The daemon comes to the
+	// same one and says so.
+	err = fmt.Errorf("look for the wired network card: %w", err)
+	if errors.Is(err, wake.ErrNoLAN) || errors.Is(err, wake.ErrUnsupportedNIC) {
+		err = nil
+	}
+	if arm {
+		return wake.ArmState{}, false, err
+	}
+	if !wake.LeftSettings() {
+		if err != nil {
+			return wake.ArmState{}, false, err
+		}
+		return wake.ArmState{Notes: []string{wake.NoCardNote}}, false, nil
+	}
+	// The wired card isn't in use now, but would wake again once it is.
+	state, leftErr := armNIC(ctx, output, "", false)
+	return state, false, errors.Join(err, leftErr)
 }
 
 // armNIC runs the one step that needs root. The kernel gates ethtool wake state
@@ -54,7 +73,8 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 	if arm {
 		verb = "arm"
 	}
-	if _, err := fmt.Fprintf(output, "Configuring wake on %s needs root.\n", mac); err != nil {
+	target := cmp.Or(mac, "this machine")
+	if _, err := fmt.Fprintf(output, "Configuring wake on %s needs root.\n", target); err != nil {
 		return wake.ArmState{}, err
 	}
 	stdout := &bytes.Buffer{}
@@ -63,7 +83,7 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 	command.Stdout = stdout
 	command.Stderr = output
 	if err := command.Run(); err != nil {
-		return wake.ArmState{}, fmt.Errorf("%s wake on %s: %w", verb, mac, err)
+		return wake.ArmState{}, fmt.Errorf("%s wake on %s: %w", verb, target, err)
 	}
 	var state wake.ArmState
 	if err := json.Unmarshal(stdout.Bytes(), &state); err != nil {
@@ -85,39 +105,45 @@ func armWakeCommand(arm bool) *cobra.Command {
 	command := &cobra.Command{
 		Use: verb, Short: short, Args: cobra.NoArgs, Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if mac == "" {
+			if arm && mac == "" {
 				return errors.New("--mac is required")
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), wakeArmTimeout)
 			defer cancel()
 			state, err := configure(ctx, mac)
 			if err != nil {
-				return err
+				return errors.Join(printWakeNotes(cmd.ErrOrStderr(), state), err)
 			}
 			if emitJSON {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t persisted=%t\n", state.Device, state.Armed, state.Persisted)
-			return err
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s armed=%t\n", state.Device, state.Armed); err != nil {
+				return fmt.Errorf("print wake state: %w", err)
+			}
+			return printWakeNotes(cmd.ErrOrStderr(), state)
 		},
 	}
-	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure")
+	command.Flags().StringVar(&mac, "mac", "", "MAC address of the wired interface to configure; without it, disarm only takes back what Mesh stored for restarts")
 	command.Flags().BoolVar(&emitJSON, "json", false, "Print the resulting NIC state as JSON")
 	return command
+}
+
+func printWakeNotes(output io.Writer, state wake.ArmState) error {
+	for _, note := range state.Notes {
+		if _, err := fmt.Fprintf(output, "%s\n", note); err != nil {
+			return fmt.Errorf("print wake state: %w", err)
+		}
+	}
+	return nil
 }
 
 // describeWakeState reports anything left between an armed NIC and a machine
 // that actually wakes, rather than leaving it to be found out at 2am.
 func describeWakeState(output io.Writer, state wake.ArmState) error {
-	if !state.Persisted {
-		if _, err := fmt.Fprintf(output, "Warning: wake on %s is set for this boot only; it was not made persistent.\n", state.Device); err != nil {
-			return err
-		}
-	}
 	if state.Firmware == "disabled" {
 		if _, err := fmt.Fprintf(output, "Warning: firmware lists %s as a disabled wake source, so this host ignores the packet once it sleeps.\nEnable Wake on LAN (often \"Power On By PCI-E\") in the BIOS setup.\n", state.Device); err != nil {
 			return err
 		}
 	}
-	return nil
+	return printWakeNotes(output, state)
 }
