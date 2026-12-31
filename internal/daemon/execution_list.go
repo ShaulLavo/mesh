@@ -78,11 +78,10 @@ func (l *lifecycle) observeListedExecution(ctx context.Context, r execution.Rece
 }
 
 func settleUnreachableListedExecution(ctx context.Context, r execution.Receipt, observe execution.ListObservation) (execution.Receipt, error) {
-	if r.Binding.Mode() != execution.KindPTY {
-		current, err := observe.Settle(ctx)
-		if err != nil || current.Phase == executionTerminalPhase {
-			return current, executionBoundaryError("settle listed execution", err)
-		}
+	// Either kind of worker can finish between the receipt read and the probe.
+	current, err := observe.Settle(ctx)
+	if err != nil || current.Phase == executionTerminalPhase {
+		return current, executionBoundaryError("settle listed execution", err)
 	}
 	return unconfirmedListedExecution(r), nil
 }
