@@ -50,7 +50,7 @@ func (a *application) recoverCommand() *cobra.Command {
 	cmd.MarkFlagsMutuallyExclusive("shell", "command", "agent")
 	cmd.Flags().BoolVar(&raw, "raw", false, "attach without changing terminal mode")
 	cmd.Flags().BoolVar(&takeover, "takeover", false, "take over if the recovered session is already attached")
-	cmd.Flags().StringVar(&detachKey, "detach-key", "ctrl+]", "key that detaches from the session")
+	cmd.Flags().StringVar(&detachKey, "detach-key", "", "key that detaches, such as ctrl+] or none")
 	return cmd
 }
 
@@ -211,6 +211,12 @@ func recoveredSession(source resolvedSession, result recovery.Result) (resolvedS
 	state := result.State
 	if state == "" {
 		state = worker.StateRunning
+	}
+	if result.SessionID == source.remote.ID {
+		// The same session keeps its creation time, which the terminal binding
+		// needs to recognize a later session under this ID.
+		source.remote.State = state
+		return source, nil
 	}
 	return resolvedSession{host: source.host, remote: protocol.SessionInfo{
 		ID: result.SessionID, HostID: source.host.ID, State: state,

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,6 +135,54 @@ func TestAttachmentAdvertisesDynamicKeysOnlyWhenItCanForwardThem(t *testing.T) {
 			client.stop()
 		})
 	}
+}
+
+// Every command that attaches must leave the keys to the innermost session until
+// the user names one, or the worker refuses the return to a nested session.
+func TestAttachCommandsKeepNestedKeysUntilOneIsNamed(t *testing.T) {
+	nested := protocol.Control{NestingSupported: true, Nested: []protocol.SessionIdentity{{HostID: "host-b", SessionID: "BBBB"}}}
+	for _, name := range []string{"", "local", "attach", "back", "recover"} {
+		for _, test := range []struct {
+			name      string
+			args      []string
+			supported bool
+			claimed   []byte
+		}{
+			{name: "unset", supported: true, claimed: []byte{DefaultLeaveKey}},
+			{name: "default key named", args: []string{"--detach-key", "ctrl+]"}, claimed: []byte{DefaultDetachKey, DefaultLeaveKey}},
+			{name: "other key named", args: []string{"--detach-key", "ctrl+a"}, supported: true, claimed: []byte{0x01, DefaultLeaveKey}},
+		} {
+			t.Run(name+"/"+test.name, func(t *testing.T) {
+				keys := commandAttachmentKeys(t, name, test.args)
+				if keys.dynamic != test.supported {
+					t.Errorf("nesting supported = %t, want %t", keys.dynamic, test.supported)
+				}
+				if err := keys.update(nested); err != nil {
+					t.Fatal(err)
+				}
+				if got := keys.claimed(); !bytes.Equal(got, test.claimed) {
+					t.Errorf("claimed keys = %x, want %x", got, test.claimed)
+				}
+			})
+		}
+	}
+}
+
+func commandAttachmentKeys(t *testing.T, name string, args []string) *attachmentKeys {
+	t.Helper()
+	command, _, err := NewCommand(Dependencies{}).Find(strings.Fields(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := command.ParseFlags(args); err != nil {
+		t.Fatal(err)
+	}
+	app := application{}
+	options, err := app.attachmentOptions(command, command.Flag("detach-key").Value.String(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newAttachmentKeys(options, 0, false, false)
 }
 
 func TestNestingCapabilityFollowsTheEntireUpstreamChain(t *testing.T) {

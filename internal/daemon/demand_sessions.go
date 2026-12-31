@@ -210,7 +210,7 @@ func (l *lifecycle) findLabelled(ctx context.Context, label string) (labelledSes
 		if err := ctx.Err(); err != nil {
 			return found, false, fmt.Errorf("daemon: discover labelled session: %w", err)
 		}
-		candidate, err := l.labelledCandidate(entry, label)
+		candidate, err := l.labelledCandidate(ctx, entry, label)
 		if err != nil {
 			return found, false, err
 		}
@@ -225,7 +225,7 @@ func (l *lifecycle) findLabelled(ctx context.Context, label string) (labelledSes
 	return found, found.ID != "", nil
 }
 
-func (l *lifecycle) labelledCandidate(entry os.DirEntry, label string) (labelledSession, error) {
+func (l *lifecycle) labelledCandidate(ctx context.Context, entry os.DirEntry, label string) (labelledSession, error) {
 	id := entry.Name()
 	if !isCanonicalSessionID(id) {
 		return labelledSession{}, nil
@@ -233,7 +233,7 @@ func (l *lifecycle) labelledCandidate(entry os.DirEntry, label string) (labelled
 	dir := filepath.Join(l.sessionsDir, id)
 	meta, err := worker.ReadMeta(dir)
 	if err != nil {
-		return l.unpublishedCandidate(dir, id, err)
+		return l.unpublishedCandidate(ctx, dir, id, err)
 	}
 	if meta.ID != id {
 		return labelledSession{}, fmt.Errorf("session %s has mismatched metadata", id)
@@ -247,12 +247,12 @@ func (l *lifecycle) labelledCandidate(entry os.DirEntry, label string) (labelled
 	return labelledSession{ID: id, Reference: meta.Reservation, Command: meta.Command, Cwd: meta.Cwd}, nil
 }
 
-func (l *lifecycle) unpublishedCandidate(dir, id string, cause error) (labelledSession, error) {
+func (l *lifecycle) unpublishedCandidate(ctx context.Context, dir, id string, cause error) (labelledSession, error) {
 	ref, reserved := worker.ReservedAllocation(dir)
 	if reserved && knownOtherBoot(ref.BootID) {
 		return labelledSession{}, nil
 	}
-	if errors.Is(cause, os.ErrNotExist) && l.abandonedAllocation(id, ref, reserved) {
+	if errors.Is(cause, os.ErrNotExist) && l.abandonedAllocation(ctx, id, ref, reserved) {
 		return labelledSession{}, nil
 	}
 	return labelledSession{}, fmt.Errorf("session %s has unreadable metadata; Mesh cannot rule out a running service: %w", id, cause)
@@ -262,14 +262,40 @@ func knownOtherBoot(boot string) bool {
 	return boot != "" && worker.BootID() != "" && boot != worker.BootID()
 }
 
-// abandonedAllocation reports a directory no worker was started for and none
-// will be. A keyed job's reservation is its receipt and is never abandoned.
-func (l *lifecycle) abandonedAllocation(id string, ref session.Reservation, reserved bool) bool {
+// abandonedAllocation reports a directory where no command started or can still start.
+func (l *lifecycle) abandonedAllocation(ctx context.Context, id string, ref session.Reservation, reserved bool) bool {
 	if !reserved {
 		return l.abandonedLaunchDir(id, isLaunchRemnant)
 	}
+	if ref.Purpose.IsExecution() {
+		return l.executionNeverStarted(ctx, ref)
+	}
 	return ref.Purpose == session.Managed && l.abandonedLaunchDir(id, func(fs.DirEntry) bool { return true }) &&
 		worker.NeverLaunched(l.sessionsDir, ref)
+}
+
+// Failed keyed launches keep their reservation and log. Even a job still
+// awaiting dispatch says not_started, so require the exact terminal result.
+func (l *lifecycle) executionNeverStarted(ctx context.Context, ref session.Reservation) bool {
+	const notStarted = "not_started"
+	const pending = "pending"
+	journal, err := l.executionJournal()
+	if err != nil {
+		return false
+	}
+	b, err := l.executionOutput.Binding(ref.ID, ref.Instance, string(l.host.ID))
+	if err != nil || b.Reservation != ref {
+		return false
+	}
+	r, err := journal.Peek(ctx, b)
+	if err != nil || r.Phase != executionTerminalPhase || r.Publication != pending {
+		return false
+	}
+	if r.LaunchOutcome != notStarted || r.Result.Termination.Kind != notStarted {
+		return false
+	}
+	_, err = os.Lstat(paths.Socket(filepath.Join(l.sessionsDir, ref.ID)))
+	return errors.Is(err, os.ErrNotExist)
 }
 
 // Reserve can leave a barrier and staged files before publishing the
