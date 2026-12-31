@@ -212,6 +212,12 @@ func recoveredSession(source resolvedSession, result recovery.Result) (resolvedS
 	if state == "" {
 		state = worker.StateRunning
 	}
+	if result.SessionID == source.remote.ID {
+		// The same session keeps its creation time, which the terminal binding
+		// needs to recognize a later session under this ID.
+		source.remote.State = state
+		return source, nil
+	}
 	return resolvedSession{host: source.host, remote: protocol.SessionInfo{
 		ID: result.SessionID, HostID: source.host.ID, State: state,
 	}}, nil
