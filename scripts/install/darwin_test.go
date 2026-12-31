@@ -202,6 +202,7 @@ print)
         exit 1
         ;;
     gui/*)
+        [ ! -f "$LAUNCHCTL_FIXTURE/logged-out" ] || LAUNCHCTL_MODE=no-login
         case "$LAUNCHCTL_MODE" in
         no-login) exit 112 ;;
         root) exit 125 ;;

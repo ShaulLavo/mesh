@@ -79,6 +79,12 @@ gui_login_missing() {
 	login_problem="nobody is logged in as $(id -un) on this Mac's screen, and Mesh runs only during such a login; log in there and install again as that user, without sudo (Mesh was not changed)"
 }
 
+check_service_login() {
+	if [ "$target_os" = darwin ] && [ "${MESH_SKIP_SERVICE:-0}" != 1 ] && gui_login_missing; then
+		fail "$login_problem"
+	fi
+}
+
 resolve_version() {
 	if [ -n "${MESH_VERSION:-}" ]; then
 		version=$MESH_VERSION
@@ -156,9 +162,7 @@ render_service() {
 
 [ -n "${HOME:-}" ] || fail "HOME is not set"
 detect_target
-if [ "$target_os" = darwin ] && [ "${MESH_SKIP_SERVICE:-0}" != 1 ] && gui_login_missing; then
-	fail "$login_problem"
-fi
+check_service_login
 need awk
 need cmp
 need curl
@@ -233,6 +237,10 @@ if [ "${MESH_SKIP_SERVICE:-0}" != 1 ]; then
 	rendered_service=$work_dir/rendered-service
 	render_service "$service_template" "$rendered_service"
 fi
+
+# The login can end during confirmation or download. Check before install-locked
+# can create the binary directory or its lock file.
+check_service_login
 
 # Pass the verified archive's executable the installer body on stdin so it can
 # keep the kernel lock in the shell through activation.

@@ -98,15 +98,46 @@ func TestDarwinInstallersChangeNothingWithoutLogin(t *testing.T) {
 	} {
 		for _, home := range []string{"empty", "existing"} {
 			t.Run("embedded/"+user.name+"/"+home, func(t *testing.T) {
-				output := refuseWithoutLogin(t, user, home, func(f installerDefaultsFixture) (string, error) { return f.run(t, false) })
+				output := refuseWithoutLogin(t, user, home, 1, func(f installerDefaultsFixture) (string, error) { return f.run(t, false) })
 				if !strings.Contains(output, "MESH_BOOTSTRAP_ERROR=no_gui_login\n") {
 					t.Fatalf("no error code for mesh add:\n%s", output)
 				}
 			})
 			t.Run("root/"+user.name+"/"+home, func(t *testing.T) {
-				refuseWithoutLogin(t, user, home, func(f installerDefaultsFixture) (string, error) { return f.runRootBeforeDownload(t) })
+				refuseWithoutLogin(t, user, home, 1, func(f installerDefaultsFixture) (string, error) { return f.runRootBeforeDownload(t) })
 			})
 		}
+	}
+}
+
+func TestRootDarwinInstallerRechecksLoginAfterDownload(t *testing.T) {
+	user := fixtureUser{name: "fixture", uid: "501", launchctlMode: "bootstrap-fails"}
+	for _, home := range []string{"empty", "existing"} {
+		refuseWithoutLogin(t, user, home, 2, func(f installerDefaultsFixture) (string, error) {
+			f.write(t, filepath.Join(f.tools, "cp"), `#!/bin/sh
+set -eu
+/bin/cp "$@"
+case "$1" in
+  *.tar.gz) : >"$LAUNCHCTL_FIXTURE/logged-out" ;;
+esac
+`)
+			return f.runRoot(t, false, false)
+		})
+	}
+}
+
+func TestRootDarwinClientOnlyInstallerNeedsNoLogin(t *testing.T) {
+	f := newInstallerDefaultsFixture(t, "darwin")
+	launchd := f.loadDarwinJob(t, "no-login", 0, 0)
+	if output, err := f.runRoot(t, false, true); err != nil {
+		t.Fatalf("client-only install: %v\n%s", err, output)
+	}
+	if _, err := os.Stat(filepath.Join(f.home, ".local", "bin", "mesh")); err != nil {
+		t.Fatalf("missing client: %v", err)
+	}
+	checkNoPendingActivation(t, f)
+	if _, err := os.Stat(filepath.Join(launchd, "calls")); !os.IsNotExist(err) {
+		t.Fatalf("client-only install reached launchctl: %v", err)
 	}
 }
 
@@ -125,7 +156,7 @@ type fixtureUser struct{ name, uid, launchctlMode string }
 
 // refuseWithoutLogin runs an installer for a user without a login on the screen
 // and compares the whole home folder. It returns the installer's output.
-func refuseWithoutLogin(t *testing.T, user fixtureUser, home string, install func(installerDefaultsFixture) (string, error)) string {
+func refuseWithoutLogin(t *testing.T, user fixtureUser, home string, wantChecks int, install func(installerDefaultsFixture) (string, error)) string {
 	t.Helper()
 	f := newInstallerDefaultsFixture(t, "darwin")
 	f.writeHome(t, home)
@@ -134,14 +165,15 @@ func refuseWithoutLogin(t *testing.T, user fixtureUser, home string, install fun
 	before := foldertest.Snapshot(t, f.home)
 	output, err := install(f)
 	if err == nil || !strings.Contains(output, "nobody is logged in as "+user.name+" on this Mac's screen") {
-		t.Fatalf("want a refusal that names the missing login; got %v\n%s", err, output)
+		t.Errorf("want a refusal that names the missing login; got %v\n%s", err, output)
 	}
 	calls, err := os.ReadFile(filepath.Join(launchd, "calls")) //nolint:gosec // fixture call log beneath t.TempDir
-	if err != nil || string(calls) != "print gui/"+user.uid+"\n" {
-		t.Fatalf("launchctl calls = %q, %v; want only the login check", calls, err)
+	want := strings.Repeat("print gui/"+user.uid+"\n", wantChecks)
+	if err != nil || string(calls) != want {
+		t.Errorf("launchctl calls = %q, %v; want %q", calls, err, want)
 	}
 	if after := foldertest.Snapshot(t, f.home); after != before {
-		t.Fatalf("the refused installation changed the home folder:\n%s\nbefore:\n%s", after, before)
+		t.Errorf("the refused installation changed the home folder:\n%s\nbefore:\n%s", after, before)
 	}
 	return output
 }
