@@ -47,7 +47,7 @@ func renderErrors(b *strings.Builder, errs []agentapi.Error) {
 			b.WriteByte('\n')
 		}
 		fmt.Fprintf(b, "[%s] %s", item.Code, escapeControlText(item.Message))
-		if hint := nextActionHints[item.Code]; hint != "" {
+		if hint := nextActionHints[item.Code]; hint != "" && (item.Code != agentapi.ResourceLimit || item.Operation == RunOperation) {
 			b.WriteString(" Next: " + hint)
 		}
 	}

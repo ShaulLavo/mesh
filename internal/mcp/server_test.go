@@ -802,3 +802,13 @@ func waitClosed(t *testing.T, ch <-chan struct{}, message string) {
 		t.Fatal(message)
 	}
 }
+
+func TestSessionLimitHint(t *testing.T) {
+	for _, operation := range []string{"sessions.list", RunOperation} {
+		diagnostic := agentapi.Fail(agentapi.ResourceLimit, operation, "7K3D", "limit reached").Err
+		text := renderOutcomeText(agentapi.Envelope{Operation: operation, Errors: []agentapi.Error{diagnostic}}, operation == RunOperation)
+		if !strings.Contains(text, diagnostic.Message) || strings.Contains(text, "concurrent runs") != (operation == RunOperation) {
+			t.Errorf("unexpected advice for %s: %s", operation, text)
+		}
+	}
+}
