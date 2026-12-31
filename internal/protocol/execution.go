@@ -236,7 +236,7 @@ func validateExecutionListField(name string, raw json.RawMessage) error {
 }
 func executionArguments(raw []byte) error {
 	var args []json.RawMessage
-	if json.Unmarshal(raw, &args) != nil || args == nil || len(args) > 1024 {
+	if json.Unmarshal(raw, &args) != nil || args == nil || len(args) > session.MaxExecutionArgs {
 		return fmt.Errorf("execution: invalid command array")
 	}
 	for _, arg := range args {

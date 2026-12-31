@@ -249,8 +249,8 @@ func (c *mcpControls) ListSessions(ctx context.Context, req meshmcp.ListSessions
 		return failOutcome(agentSessionsList, target, agentError(err, agentSessionsList, host.ID, agentapi.HostUnreachable)), nil
 	}
 	options := agentSessionOptions{host: req.Host, all: req.All, detail: req.Detail, limit: req.Limit, page: req.Page}
-	page := agentSessionPage(host.ID, snapshot, options, cursor)
-	return meshmcp.CallOutcome{Envelope: envelopeWithOp(agentSessionsList, agentSessionEnvelope(page, snapshot.errors)), Target: target}, nil
+	page, diagnostics := agentSessionPage(host.ID, snapshot, options, cursor)
+	return meshmcp.CallOutcome{Envelope: envelopeWithOp(agentSessionsList, agentSessionEnvelope(page, diagnostics)), Target: target}, nil
 }
 
 // Run serves mesh_run: one execution.run on the host's pooled connection and
