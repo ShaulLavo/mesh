@@ -169,7 +169,7 @@ func reserveReplacement(ctx context.Context, cfg Config, dir string, choice retr
 	if !source.Published {
 		return Result{}, fmt.Errorf("session %s: %w", request.SessionID, ErrUncertain)
 	}
-	if later, err := continuation(ctx, cfg, source, ""); err != nil || later != nil {
+	if later, err := continuation(ctx, cfg, source, "", conversationToResume(record, request)); err != nil || later != nil {
 		return resultOrZero(later), err
 	}
 	if record.Remote != nil && request.Action == ActionDefault {
@@ -261,7 +261,7 @@ func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent, ret
 	if retry == nil {
 		return dispatchIntent(ctx, cfg, dir, saved, nil)
 	}
-	if later, err := continuation(ctx, cfg, retry.source, saved.Launch.ID); err != nil || later != nil {
+	if later, err := continuation(ctx, cfg, retry.source, saved.Launch.ID, saved.Launch.Agent); err != nil || later != nil {
 		return resultOrZero(later), err
 	}
 	return dispatchIntent(ctx, cfg, dir, saved, retry)
@@ -341,9 +341,17 @@ func completeIntent(dir string, saved intent, existing bool, state string) (Resu
 	return Result{SessionID: saved.Launch.ID, RecoveredFrom: saved.SourceID, Cwd: saved.Launch.Cwd, OriginalCwd: saved.OriginalCwd, Existing: existing, State: state}, nil
 }
 
+// conversationToResume is nil when the request starts a shell or a command.
+func conversationToResume(record Record, request Request) *agentresume.Recipe {
+	if request.Action == ActionAgent || request.Action == ActionDefault && record.Agent != nil && record.Agent.Lifecycle != agentresume.Closed {
+		return record.Agent
+	}
+	return nil
+}
+
 func chooseLaunch(source Source, record Record, request Request) (Launch, string, error) {
 	launch := Launch{SourceID: source.ID, Cols: request.Cols, Rows: request.Rows, Term: request.Term, Depth: request.Depth}
-	if request.Action == ActionAgent || request.Action == ActionDefault && record.Agent != nil && record.Agent.Lifecycle != "closed" {
+	if request.Action == ActionAgent || conversationToResume(record, request) != nil {
 		return chooseAgentLaunch(launch, record.Agent)
 	}
 	if request.Action == ActionCommand {

@@ -118,12 +118,37 @@ def forgotten_middle_attempt(fixture):
     print("PASS: forgetting a middle attempt keeps one running copy and one way back")
 
 
+def older_chain(fixture):
+    """Both ends of a chain without lineage files lead to one copy, even after a crash."""
+    terminal = fixture.seed_session(fixture.root)
+    source, pid = fixture.shell_identity(terminal)
+    interrupt(fixture, terminal, source, pid)
+    terminal, middle, pid = recover_command(fixture, source)
+    interrupt(fixture, terminal, middle, pid)
+    terminal, latest, pid = recover_command(fixture, middle)
+    interrupt(fixture, terminal, latest, pid)
+    for session_id in (middle, latest):
+        # A Mesh that did not keep the lineage left everything else the same.
+        (fixture.local / "s" / session_id / "recovery-lineage.json").unlink(missing_ok=True)
+    run(fixture, "rm", middle)
+    first, reached, reached_pid = recover_command(fixture, source)
+    first.send(b"\x1d")
+    first.expect_exit()
+    second, other, other_pid = recover_command(fixture, latest)
+    require((reached, reached_pid) == (other, other_pid), "both ends of an older chain started their own copy")
+    require(fixture.metadata(reached)["recoveredFrom"] == latest, "recovery did not continue the latest attempt")
+    second.send(b"exit\n")
+    second.expect_exit()
+    print("PASS: both ends of an older chain lead to one running copy")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="mesh-recovery-history-") as root:
         fixture = Fixture(sys.argv[1], root)
         try:
             exercise(fixture)
             forgotten_middle_attempt(fixture)
+            older_chain(fixture)
         finally:
             fixture.close()
 

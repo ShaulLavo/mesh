@@ -157,7 +157,7 @@ func TestForgottenSourceOfAnUncertainLaunchWaitsForAReboot(t *testing.T) {
 	forgetReplacement(t, cfg, runtime, attempts[1])
 	for _, action := range []Action{ActionDefault, ActionShell, ActionCommand} {
 		_, err := follow(t.Context(), cfg, action)
-		if !errors.Is(err, ErrLineageUnclear) || !strings.Contains(err.Error(), "restart the host") {
+		if !errors.Is(err, ErrLineageUnclear) || !strings.Contains(err.Error(), "start a new session now") {
 			t.Fatalf("%q beside an uncertain launch = %v", action, err)
 		}
 	}
@@ -209,36 +209,176 @@ func TestSourceForgottenDuringRecoveryLaunchesNothing(t *testing.T) {
 	}
 }
 
-// Sessions recovered before Mesh kept the lineage name only their own source.
-func TestAttemptsWithoutLineageBlockOnlyWhileTheyMayBelong(t *testing.T) {
-	cfg, runtime := transactionFixture(t)
-	cfg.BootID = runtime.boot
-	attempts := recoveryChain(t, cfg, runtime, 3, ActionCommand)
+// olderAttempts leaves a chain as a Mesh without lineage files recorded it.
+func olderAttempts(t *testing.T, cfg Config, attempts []string) {
+	t.Helper()
 	for _, id := range attempts {
 		if err := os.Remove(filepath.Join(cfg.SessionsDir, id, lineageName)); err != nil {
 			t.Fatal(err)
 		}
 	}
+}
+
+// One forgotten link of an older chain is still named from both sides.
+func TestOlderAttemptIsReachedAcrossOneForgottenLink(t *testing.T) {
+	for _, action := range []Action{ActionAgent, ActionCommand} {
+		for _, last := range []string{"detached", "interrupted", "exited"} {
+			t.Run(string(action)+"/"+last, func(t *testing.T) { testOlderAttempt(t, action, last) })
+		}
+	}
+}
+
+func testOlderAttempt(t *testing.T, action Action, last string) {
+	t.Helper()
+	cfg, runtime, _ := agentTransactionFixture(t)
+	cfg.BootID = runtime.boot
+	first := mustRecover(t, cfg, "7K3D", action).SessionID
+	confirmConversation(t, cfg, runtime, "7K3D", first)
+	setAttemptState(runtime, first, "interrupted")
+	latest := mustRecover(t, cfg, first, action).SessionID
+	confirmConversation(t, cfg, runtime, first, latest)
+	olderAttempts(t, cfg, []string{first, latest})
+	forgetReplacement(t, cfg, runtime, first)
+	setAttemptState(runtime, latest, last)
+	if last != "detached" {
+		cfg.BootID, runtime.boot = "next-boot", "next-boot"
+	}
+	if got := mustRecover(t, cfg, "7K3D", action); got.SessionID != latest || !got.Existing || len(runtime.launches) != 2 {
+		t.Fatalf("recovery across the forgotten link = %+v, launches=%d, want %s", got, len(runtime.launches), latest)
+	}
+	if got, err := follow(t.Context(), cfg, action); err != nil || len(liveAttempts(runtime)) > 1 {
+		t.Fatalf("recovery = %+v %v, live=%v", got, err, liveAttempts(runtime))
+	}
+}
+
+// confirmConversation records what a resumed agent's first hook does.
+func confirmConversation(t *testing.T, cfg Config, runtime *transactionRuntime, from, id string) {
+	t.Helper()
+	launch := runtime.launches[len(runtime.launches)-1]
+	if launch.ID != id || launch.Agent == nil {
+		return
+	}
+	recipe := *launch.Agent
+	recipe.InvocationToken, recipe.Lifecycle = "token-"+id, agentresume.Active
+	receipt := &agentresume.Receipt{SourceSessionID: from, Provider: recipe.Provider,
+		ConversationID: recipe.ConversationID, InvocationToken: recipe.InvocationToken, VerifiedAt: time.Now()}
+	source := runtime.sources[id]
+	source.AgentResume = receipt
+	runtime.sources[id] = source
+	record := fallbackRecord(cfg.HostID, source)
+	record.Shell, record.CheckpointAt = "/bin/sh", time.Now()
+	record.Agent, record.AgentResume = &recipe, receipt
+	if err := Write(filepath.Join(cfg.SessionsDir, id), record); err != nil {
+		t.Fatal(err)
+	}
+	if verified := mustRecover(t, cfg, from, ActionAgent); verified.AgentStatus != "verified" {
+		t.Fatalf("confirmed replacement = %+v", verified)
+	}
+}
+
+// Two forgotten links in a row leave an older attempt without any name in
+// common with its source. It may still be recovered, so it blocks until it is
+// forgotten too, whatever its state.
+func TestOlderAttemptOfUnknownOriginBlocksUntilItIsForgotten(t *testing.T) {
+	cfg, runtime := transactionFixture(t)
+	cfg.BootID = runtime.boot
+	attempts := recoveryChain(t, cfg, runtime, 3, ActionCommand)
+	olderAttempts(t, cfg, attempts)
 	if chain := readLineage(cfg, attempts[2], nil); chain.Broken || len(chain.Sessions) != 3 {
 		t.Fatalf("lineage read from metadata = %+v", chain)
 	}
 	forgetReplacement(t, cfg, runtime, attempts[0])
-	if got, err := follow(t.Context(), cfg, ActionCommand); !errors.Is(err, ErrLineageUnclear) || !strings.Contains(err.Error(), "mesh kill "+attempts[2]) {
-		t.Fatalf("recovery beside an unknown attempt = %+v %v", got, err)
+	forgetReplacement(t, cfg, runtime, attempts[1])
+	for _, state := range []string{"running", "detached", "interrupted", "exited"} {
+		setAttemptState(runtime, attempts[2], state)
+		_, err := follow(t.Context(), cfg, ActionCommand)
+		if !errors.Is(err, ErrLineageUnclear) || len(runtime.launches) != 3 {
+			t.Fatalf("recovery beside an attempt of unknown origin that is %s = %v", state, err)
+		}
+		if message := err.Error(); !strings.Contains(message, attempts[2]) || !strings.Contains(message, "unrelated") || strings.Contains(message, "mesh kill") {
+			t.Fatalf("refusal while it is %s = %q", state, message)
+		}
 	}
-	setAttemptState(runtime, attempts[2], "exited")
+	forgetReplacement(t, cfg, runtime, attempts[2])
 	if got := mustRecover(t, cfg, "7K3D", ActionCommand); got.Existing || len(runtime.launches) != 4 {
-		t.Fatalf("recovery after it ended = %+v", got)
+		t.Fatalf("recovery after it was forgotten = %+v", got)
+	}
+}
+
+// A shell that only came from the same source does not hold its conversation.
+func TestConversationResumesBesideLaterShells(t *testing.T) {
+	for _, second := range []Action{ActionShell, ActionCommand} {
+		for _, last := range []string{"detached", "exited"} {
+			t.Run(string(second)+"/"+last, func(t *testing.T) { testConversationBesideShell(t, second, last) })
+		}
+	}
+}
+
+func testConversationBesideShell(t *testing.T, second Action, last string) {
+	t.Helper()
+	cfg, runtime, record := agentTransactionFixture(t)
+	cfg.BootID = runtime.boot
+	shell := mustRecover(t, cfg, "7K3D", ActionShell).SessionID
+	setAttemptState(runtime, shell, "interrupted")
+	later := mustRecover(t, cfg, shell, second).SessionID
+	setAttemptState(runtime, later, last)
+	forgetReplacement(t, cfg, runtime, shell)
+	if got := mustRecover(t, cfg, "7K3D", ActionShell); got.SessionID != later {
+		t.Fatalf("shell recovery = %+v, want %s", got, later)
+	}
+	got := mustRecover(t, cfg, "7K3D", ActionAgent)
+	resumed := runtime.launches[len(runtime.launches)-1]
+	if got.Existing || resumed.ID != got.SessionID || resumed.Agent == nil || resumed.Agent.ConversationID != record.Agent.ConversationID {
+		t.Fatalf("agent recovery beside a shell = %+v, last launch %+v", got, resumed)
+	}
+}
+
+// Someone may have resumed the conversation inside a later shell.
+func TestConversationHeldByALaterShellIsNotResumedAgain(t *testing.T) {
+	cfg, runtime, record := agentTransactionFixture(t)
+	cfg.BootID = runtime.boot
+	shell := mustRecover(t, cfg, "7K3D", ActionShell).SessionID
+	setAttemptState(runtime, shell, "interrupted")
+	later := mustRecover(t, cfg, shell, ActionShell).SessionID
+	held := fallbackRecord(cfg.HostID, runtime.sources[later])
+	held.Shell, held.CheckpointAt, held.Agent = "/bin/sh", time.Now(), record.Agent
+	if err := Write(filepath.Join(cfg.SessionsDir, later), held); err != nil {
+		t.Fatal(err)
+	}
+	forgetReplacement(t, cfg, runtime, shell)
+	if got := mustRecover(t, cfg, "7K3D", ActionAgent); got.SessionID != later || len(runtime.launches) != 2 {
+		t.Fatalf("agent recovery = %+v, launches=%d, want %s", got, len(runtime.launches), later)
+	}
+}
+
+// Another recovery that is still writing its lineage, or crashed there, has
+// not named its attempt yet, so nothing can have started it.
+func TestUnfinishedLineageOfAnotherRecoveryDoesNotBlock(t *testing.T) {
+	cfg, runtime := transactionFixture(t)
+	cfg.BootID = runtime.boot
+	forgetReplacement(t, cfg, runtime, mustRecover(t, cfg, "7K3D", ActionCommand).SessionID)
+	ref, err := runtime.Reserve(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(cfg.SessionsDir, ref.ID)
+	if err := writeTransaction(dir, ".reservation", ref); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, lineageName+temporarySuffix), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRecover(t, cfg, "7K3D", ActionCommand); got.Existing || got.SessionID == ref.ID {
+		t.Fatalf("recovery beside an unfinished one = %+v", got)
 	}
 }
 
 func TestLineageIgnoresAnotherSessionUnderTheSameID(t *testing.T) {
-	old := &session.Reservation{ID: "7K3D", Instance: "old"}
 	chain := lineage{Sessions: []ancestor{{ID: "91AZ"}, {ID: "7K3D", Instance: "old"}}}
-	if !chain.includes(Source{ID: "7K3D", Reservation: old}) || !chain.includes(Source{ID: "7K3D"}) {
+	if !chain.includes(ancestor{ID: "7K3D", Instance: "old"}) || !chain.includes(ancestor{ID: "7K3D"}) {
 		t.Fatal("lineage lost its own source")
 	}
-	if chain.includes(Source{ID: "7K3D", Reservation: &session.Reservation{ID: "7K3D", Instance: "new"}}) {
+	if chain.includes(ancestor{ID: "7K3D", Instance: "new"}) {
 		t.Fatal("lineage claimed a later session under the same ID")
 	}
 }

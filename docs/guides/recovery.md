@@ -104,8 +104,16 @@ returns to the compact window prompt. Recovery of that source opens the latest a
 that came from it. It starts a fresh replacement only after you forget every later
 attempt. Each attempt keeps the list of sessions it came from, so you can forget the
 ones in between in any order. If Mesh cannot tell whether a later attempt still runs,
-it starts nothing and the error names that attempt. `mesh --window --take` considers detached workers
-only and starts a fresh shell when none can be claimed.
+it starts nothing and the error names that attempt. Resuming an agent conversation
+ignores later plain shells, unless the conversation was resumed in one of them.
+
+Sessions recovered before Mesh kept that list name only the session directly before
+them. Mesh can still follow such a chain across one forgotten session, but not across
+two in a row. The remaining session then blocks recovery of the source until you
+forget it. It may also be unrelated work, so check what it runs first.
+
+`mesh --window --take` considers detached workers only and starts a fresh shell when
+none can be claimed.
 
 ## Check the saved directory
 

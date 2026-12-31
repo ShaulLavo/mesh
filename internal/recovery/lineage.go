@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"github.com/shaul/mesh/internal/agentresume"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/session"
 )
@@ -17,14 +18,17 @@ const (
 	// ordinaryClaim holds the intent of every recovery except an agent's.
 	ordinaryClaim = "recovery-intent.json"
 
+	// reservationName is the allocation a worker's launcher keeps.
+	reservationName = ".reservation"
+
 	stateRunning  = "running"
 	stateDetached = "detached"
 	stateExited   = "exited"
 )
 
-// ErrLineageUnclear refuses a new replacement because an earlier attempt that
-// lost its link to the source may still run.
-var ErrLineageUnclear = errors.New("recovery: an earlier attempt may still run")
+// ErrLineageUnclear refuses a new replacement because another session may
+// already continue the source.
+var ErrLineageUnclear = errors.New("recovery: this session may already continue in another one")
 
 type ancestor struct {
 	ID       string `json:"id"`
@@ -40,12 +44,13 @@ type lineage struct {
 	Broken bool `json:"broken,omitempty"`
 }
 
-func (l lineage) includes(source Source) bool {
+// includes compares the instance only where both sides recorded it.
+func (l lineage) includes(wanted ancestor) bool {
 	return slices.ContainsFunc(l.Sessions, func(earlier ancestor) bool {
-		if earlier.ID != source.ID {
+		if earlier.ID != wanted.ID {
 			return false
 		}
-		return earlier.Instance == "" || source.Reservation == nil || earlier.Instance == source.Reservation.Instance
+		return earlier.Instance == "" || wanted.Instance == "" || earlier.Instance == wanted.Instance
 	})
 }
 
@@ -88,6 +93,10 @@ func readLineage(cfg Config, id string, visited []string) lineage {
 		saved.Broken = true
 		return saved
 	}
+	var ref session.Reservation
+	if err := readTransaction(filepath.Join(cfg.SessionsDir, parent, reservationName), &ref); err == nil {
+		saved.Sessions[0].Instance = ref.Instance
+	}
 	earlier := readLineage(cfg, parent, append(visited, id))
 	return lineage{Sessions: append(saved.Sessions, earlier.Sessions...), Broken: earlier.Broken}
 }
@@ -96,7 +105,7 @@ func readLineage(cfg Config, id string, visited []string) lineage {
 // of its allocation.
 func mayBeReplacement(dir string, metaErr error) bool {
 	var ref session.Reservation
-	err := readTransaction(filepath.Join(dir, ".reservation"), &ref)
+	err := readTransaction(filepath.Join(dir, reservationName), &ref)
 	if err == nil {
 		return ref.Purpose == session.Recovery
 	}
@@ -107,44 +116,87 @@ func mayBeReplacement(dir string, metaErr error) bool {
 // replacements was forgotten. Forget proves only that this one session ended,
 // so nothing new may start while a later attempt exists or may still run. The
 // result is nil when every later attempt ended and was forgotten too. The
-// attempt in except belongs to the caller.
-func continuation(ctx context.Context, cfg Config, source Source, except string) (*Result, error) {
-	if !lostReplacement(cfg, source.ID) {
+// attempt in except belongs to the caller. A conversation limits the search to
+// attempts that may hold it.
+func continuation(ctx context.Context, cfg Config, source Source, except string, conversation *agentresume.Recipe) (*Result, error) {
+	claimed, readable := claimedReplacements(cfg, source.ID)
+	forgotten := func(claim ancestor) bool { return sessionRemoved(cfg.SessionsDir, claim.ID) }
+	if readable && !slices.ContainsFunc(claimed, forgotten) {
 		return nil, nil //nolint:nilnil // the source's own claims still answer for every attempt
 	}
 	entries, err := os.ReadDir(cfg.SessionsDir)
 	if err != nil {
 		return nil, fmt.Errorf("recovery: look for later attempts of session %s: %w", source.ID, err)
 	}
-	var found laterAttempts
+	search := laterAttempts{cfg: cfg, source: source, claimed: claimed, conversation: conversation}
 	for _, entry := range entries {
 		id, err := session.ParseID(entry.Name())
 		if err != nil || id != entry.Name() || id == source.ID || id == except {
 			continue
 		}
-		chain := readLineage(cfg, id, nil)
-		attempt, err := laterAttempt(ctx, cfg, source, id, chain)
-		found.add(attempt, len(chain.Sessions), err)
+		search.inspect(ctx, id)
 	}
-	return found.result()
+	return search.result()
 }
 
-// laterAttempts keeps the attempt that best continues a source.
+// laterAttempts keeps the attempt that best continues a source, and the
+// reasons why nothing new may start.
 type laterAttempts struct {
-	latest  *Source
-	depth   int
-	unclear error
+	cfg          Config
+	source       Source
+	claimed      []ancestor
+	conversation *agentresume.Recipe
+
+	latest *Source
+	depth  int
+	// mayRun outranks an ended attempt. ended does not: it cannot run unless
+	// someone recovers it.
+	mayRun, ended error
 }
 
-func (l *laterAttempts) add(attempt *Source, depth int, err error) {
+func (l *laterAttempts) inspect(ctx context.Context, id string) {
+	chain := readLineage(l.cfg, id, nil)
+	descends := l.descends(chain)
+	if !descends && !chain.Broken {
+		return
+	}
+	found, err := l.cfg.Runtime.Inspect(ctx, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	if err != nil {
-		l.unclear = err
+		l.mayRun = fmt.Errorf("session %s: %w: %w", l.source.ID, ErrLineageUnclear, err)
 		return
 	}
-	if attempt == nil || l.latest != nil && !l.improves(*attempt, depth) {
+	if !found.Published {
+		l.addReserved(found, chain)
 		return
 	}
-	l.latest, l.depth = attempt, depth
+	if !l.mayHoldConversation(found) {
+		return
+	}
+	if descends {
+		l.add(found, len(chain.Sessions))
+		return
+	}
+	l.addUnknown(found)
+}
+
+// descends also accepts a chain that names a replacement of the source. That
+// joins the two sides of a forgotten session that kept no lineage itself.
+func (l *laterAttempts) descends(chain lineage) bool {
+	source := ancestor{ID: l.source.ID}
+	if l.source.Reservation != nil {
+		source.Instance = l.source.Reservation.Instance
+	}
+	return chain.includes(source) || slices.ContainsFunc(l.claimed, chain.includes)
+}
+
+func (l *laterAttempts) add(attempt Source, depth int) {
+	if l.latest != nil && !l.improves(attempt, depth) {
+		return
+	}
+	l.latest, l.depth = &attempt, depth
 }
 
 func (l *laterAttempts) improves(attempt Source, depth int) bool {
@@ -154,14 +206,72 @@ func (l *laterAttempts) improves(attempt Source, depth int) bool {
 	return depth > l.depth
 }
 
+func (l *laterAttempts) addReserved(attempt Source, chain lineage) {
+	if neverRuns(l.cfg, l.source.ID, attempt, chain) {
+		return
+	}
+	l.mayRun = fmt.Errorf("session %s: %w: session %s was reserved for a recovery and Mesh cannot tell whether that one started. You can start a new session now. Session %s can be recovered after the next restart of this host",
+		l.source.ID, ErrLineageUnclear, attempt.ID, l.source.ID)
+}
+
+// addUnknown refuses beside an attempt whose origin is lost. It may be a copy
+// of the source's work, and even an ended one can be recovered into one.
+func (l *laterAttempts) addUnknown(attempt Source) {
+	if liveSource(attempt) {
+		l.mayRun = fmt.Errorf("session %s: %w: session %s is %s, and Mesh no longer knows where it came from. It may continue the work of %s or be unrelated. Attach to %s to see what it runs. If it is unrelated, leave it alone and start a new session",
+			l.source.ID, ErrLineageUnclear, attempt.ID, attempt.State, l.source.ID, attempt.ID)
+		return
+	}
+	l.ended = fmt.Errorf("session %s: %w: session %s is %s, and Mesh no longer knows where it came from. It may continue the work of %s or be unrelated. If it continues that work, recover %s. Otherwise start a new session. Session %s can be recovered once you no longer need %s and forget it",
+		l.source.ID, ErrLineageUnclear, attempt.ID, attempt.State, l.source.ID, attempt.ID, l.source.ID, attempt.ID)
+}
+
 func (l *laterAttempts) result() (*Result, error) {
-	if l.unclear != nil && (l.latest == nil || l.latest.State == stateExited) {
-		return nil, l.unclear
+	if l.mayRun != nil && (l.latest == nil || l.latest.State == stateExited) {
+		return nil, l.mayRun
 	}
 	if l.latest == nil {
-		return nil, nil //nolint:nilnil // every later attempt ended and was forgotten
+		return nil, l.ended
 	}
 	return &Result{SessionID: l.latest.ID, RecoveredFrom: l.latest.RecoveredFrom, Cwd: l.latest.Cwd, Existing: true, State: l.latest.State}, nil
+}
+
+// mayHoldConversation is true for every attempt unless a conversation is
+// wanted. Then a plain shell counts only when its record shows that someone
+// resumed the conversation in it.
+func (l *laterAttempts) mayHoldConversation(attempt Source) bool {
+	wanted := l.conversation
+	if wanted == nil {
+		return true
+	}
+	record, err := Read(filepath.Join(l.cfg.SessionsDir, attempt.ID))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if held := record.Agent; held != nil && held.Lifecycle != agentresume.Closed && held.Provider == wanted.Provider && held.ConversationID == wanted.ConversationID {
+		return true
+	}
+	if resumed := attempt.AgentResume; resumed != nil {
+		return resumed.Provider == wanted.Provider && resumed.ConversationID == wanted.ConversationID
+	}
+	return !opensShell(attempt)
+}
+
+func opensShell(attempt Source) bool {
+	if len(attempt.Command) != 1 {
+		return false
+	}
+	return attempt.Command[0] == attempt.Shell || IsShell(attempt.Command[0])
+}
+
+// IsShell recognizes the shells that Mesh can recover a directory from.
+func IsShell(executable string) bool {
+	switch filepath.Base(executable) {
+	case "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "ash":
+		return true
+	default:
+		return false
+	}
 }
 
 func resultOrZero(result *Result) Result {
@@ -169,37 +279,6 @@ func resultOrZero(result *Result) Result {
 		return Result{}
 	}
 	return *result
-}
-
-// laterAttempt returns nil for a session that did not come from source, or
-// that cannot run any more.
-func laterAttempt(ctx context.Context, cfg Config, source Source, id string, chain lineage) (*Source, error) {
-	descends := chain.includes(source)
-	if !descends && !chain.Broken {
-		return nil, nil //nolint:nilnil // an unrelated session is an ordinary answer
-	}
-	found, err := cfg.Runtime.Inspect(ctx, id)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil //nolint:nilnil // so is a removed one
-	}
-	if err != nil {
-		return nil, fmt.Errorf("session %s: %w: %w", source.ID, ErrLineageUnclear, err)
-	}
-	if !found.Published && neverRuns(cfg, source.ID, found, chain) {
-		return nil, nil //nolint:nilnil // and one that never started
-	}
-	if !found.Published {
-		return nil, fmt.Errorf("session %s: %w: session %s was reserved for a later attempt and Mesh cannot tell whether it started; restart the host before you recover this session, or start a new one",
-			source.ID, ErrLineageUnclear, id)
-	}
-	if descends {
-		return &found, nil
-	}
-	if !liveSource(found) {
-		return nil, nil //nolint:nilnil // it ended, whatever it came from
-	}
-	return nil, fmt.Errorf("session %s: %w: session %s is %s and Mesh cannot tell which session it was recovered from; attach to it or end it with mesh kill %s, or start a new session",
-		source.ID, ErrLineageUnclear, id, found.State, id)
 }
 
 func liveSource(source Source) bool {
@@ -213,7 +292,7 @@ func neverRuns(cfg Config, sourceID string, attempt Source, chain lineage) bool 
 		return true
 	}
 	if len(chain.Sessions) == 0 {
-		return attempt.Unlaunched
+		return attempt.Unlaunched || lineageUnfinished(cfg, sourceID, attempt)
 	}
 	parent := chain.Sessions[0].ID
 	if parent != sourceID && sessionRemoved(cfg.SessionsDir, parent) {
@@ -222,15 +301,27 @@ func neverRuns(cfg Config, sourceID string, attempt Source, chain lineage) bool 
 	return !claims(cfg, parent, attempt.ID)
 }
 
+// lineageUnfinished reports an attempt whose recovery is still writing its
+// lineage, or stopped there. The intent that could start it comes later.
+func lineageUnfinished(cfg Config, sourceID string, attempt Source) bool {
+	path := filepath.Join(cfg.SessionsDir, attempt.ID, lineageName)
+	if exists(path + temporarySuffix) {
+		return true
+	}
+	// That recovery may have finished the file since the first look.
+	chain := readLineage(cfg, attempt.ID, nil)
+	return len(chain.Sessions) > 0 && neverRuns(cfg, sourceID, attempt, chain)
+}
+
 // claimedReplacements lists the replacements every claim of a source names.
 // The second result is false when a claim cannot be read.
-func claimedReplacements(cfg Config, sourceID string) ([]string, bool) {
+func claimedReplacements(cfg Config, sourceID string) ([]ancestor, bool) {
 	dir := filepath.Join(cfg.SessionsDir, sourceID)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, false
 	}
-	var ids []string
+	var claimed []ancestor
 	readable := true
 	for _, entry := range entries {
 		if entry.Name() != ordinaryClaim && !validAgentClaim(entry.Name()) {
@@ -241,20 +332,15 @@ func claimedReplacements(cfg Config, sourceID string) ([]string, bool) {
 			readable = false
 			continue
 		}
-		ids = append(ids, saved.Launch.ID)
+		claimed = append(claimed, ancestor{ID: saved.Launch.ID, Instance: saved.Launch.Reservation.Instance})
 	}
-	return ids, readable
+	return claimed, readable
 }
 
 // claims reports whether sourceID names replacementID, or might.
 func claims(cfg Config, sourceID, replacementID string) bool {
-	ids, readable := claimedReplacements(cfg, sourceID)
-	return !readable || slices.Contains(ids, replacementID)
-}
-
-func lostReplacement(cfg Config, sourceID string) bool {
-	ids, readable := claimedReplacements(cfg, sourceID)
-	return !readable || slices.ContainsFunc(ids, func(id string) bool { return sessionRemoved(cfg.SessionsDir, id) })
+	claimed, readable := claimedReplacements(cfg, sourceID)
+	return !readable || slices.ContainsFunc(claimed, func(claim ancestor) bool { return claim.ID == replacementID })
 }
 
 // sessionRemoved reports a session that was forgotten, even when its cleanup
