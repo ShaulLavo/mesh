@@ -203,8 +203,8 @@ func (a *application) runAgentSessionList(cmd *cobra.Command, options agentSessi
 	if err != nil {
 		return err
 	}
-	page := agentSessionPage(host.ID, snapshot, options, cursor)
-	return a.agent.write(cmd.OutOrStdout(), agentSessionEnvelope(page, snapshot.errors))
+	page, diagnostics := agentSessionPage(host.ID, snapshot, options, cursor)
+	return a.agent.write(cmd.OutOrStdout(), agentSessionEnvelope(page, diagnostics))
 }
 
 func agentSessionEnvelope(data any, diagnostics []agentapi.Error) agentapi.Envelope {
@@ -215,7 +215,7 @@ func agentSessionEnvelope(data any, diagnostics []agentapi.Error) agentapi.Envel
 	return agentapi.Envelope{Status: status, Data: data, Errors: diagnostics}
 }
 
-func agentSessionPage(hostID string, snapshot agentSessionSnapshot, options agentSessionOptions, cursor *agentSessionCursor) agentapi.SessionPage {
+func agentSessionPage(hostID string, snapshot agentSessionSnapshot, options agentSessionOptions, cursor *agentSessionCursor) (agentapi.SessionPage, []agentapi.Error) {
 	rows := make([]agentSessionRow, 0, len(snapshot.rows))
 	for _, row := range snapshot.rows {
 		if !options.all && !liveState(row.info.State) {
@@ -241,23 +241,42 @@ func agentSessionPage(hostID string, snapshot agentSessionSnapshot, options agen
 		rows = rows[:options.limit]
 	}
 	for _, row := range rows {
-		page.Sessions = append(page.Sessions, agentSessionSummary(row, options.detail))
+		page.Sessions = append(page.Sessions, snapshot.summary(row, options.detail, agentSessionsList))
 	}
-	return page
+	return page, snapshot.errors
 }
 
 func afterAgentSessionCursor(row protocol.SessionInfo, cursor agentSessionCursor) bool {
 	return row.CreatedAt.Before(cursor.CreatedAt) || row.CreatedAt.Equal(cursor.CreatedAt) && row.ID > cursor.ID
 }
 
-func agentSessionSummary(observed agentSessionRow, detail bool) agentapi.SessionSummary {
+func (snapshot *agentSessionSnapshot) summary(observed agentSessionRow, detail bool, operation string) agentapi.SessionSummary {
 	row, facts := observed.info, observed.facts
 	value := agentapi.SessionSummary{ID: row.ID, HostID: row.HostID, Kind: "pty", State: row.State, Hibernated: facts.Hibernated, RecoveryPending: facts.RecoveryPending, Label: cleanAgentSessionText(facts.Label), CreatedAt: row.CreatedAt.UTC(), LastAttachedAt: agentSessionTime(row.LastAttachedAt), DetachedAt: agentSessionTime(facts.DetachedAt), ExitCode: cloneInt(row.ExitCode)}
-	if detail {
-		value.Command = slices.Clone(row.Command)
-		value.Cwd = row.Cwd
+	if !detail {
+		return value
 	}
+	value.Cwd = row.Cwd
+	if !agentSessionCommandFits(row.Command) {
+		message := fmt.Sprintf("Mesh omitted the launch command for session %s because it exceeds %d arguments or %d bytes, including the executable.", row.ID, session.MaxExecutionArgs, recovery.MaxCommandBytes)
+		snapshot.errors = append(snapshot.errors, agentapi.Fail(agentapi.ResourceLimit, operation, row.ID, message).Err)
+		return value
+	}
+	value.Command = slices.Clone(row.Command)
 	return value
+}
+
+// Ordinary terminals can launch larger commands. Bound only the requested
+// detail, leaving the complete catalog available for paging and caching.
+func agentSessionCommandFits(command []string) bool {
+	if len(command) > session.MaxExecutionArgs {
+		return false
+	}
+	size := 0
+	for _, arg := range command {
+		size += len(arg)
+	}
+	return size <= recovery.MaxCommandBytes
 }
 
 func agentSessionTime(at *time.Time) *time.Time {
@@ -379,15 +398,8 @@ func validateAgentSessionRow(hostID string, row protocol.SessionInfo) error {
 	if err := validateDaemonSession(row); err != nil {
 		return err
 	}
-	if len(row.Command) > session.MaxExecutionArgs || len(row.Cwd) > recovery.MaxFieldBytes || len(row.Label) > recovery.MaxFieldBytes {
+	if len(row.Cwd) > recovery.MaxFieldBytes || len(row.Label) > recovery.MaxFieldBytes {
 		return errors.New("session metadata exceeds text limits")
-	}
-	size := 0
-	for _, arg := range row.Command {
-		size += len(arg)
-	}
-	if size > recovery.MaxCommandBytes {
-		return errors.New("session command exceeds text limit")
 	}
 	return nil
 }
@@ -410,7 +422,7 @@ func (a *application) runAgentSessionInspect(cmd *cobra.Command, options agentSe
 	if !found {
 		return agentapi.Fail(agentapi.SessionNotFound, agentSessionsInspect, id, "No such session on this host.")
 	}
-	result := agentapi.SessionDetail{Session: agentSessionSummary(row, true), Freshness: snapshot.freshness, LiveState: "unavailable"}
+	result := agentapi.SessionDetail{Session: snapshot.summary(row, true, agentSessionsInspect), Freshness: snapshot.freshness, LiveState: "unavailable"}
 	if snapshot.freshness == agentapi.FreshnessCached {
 		return a.agent.write(cmd.OutOrStdout(), agentSessionEnvelope(result, snapshot.errors))
 	}

@@ -107,7 +107,7 @@ func TestAgentSessionPagingAndBounds(t *testing.T) {
 	at := time.Date(2026, 11, 6, 10, 0, 0, 0, time.UTC)
 	rows := []protocol.SessionInfo{{ID: "9K3D", HostID: "a", State: "running", CreatedAt: at}, {ID: "7K3D", HostID: "a", State: "running", CreatedAt: at}, {ID: "8K3D", HostID: "a", State: "running", CreatedAt: at}}
 	snapshot := agentSessionSnapshot{rows: liveAgentSessionRows(rows), freshness: agentapi.FreshnessLive}
-	first := agentSessionPage("a", snapshot, agentSessionOptions{limit: 1}, nil)
+	first, _ := agentSessionPage("a", snapshot, agentSessionOptions{limit: 1}, nil)
 	if first.Sessions[0].ID != "7K3D" || first.NextPage == nil {
 		t.Fatalf("%+v", first)
 	}
@@ -115,7 +115,7 @@ func TestAgentSessionPagingAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second := agentSessionPage("a", snapshot, agentSessionOptions{limit: 1}, cursor)
+	second, _ := agentSessionPage("a", snapshot, agentSessionOptions{limit: 1}, cursor)
 	if second.Sessions[0].ID != "8K3D" {
 		t.Fatalf("%+v", second)
 	}
@@ -162,10 +162,16 @@ func TestAgentSessionCommandArgumentBounds(t *testing.T) {
 	for _, count := range []int{256, 257, 1024, 1025} {
 		row.Command = slices.Repeat([]string{"x"}, count)
 		_, launchErr := execution.Normalize(execution.Intent{Kind: execution.KindPTY, Cwd: row.Cwd, Command: row.Command})
-		listErr := validateAgentSessionRow(row.HostID, row)
+		fits := agentSessionCommandFits(row.Command)
 		wantOK := count <= 1024
-		if (launchErr == nil) != wantOK || (listErr == nil) != wantOK {
-			t.Errorf("%d words: launch = %v, list = %v", count, launchErr, listErr)
+		if (launchErr == nil) != wantOK || fits != wantOK {
+			t.Errorf("%d words: launch = %v, fits detail = %t", count, launchErr, fits)
+		}
+	}
+	for _, size := range []int{recovery.MaxCommandBytes, recovery.MaxCommandBytes + 1} {
+		row.Command = []string{"echo", strings.Repeat("x", size-len("echo"))}
+		if agentSessionCommandFits(row.Command) != (size <= recovery.MaxCommandBytes) {
+			t.Errorf("wrong command detail limit at %d bytes", size)
 		}
 	}
 }
@@ -174,7 +180,9 @@ func TestAgentSessionMetadataAndInspectionBoundaries(t *testing.T) {
 	host := HostRecord{ID: argumentIdentities(t)[1], MeshIdentity: argumentIdentities(t)[1]}
 	for _, row := range []protocol.SessionInfo{
 		{ID: "7K3D", HostID: "wrong", Command: []string{"sh"}, State: "running", CreatedAt: time.Now()},
-		{ID: "7K3D", HostID: host.ID, Command: []string{strings.Repeat("x", recovery.MaxCommandBytes+1)}, State: "running", CreatedAt: time.Now()},
+		{ID: "7K3D", HostID: host.ID, Command: []string{""}, State: "running", CreatedAt: time.Now()},
+		{ID: "7K3D", HostID: host.ID, Command: []string{"sh"}, Cwd: strings.Repeat("x", recovery.MaxFieldBytes+1), State: "running", CreatedAt: time.Now()},
+		{ID: "7K3D", HostID: host.ID, Command: []string{"sh"}, Label: strings.Repeat("x", recovery.MaxFieldBytes+1), State: "running", CreatedAt: time.Now()},
 	} {
 		if err := validateAgentSessionRow(host.ID, row); err == nil {
 			t.Error("invalid metadata accepted")
@@ -267,8 +275,9 @@ func TestAgentSessionDecodedGoldens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := agentSessionPage(host.ID, agentSessionSnapshot{rows: liveAgentSessionRows(rows), freshness: agentapi.FreshnessLive}, agentSessionOptions{limit: 100}, nil)
-	checkAgentSessionGolden[agentapi.SessionPage](t, "sessions.list.ok", agentSessionsList, agentSessionEnvelope(page, nil))
+	snapshot := agentSessionSnapshot{rows: liveAgentSessionRows(rows), freshness: agentapi.FreshnessLive}
+	page, diagnostics := agentSessionPage(host.ID, snapshot, agentSessionOptions{limit: 100}, nil)
+	checkAgentSessionGolden[agentapi.SessionPage](t, "sessions.list.ok", agentSessionsList, agentSessionEnvelope(page, diagnostics))
 	a := &application{dependencies: Dependencies{DialPassive: serviceRemoteDial(host, func(protocol.Control) protocol.Control {
 		return protocol.Control{Type: protocol.TypeInspected, SessionID: row.ID, Inspection: &protocol.SessionInspection{ObservedAt: at, Attached: true, Preview: []string{"x"}}}
 	})}}
@@ -276,7 +285,7 @@ func TestAgentSessionDecodedGoldens(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	detail := agentapi.SessionDetail{Session: agentSessionSummary(agentSessionRow{info: row, facts: observedSessionFacts(row)}, true), Freshness: agentapi.FreshnessLive}
+	detail := agentapi.SessionDetail{Session: snapshot.summary(snapshot.rows[0], true, agentSessionsInspect), Freshness: agentapi.FreshnessLive}
 	applyAgentInspection(&detail, inspection, false)
 	checkAgentSessionGolden[agentapi.SessionDetail](t, "sessions.inspect.live", agentSessionsInspect, agentSessionEnvelope(detail, nil))
 	a.dependencies.DialPassive = serviceRemoteDial(host, func(protocol.Control) protocol.Control {

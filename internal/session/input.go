@@ -2,7 +2,7 @@ package session
 
 import "fmt"
 
-// MaxExecutionArgs counts the executable and all arguments carried in a session listing.
+// MaxExecutionArgs limits execution requests and command details, including the executable.
 const MaxExecutionArgs = 1024
 
 const MaxInputBytes = 1 << 20

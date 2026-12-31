@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/session"
 )
 
 const (
@@ -19,7 +20,6 @@ const (
 	maxPageLimit     = 500
 	defaultRunOutput = 16384
 	maxRunOutput     = 256 << 10
-	maxRunArgv       = 1024
 )
 
 // HostsInput defines the typed arguments for mesh_hosts.
@@ -219,8 +219,8 @@ func parseRunCommand(command *string, argv *[]string) (string, []string, error) 
 	if len(list) == 0 {
 		return "", nil, fmt.Errorf("argv must be non-empty")
 	}
-	if len(list) > maxRunArgv {
-		return "", nil, fmt.Errorf("argv exceeds %d entries", maxRunArgv)
+	if len(list) > session.MaxExecutionArgs {
+		return "", nil, fmt.Errorf("argv exceeds %d entries", session.MaxExecutionArgs)
 	}
 	if list[0] == "" {
 		return "", nil, fmt.Errorf("argv[0] must be non-empty")
