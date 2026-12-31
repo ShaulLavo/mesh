@@ -9,7 +9,11 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+const journalLockName = "execution/journal.lock"
 
 // Journal never launches a process. A durable new Reserve result elects its sole launcher.
 type Journal struct {
@@ -51,7 +55,7 @@ func Open(state, boot, owner string) (*Journal, error) {
 }
 func (j *Journal) Close() error { return j.files.Close() }
 func (j *Journal) lock(ctx context.Context) (*Fence, error) {
-	return j.files.LockExisting(ctx, "execution/journal.lock")
+	return j.files.LockExisting(ctx, journalLockName)
 }
 func (j *Journal) read(hash string) (Receipt, error) {
 	r, err := j.readRecord(hash)
@@ -460,8 +464,12 @@ func (j *Journal) result(ctx context.Context, b Binding) (Result, error) {
 	output := &Output{files: j.files, streams: make(map[streamKey]*streamStore)}
 	return output.Result(ctx, b)
 }
+
+// NotStarted settles a job whose launch created no worker. Only the launcher
+// knows that, and a job left unsettled stays uncertain for ever, so this waits
+// for a busy journal until ctx ends rather than for lockWaitLimit.
 func (j *Journal) NotStarted(ctx context.Context, b Binding, reason string) (Receipt, error) {
-	gate, err := j.lock(ctx)
+	gate, err := j.files.lockWithin(ctx, journalLockName, os.O_RDWR, unix.LOCK_EX)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -615,8 +623,8 @@ func receiptDiagnostic(r Receipt) error {
 }
 
 func (j *Journal) initializeLock() error {
-	if err := j.files.check("execution/journal.lock", false); err == nil {
-		return j.files.Confirm("execution/journal.lock")
+	if err := j.files.check(journalLockName, false); err == nil {
+		return j.files.Confirm(journalLockName)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -629,9 +637,9 @@ func (j *Journal) initializeLock() error {
 			return fmt.Errorf("execution: missing journal lock in populated state")
 		}
 	}
-	_, err := j.files.Publish("execution/journal.lock", struct{}{}, true)
+	_, err := j.files.Publish(journalLockName, struct{}{}, true)
 	if errors.Is(err, os.ErrExist) {
-		return j.files.Confirm("execution/journal.lock")
+		return j.files.Confirm(journalLockName)
 	}
 	return err
 }
