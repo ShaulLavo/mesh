@@ -65,6 +65,55 @@ func TestCopyCommandTransfersFileInBothDirections(t *testing.T) {
 	fixture.assertNoSessionControls(t)
 }
 
+func TestCopyDestinationWithTrailingSlash(t *testing.T) {
+	t.Run("upload", func(t *testing.T) { testCopyDestinationWithTrailingSlash(t, "", "pc:") })
+	t.Run("download", func(t *testing.T) { testCopyDestinationWithTrailingSlash(t, "pc:", "") })
+}
+
+func testCopyDestinationWithTrailingSlash(t *testing.T, from, to string) {
+	host := setupCommandTestHost(t)
+	fixture := newCopyTestRemote(t, host.host)
+	deps := Dependencies{DialControl: fixture.dial}
+	tree := t.TempDir()
+	source := filepath.Join(tree, "source")
+	writeCopyTestFile(t, source, "new", 0o750)
+	copyTo := func(path string) error {
+		_, _, err := executeCommand(t, deps, "cp", from+source, to+path)
+		return err
+	}
+
+	missing := filepath.Join(t.TempDir(), "missing")
+	if err := copyTo(missing + "/"); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Errorf("copy to missing directory returned %v", err)
+	}
+	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("missing destination after copy: %v, want no entry", err)
+	}
+
+	existing := filepath.Join(t.TempDir(), "existing")
+	writeCopyTestFile(t, existing, "old", 0o600)
+	if err := copyTo(existing + "/"); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Errorf("copy to file with trailing slash returned %v", err)
+	}
+	assertCopyTestFile(t, existing, "old", 0o600)
+
+	if err := copyTo(existing); err != nil {
+		t.Fatal(err)
+	}
+	assertCopyTestFile(t, existing, "new", 0o750)
+	directory := t.TempDir()
+	if err := copyTo(directory + "/"); err != nil {
+		t.Fatal(err)
+	}
+	assertCopyTestFile(t, filepath.Join(directory, "source"), "new", 0o750)
+
+	if _, _, err := executeCommand(t, deps, "cp", "-r", from+tree, to+missing+"/"); err != nil {
+		t.Fatal(err)
+	}
+	assertCopyTestFile(t, filepath.Join(missing, "source"), "new", 0o750)
+	fixture.assertNoSessionControls(t)
+}
+
 func TestCopyCommandTransfersDirectoryInBothDirections(t *testing.T) {
 	host := setupCommandTestHost(t)
 	fixture := newCopyTestRemote(t, host.host)

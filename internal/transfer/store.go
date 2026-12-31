@@ -106,7 +106,8 @@ func (s *Store) uploadBeginLocked(request Request) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("transfer: create upload staging file: %w", err)
 	}
-	s.active = &operation{action: "upload", file: tmp, path: dest, info: request.Info}
+	// Receive needs the trailing slash that absolutePath removes.
+	s.active = &operation{action: "upload", file: tmp, path: request.Path, info: request.Info}
 	return Result{Info: request.Info}, nil
 }
 
