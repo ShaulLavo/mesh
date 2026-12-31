@@ -153,7 +153,7 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	}
 	previous, err := readIntentNamed(dir, cfg.HostID, request.SessionID, claim)
 	if err == nil {
-		return resumeIntent(ctx, cfg, dir, previous)
+		return resumeIntent(ctx, cfg, dir, previous, &retryChoice{source, record, request})
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
@@ -187,7 +187,7 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	if err := writeTransaction(dir, intentName(next), next); err != nil {
 		return Result{}, err
 	}
-	return resumeIntent(ctx, cfg, dir, next)
+	return resumeIntent(ctx, cfg, dir, next, nil)
 }
 
 func recoveryRecord(cfg Config, dir string, source Source, action Action) (Record, error) {
@@ -213,7 +213,13 @@ func recoveryRecord(cfg Config, dir string, source Source, action Action) (Recor
 	return record, nil
 }
 
-func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent) (Result, error) {
+type retryChoice struct {
+	source  Source
+	record  Record
+	request Request
+}
+
+func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent, retry *retryChoice) (Result, error) {
 	replacement, inspectErr := cfg.Runtime.Inspect(ctx, saved.Launch.ID)
 	if inspectErr == nil && replacement.Published {
 		if !matchesReplacement(saved, replacement) {
@@ -235,6 +241,25 @@ func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent) (Re
 	if err := ctx.Err(); err != nil {
 		return Result{}, recoveryBoundaryError("transaction.go resumeIntent", err)
 	}
+	return dispatchIntent(ctx, cfg, dir, saved, retry)
+}
+
+func dispatchIntent(ctx context.Context, cfg Config, dir string, saved intent, retry *retryChoice) (Result, error) {
+	// Only a reservation safe to dispatch can take new arguments. Agent plans stay frozen.
+	if retry != nil && saved.Launch.Agent == nil {
+		if !retry.source.Published {
+			return Result{}, fmt.Errorf("session %s: %w", saved.SourceID, ErrUncertain)
+		}
+		if retry.request.Action == ActionDefault && retry.record.Remote != nil {
+			return Result{RecoveredFrom: saved.SourceID, Remote: retry.record.Remote}, nil
+		}
+		launch, cwd, err := chooseLaunch(retry.source, retry.record, retry.request)
+		if err != nil {
+			return Result{}, err
+		}
+		launch.ID, launch.Reservation = saved.Launch.ID, saved.Launch.Reservation
+		saved.Action, saved.Launch, saved.OriginalCwd = retry.request.Action, launch, cwd
+	}
 	saved.Phase = "dispatched"
 	saved.DispatchBootID = cfg.BootID
 	if err := writeTransaction(dir, intentName(saved), saved); err != nil {
@@ -243,7 +268,7 @@ func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent) (Re
 	if err := cfg.Runtime.Launch(ctx, saved.Launch); err != nil {
 		return Result{}, retainLaunchFailure(dir, saved, err)
 	}
-	replacement, err = cfg.Runtime.Inspect(ctx, saved.Launch.ID)
+	replacement, err := cfg.Runtime.Inspect(ctx, saved.Launch.ID)
 	if err != nil || !replacement.Published || !matchesReplacement(saved, replacement) {
 		return Result{}, fmt.Errorf("session %s reserved replacement %s: %w", saved.SourceID, saved.Launch.ID, ErrUncertain)
 	}
