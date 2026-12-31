@@ -60,6 +60,15 @@ func (s Session) State() string {
 	}
 }
 
+func (s Session) listedState() (string, *int) {
+	state := s.State()
+	// A worker can still answer while saving its final result. Keep the code for the exited row.
+	if s.Meta.State == worker.StateExited && state == worker.StateRunning {
+		return state, nil
+	}
+	return state, s.ExitCode
+}
+
 // List returns every session this host knows about, most recently updated first.
 func List() ([]Session, error) {
 	stateDir, err := paths.StateDirPath()

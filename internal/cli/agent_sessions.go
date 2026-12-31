@@ -556,7 +556,8 @@ func listAgentLocalSessions(ctx context.Context, host HostRecord) ([]protocol.Se
 }
 
 func agentLocalSessionRow(current Session, hostID string) protocol.SessionInfo {
-	row := protocol.SessionInfo{ID: current.ID, HostID: hostID, Command: current.Command, Cwd: current.Cwd, State: current.State(), CreatedAt: current.CreatedAt, LastAttachedAt: current.LastAttachedAt, DetachedAt: current.DetachedAt, ExitCode: current.ExitCode, Label: current.Label, UnknownReason: current.UnknownReason}
+	row := protocol.SessionInfo{ID: current.ID, HostID: hostID, Command: current.Command, Cwd: current.Cwd, CreatedAt: current.CreatedAt, LastAttachedAt: current.LastAttachedAt, DetachedAt: current.DetachedAt, Label: current.Label, UnknownReason: current.UnknownReason}
+	row.State, row.ExitCode = current.listedState()
 	addLocalRecoveryInfo(&row, current, hostID)
 	row.Hibernated = localHibernation(current, row.ReplacementID)
 	return row
