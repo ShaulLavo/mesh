@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -159,6 +160,21 @@ func (a *application) legacyRelaunchSession(cmd *cobra.Command, resolved resolve
 // with an unknown reason keeps its last live state after its worker is gone.
 func resumableRow(row protocol.SessionInfo) bool {
 	return row.State == worker.StateDetached && row.UnknownReason == ""
+}
+
+// skippedUnknownError explains why nothing on a host can be resumed when only
+// sessions of unknown state are left. It is nil without such a session.
+func skippedUnknownError(where string, rows []protocol.SessionInfo) error {
+	var skipped []string
+	for _, row := range rows {
+		if liveState(row.State) && row.UnknownReason != "" {
+			skipped = append(skipped, fmt.Sprintf("session %s was skipped because its state is unknown: %s", row.ID, row.UnknownReason))
+		}
+	}
+	if len(skipped) == 0 {
+		return nil
+	}
+	return fmt.Errorf("no session on %s can be resumed: %s", where, strings.Join(skipped, "; "))
 }
 
 func resumableRows(rows []protocol.SessionInfo) []protocol.SessionInfo {

@@ -194,10 +194,18 @@ func Latest() (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
+	var skipped []protocol.SessionInfo
 	for _, s := range all {
-		if s.Liveness != LivenessGone && s.UnknownReason == "" && liveState(s.State()) {
+		if s.Liveness == LivenessGone || !liveState(s.State()) {
+			continue
+		}
+		if s.UnknownReason == "" {
 			return s, nil
 		}
+		skipped = append(skipped, protocol.SessionInfo{ID: s.ID, State: s.State(), UnknownReason: s.UnknownReason})
+	}
+	if err := skippedUnknownError("this host", skipped); err != nil {
+		return Session{}, err
 	}
 	return Session{}, fmt.Errorf("no live sessions on this host")
 }
