@@ -92,6 +92,33 @@ func TestPickerRelaunchAndExplicitTakeoverSelection(t *testing.T) {
 	}
 }
 
+// Enter on a cached row must not carry a takeover or recovery to the live session.
+func TestPickerTakesOverAndRecoversOnlyFromALiveRow(t *testing.T) {
+	for _, state := range []string{"running", "detached", "interrupted", "exited"} {
+		t.Run(state, func(t *testing.T) {
+			remote := cli.HostSessions{
+				Host: cli.HostRecord{ID: "pc-id", MachineName: "pc"}, Stale: true,
+				Sessions: []protocol.SessionInfo{{ID: "7K3D", HostID: "pc-id", State: state}},
+			}
+			current := newPickerModel(t.Context(), cli.PickerInput{Hosts: []cli.HostSessions{remote}, OpenHostID: "pc-id"}, pickerTestNow)
+			if view := ansi.Strip(current.View().Content); !strings.Contains(view, "enter try attach") {
+				t.Fatalf("cached footer =\n%s", view)
+			}
+			want := cli.PickerSelection{HostID: "pc-id", SessionID: "7K3D"}
+			if got := cliSelection(updateModel(t, current, key(tea.KeyEnter)).selection); got != want {
+				t.Errorf("cached selection = %+v, want %+v", got, want)
+			}
+
+			remote.Stale = false
+			current = updateModel(t, current, catalogRefreshResultMsg{epoch: current.catalogEpoch, hostID: "pc-id", snapshot: cli.PickerHostSnapshot{Sessions: remote}})
+			want.TakeOver, want.Relaunch = state == "running", state == "interrupted" || state == "exited"
+			if got := cliSelection(updateModel(t, current, key(tea.KeyEnter)).selection); got != want {
+				t.Errorf("live selection = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestNestedSessionLabelsResolveHostAndContainingSession(t *testing.T) {
 	local := protocol.SessionIdentity{HostID: "laptop-id", SessionID: "7K3D"}
 	remote := protocol.SessionIdentity{HostID: "pc-id", SessionID: "91AZ"}
