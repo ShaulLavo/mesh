@@ -264,6 +264,7 @@ func attachWithTerminal(ctx context.Context, opts AttachOptions, local AttachTer
 	}
 
 	detached := make(chan struct{})
+	inputRelay.detach = func() { detachAttachment(conn, opts.SessionID, send, detached) }
 	var relays sync.WaitGroup
 	defer func() {
 		close(done)
@@ -278,9 +279,7 @@ func attachWithTerminal(ctx context.Context, opts AttachOptions, local AttachTer
 			}
 		}
 		relays.Go(func() { relayTerminalResizes(done, local.Resizes, opts.SessionID, send) })
-		relays.Go(func() {
-			relayInput(inputRelay, func() { detachAttachment(conn, opts.SessionID, send, detached) })
-		})
+		relays.Go(func() { relayInput(inputRelay) })
 		return nil
 	}
 	return state.read(ctx, conn, detached)
