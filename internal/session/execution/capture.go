@@ -463,24 +463,12 @@ func (c *Capture) trimSegments(m *manifest) {
 	if m.End-m.Earliest <= limit {
 		return
 	}
-	if c.store.binding.Mode() == KindPTY {
-		c.trimPTYSuffix(m, limit)
-	} else {
-		m.Earliest = m.End - limit
-		for m.Segments[0].Start+uint64(m.Segments[0].Size) <= m.Earliest {
-			m.Segments = m.Segments[1:]
-		}
+	m.Earliest = m.End - limit
+	for m.Segments[0].Start+uint64(m.Segments[0].Size) <= m.Earliest {
+		m.Segments = m.Segments[1:]
 	}
 	if m.Loss == "" {
 		m.Loss = captureRetention
-	}
-}
-
-func (c *Capture) trimPTYSuffix(m *manifest, limit uint64) {
-	for m.End-m.Earliest > limit {
-		first := m.Segments[0]
-		m.Segments = m.Segments[1:]
-		m.Earliest = first.Start + uint64(first.Size)
 	}
 }
 

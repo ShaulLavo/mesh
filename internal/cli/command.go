@@ -1927,19 +1927,17 @@ func localSessionRowsMeasured(memory procmem.Table) ([]protocol.SessionInfo, err
 	}
 	rows := make([]protocol.SessionInfo, 0, len(sessions))
 	for _, current := range sessions {
+		state, exitCode := current.listedState()
 		row := protocol.SessionInfo{
 			ID:             current.ID,
 			Command:        append([]string(nil), current.Command...),
 			Cwd:            current.Cwd,
-			State:          current.State(),
+			State:          state,
+			ExitCode:       cloneInt(exitCode),
 			CreatedAt:      current.CreatedAt,
 			LastAttachedAt: cloneTime(current.LastAttachedAt),
 			DetachedAt:     cloneTime(current.DetachedAt),
 			UnknownReason:  current.UnknownReason,
-		}
-		if current.ExitCode != nil {
-			code := *current.ExitCode
-			row.ExitCode = &code
 		}
 		addLocalRecoveryInfo(&row, current, host.ID)
 		row.Hibernated = localHibernation(current, row.ReplacementID)

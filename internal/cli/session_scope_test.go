@@ -127,3 +127,50 @@ func TestAgentLocalSessionListExcludesPipes(t *testing.T) {
 	stdout, stderr, err := executeCommand(t, Dependencies{}, "session", "inspect", "7K3D", "--host", owner.ID, "--json")
 	assertAgentSessionFailure(t, stdout, stderr, err, agentSessionsInspect, "session.not_found", 1)
 }
+
+func TestAgentLocalSessionListWhileWorkerExits(t *testing.T) {
+	setupLocalCommandTest(t)
+	state := os.Getenv("MESH_STATE_DIR")
+	owner, _, err := identity.LoadOrCreate(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, status := range map[string]string{"7K3D": worker.StateExited, "8K3D": worker.StateDetached} {
+		writeLocalSessionDir(t, id, status)
+		socket, err := net.Listen("unix", paths.Socket(filepath.Join(state, "s", id)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = socket.Close() })
+	}
+	stdout, stderr, err := executeCommand(t, Dependencies{}, "session", "list", "--host", owner.ID, "--json")
+	assertCacheCommandStatus(t, stdout, stderr, err, 0)
+	page, _ := sessionCacheList(t, HostRecord{ID: owner.ID}, cacheOffline, 0)
+	if len(page.Sessions) != 2 || page.Sessions[1].ID != "8K3D" || page.Sessions[1].State != worker.StateDetached {
+		t.Fatalf("missing detached session: %+v", page.Sessions)
+	}
+	first := page.Sessions[0]
+	if first.ID != "7K3D" || first.State != worker.StateRunning || first.ExitCode != nil {
+		t.Fatalf("answering worker = %+v", first)
+	}
+	rows, err := localSessionRows()
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("local rows = %+v, %v", rows, err)
+	}
+	if err := validateAgentSessionRows(owner.ID, rows); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLocalSessionExitCodeFollowsState(t *testing.T) {
+	code := 37
+	current := Session{Dir: t.TempDir(), Meta: worker.Meta{ID: "7K3D", State: worker.StateExited, ExitCode: &code, CreatedAt: commandTestTime, Command: []string{"sh"}}, Liveness: LivenessGone}
+	row := agentLocalSessionRow(current, "host")
+	if row.State != worker.StateExited || row.ExitCode == nil || *row.ExitCode != code {
+		t.Fatalf("lost final result: %+v", row)
+	}
+	current.Liveness, current.Meta.State = LivenessAlive, worker.StateRunning
+	if err := validateAgentSessionRow("host", agentLocalSessionRow(current, "host")); err == nil {
+		t.Fatal("accepted running metadata with an exit code")
+	}
+}

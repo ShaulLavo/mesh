@@ -33,8 +33,8 @@ func TestCaptureSixteenMiBSuffixAndConcurrentReaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data := bytes.Repeat([]byte{'q'}, captureSegment)
-	for index := uint64(0); index < 255; index++ {
+	data := bytes.Repeat([]byte("qr"), captureSegment/2)
+	for index := uint64(0); index < captureSuffix/captureSegment; index++ {
 		_, err := capture.commit(captureBatch{data: data, start: index * captureSegment, observed: (index + 1) * captureSegment})
 		if err != nil {
 			t.Fatal(err)
@@ -47,13 +47,15 @@ func TestCaptureSixteenMiBSuffixAndConcurrentReaders(t *testing.T) {
 		group.Go(func() { failures <- readWhileWrapping(ctx, reader, b) })
 	}
 	defer func() { cancel(); group.Wait(); close(failures) }()
-	for index := uint64(255); index < 258; index++ {
-		_, err := capture.commit(captureBatch{data: data, start: index * captureSegment, observed: (index + 1) * captureSegment})
-		if err != nil {
+	checkFirstWrappedByte(t, capture, readers[0], b)
+	end := uint64(captureSuffix + 1)
+	for _, chunk := range [][]byte{data[1:], data} {
+		next := end + uint64(len(chunk))
+		if _, err := capture.commit(captureBatch{data: chunk, start: end, observed: next}); err != nil {
 			t.Fatal(err)
 		}
+		end = next
 	}
-	end := uint64(258 * captureSegment)
 	final, err := capture.commit(captureBatch{start: end, observed: end, final: true, reason: "eof"})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +75,7 @@ func TestCaptureSixteenMiBSuffixAndConcurrentReaders(t *testing.T) {
 		t.Fatalf("stale reader silently jumped: %+v %v", expired, err)
 	}
 	page, err := readers[1].Page(t.Context(), b, "pty", "", MaxPage)
-	if err != nil || len(page.Bytes) != MaxPage || !bytes.Equal(page.Bytes, bytes.Repeat([]byte{'q'}, MaxPage)) {
+	if err != nil || len(page.Bytes) != MaxPage || !bytes.Equal(page.Bytes, bytes.Repeat([]byte("qr"), MaxPage/2)) {
 		t.Fatalf("max page: bytes=%d error=%v", len(page.Bytes), err)
 	}
 	entries, err := files.Names(streamPath(b, KindPTY, "."))
@@ -95,6 +97,27 @@ func TestCaptureSixteenMiBSuffixAndConcurrentReaders(t *testing.T) {
 		t.Fatalf("unbounded or missing segments: %d", diskBytes)
 	}
 }
+
+func checkFirstWrappedByte(t *testing.T, capture *Capture, reader *Output, b Binding) {
+	t.Helper()
+	first, err := reader.Page(t.Context(), b, KindPTY, "", 1)
+	if err != nil || string(first.Bytes) != "q" || first.Loss != "" {
+		t.Fatalf("at the retention limit: bytes=%q loss=%q err=%v", first.Bytes, first.Loss, err)
+	}
+	summary, err := capture.commit(captureBatch{data: []byte("q"), start: captureSuffix, observed: captureSuffix + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := reader.Page(t.Context(), b, KindPTY, first.NextCursor, 1)
+	if err != nil || kept.Gap || string(kept.Bytes) != "r" || summary.Earliest != "1" || summary.Loss != captureRetention {
+		t.Fatalf("one byte past the retention limit: %+v bytes=%q err=%v", summary, kept.Bytes, err)
+	}
+	expired, err := reader.Page(t.Context(), b, KindPTY, first.StartCursor, 1)
+	if !errors.Is(err, ErrCursorExpired) || !expired.Gap || len(expired.Bytes) != 0 || expired.EarliestCursor != first.NextCursor {
+		t.Fatalf("expected a one-byte gap: %+v %v", expired, err)
+	}
+}
+
 func readWhileWrapping(ctx context.Context, reader *Output, b Binding) error {
 	cursor := ""
 	for ctx.Err() == nil {

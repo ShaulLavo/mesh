@@ -123,7 +123,8 @@ func (l *lifecycle) connectOwned(ctx context.Context, id protocol.SessionID) (tr
 }
 
 func (l *lifecycle) sessionExit(id string) (*int, bool) {
-	meta, err := worker.ReadMeta(filepath.Join(l.sessionsDir, id))
+	dir := filepath.Join(l.sessionsDir, id)
+	meta, err := worker.ReadMeta(dir)
 	if err != nil {
 		// A missing or unreadable record proves nothing about the worker. Only
 		// an exit record or a process group seen gone below ends a session;
@@ -138,10 +139,21 @@ func (l *lifecycle) sessionExit(id string) (*int, bool) {
 	// means nothing is left. The socket check matters: a live worker spends a
 	// moment draining output between reaping the command and recording why
 	// it exited, and that exit status is what a failed start reports.
-	if meta.PID > 0 && errors.Is(syscall.Kill(-meta.PID, 0), syscall.ESRCH) && errors.Is(syscall.Kill(meta.PID, 0), syscall.ESRCH) {
-		return nil, !l.workerAnswers(id)
+	if meta.PID <= 0 || !errors.Is(syscall.Kill(-meta.PID, 0), syscall.ESRCH) || !errors.Is(syscall.Kill(meta.PID, 0), syscall.ESRCH) {
+		return nil, false
 	}
-	return nil, false
+	if l.workerAnswers(id) {
+		return nil, false
+	}
+	// The worker can replace the file we opened above before closing its socket.
+	final, err := worker.ReadMeta(dir)
+	if err != nil || final.PID != meta.PID {
+		return nil, false
+	}
+	if final.State == worker.StateExited {
+		return final.ExitCode, true
+	}
+	return nil, true
 }
 
 // exitRecordable checks the socket before the record: the worker closes its
