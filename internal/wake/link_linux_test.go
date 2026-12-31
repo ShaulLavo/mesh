@@ -469,9 +469,11 @@ func TestDenyWithoutAKnownCardTakesBackWhatWasStored(t *testing.T) {
 	if !m.leftSettings() {
 		t.Fatal("the drop-in doesn't count as left")
 	}
-	if _, err := m.deny(t.Context(), ""); err != nil {
+	notes, err := m.deny(t.Context(), "")
+	if err != nil {
 		t.Fatal(err)
 	}
+	requireText(t, strings.Join(notes, "\n"), "no wired network card is in use", "waking is off there now", testCard)
 	if m.awake[testCard] || m.leftSettings() {
 		t.Fatalf("wakes=%t left=%t, want neither", m.awake[testCard], m.leftSettings())
 	}

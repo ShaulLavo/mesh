@@ -213,6 +213,8 @@ func (l *linkFiles) deny(ctx context.Context, device string) ([]string, error) {
 	switch {
 	case len(cards) == 0:
 		notes = append(notes, NoCardNote)
+	case device == "":
+		notes = append(notes, fmt.Sprintf("Note: no wired network card is in use. What Mesh stored before is for %s, so waking is off there now.", strings.Join(others, ", ")))
 	case len(others) != 0:
 		notes = append(notes, fmt.Sprintf("Note: this also turned waking off for %s, because the same files are for them.", strings.Join(others, ", ")))
 	}
