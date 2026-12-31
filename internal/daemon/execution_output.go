@@ -251,8 +251,8 @@ func (l *lifecycle) executionWaitResult(ctx context.Context, req protocol.Contro
 		}
 		return response, executionBoundaryError("execution control", err)
 	}
-	r, err = j.Complete(ctx, r.Binding, result)
-	response, _ = executionResponse(req, r, nil)
+	completed, err := j.Complete(ctx, r.Binding, result)
+	response, _ = executionResponse(req, latestReceipt(completed, r), nil)
 	if err == nil {
 		response.ExecutionWait = executionWaitCompleted
 	}
