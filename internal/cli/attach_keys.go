@@ -32,6 +32,10 @@ type inputScanner struct {
 	pasting bool
 	// pastedAt is when the paste last brought anything but the detach key.
 	pastedAt time.Time
+	// loneKey is the start of a key that came alone during a paste. It was already
+	// forwarded; the rest completes it only within keySequenceWait of loneKeyAt.
+	loneKey   []byte
+	loneKeyAt time.Time
 	// tail is the end of the last input when a sequence may continue in the next.
 	// During a paste it was already forwarded; otherwise it is held back.
 	tail []byte
@@ -41,15 +45,39 @@ type inputScanner struct {
 
 // scan returns the bytes for the session and whether a claimed key follows them.
 func (s *inputScanner) scan(claimed, input []byte) ([]byte, bool) {
-	keyAlone := s.pasting && s.isClaimedKey(claimed, input)
-	if keyAlone && time.Since(s.pastedAt) >= abandonedPasteWait {
+	alone := s.pasting && s.arrivedAlone(claimed, input)
+	if alone && len(s.loneKey) == 0 && time.Since(s.pastedAt) >= abandonedPasteWait {
 		return nil, true
 	}
 	payload, taken := s.cut(claimed, input)
-	if s.pasting && !keyAlone {
+	if s.pasting && !alone {
 		s.pastedAt = time.Now()
 	}
 	return payload, taken
+}
+
+// arrivedAlone reports whether a paste brought one claimed key and nothing else, or
+// the start of a key, which it keeps because a read can end inside a sequence.
+func (s *inputScanner) arrivedAlone(claimed, input []byte) bool {
+	start := s.loneKey
+	s.loneKey = nil
+	if len(start) > 0 && time.Since(s.loneKeyAt) >= keySequenceWait {
+		// The rest never came, so it was pasted text.
+		s.pastedAt = s.loneKeyAt
+		start = nil
+	}
+	key := slices.Concat(start, input)
+	if s.isClaimedKey(claimed, key) {
+		return true
+	}
+	if len(key) == 0 || !unfinishedKey(key) {
+		return false
+	}
+	if len(start) == 0 {
+		s.loneKeyAt = time.Now()
+	}
+	s.loneKey = key
+	return true
 }
 
 // isClaimedKey reports whether the input is one claimed key and nothing else.
