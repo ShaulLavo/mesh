@@ -240,8 +240,9 @@ func (a *application) relaySSHPipes(parent context.Context, pipes *sshCommandPip
 	}
 	defer closeError()
 	var streams sync.WaitGroup
-	streams.Go(func() { relaySSHOutput(owner.abort, output, pipes.output) })
-	streams.Go(func() { relaySSHOutput(owner.abort, stderr, pipes.stderr) })
+	var stdoutErr, stderrErr error
+	streams.Go(func() { stdoutErr = relaySSHOutput(ctx, owner.abort, "stdout", output, pipes.output) })
+	streams.Go(func() { stderrErr = relaySSHOutput(ctx, owner.abort, "stderr", stderr, pipes.stderr) })
 	inputDone := make(chan struct{})
 	go func() { defer close(inputDone); _, _ = io.Copy(pipes.input, input.reader); _ = pipes.input.Close() }()
 	defer func() { input.cancel(); _ = pipes.input.Close(); <-inputDone }()
@@ -254,14 +255,29 @@ func (a *application) relaySSHPipes(parent context.Context, pipes *sshCommandPip
 		closeSSHFiles(pipes.files)
 	}
 	streams.Wait()
+	// A failed local write can itself disconnect the owner.
+	if writeErr := errors.Join(stdoutErr, stderrErr); writeErr != nil {
+		return writeErr
+	}
 	return pooledSSHResult(result, err)
 }
 
-func relaySSHOutput(abort func(), output io.Writer, input *os.File) {
-	if _, err := io.Copy(output, input); err != nil {
-		abort()
-		_ = input.Close()
+func relaySSHOutput(ctx context.Context, abort func(), stream string, output io.Writer, input *os.File) error {
+	_, err := io.Copy(output, input)
+	if err == nil {
+		return nil
 	}
+	abort()
+	_ = input.Close()
+	// Keep the command result when a downstream reader quits early.
+	if errors.Is(err, io.ErrClosedPipe) || errors.Is(err, syscall.EPIPE) {
+		return nil
+	}
+	// The owner can cancel a write or close the input while it is being read.
+	if cause := ctx.Err(); cause != nil && (errors.Is(err, cause) || errors.Is(err, os.ErrClosed)) {
+		return nil
+	}
+	return fmt.Errorf("local SSH %s: %w", stream, err)
 }
 
 func pooledSSHResult(result sshHelperResult, err error) error {
