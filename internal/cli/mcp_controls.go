@@ -288,7 +288,8 @@ func (c *mcpControls) Run(ctx context.Context, req meshmcp.RunRequest) (meshmcp.
 // left; every later failure leaves the outcome unknown.
 func runTransportFailure(err error, hostID string, target *meshmcp.TargetMeta) meshmcp.CallOutcome {
 	if errors.Is(err, errRunPoolFull) {
-		return failOutcome(meshmcp.RunOperation, target, agentapi.Fail(agentapi.ResourceLimit, meshmcp.RunOperation, hostID, "Every mesh_run slot for this host is busy; nothing ran.").Err)
+		const message = "Every mesh_run slot for this host is busy. Nothing ran. Retry when a slot is free."
+		return failOutcome(meshmcp.RunOperation, target, agentapi.Fail(agentapi.ResourceLimit, meshmcp.RunOperation, hostID, message).Err)
 	}
 	if isPreDispatchError(err) || errors.Is(err, transport.ErrDestinationIdentityMismatch) || errors.Is(err, transport.ErrAuthentication) {
 		return failOutcome(meshmcp.RunOperation, target, agentError(err, meshmcp.RunOperation, hostID, agentapi.HostUnreachable))
