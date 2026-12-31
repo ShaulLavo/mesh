@@ -251,8 +251,24 @@ need() {
 	command -v "$1" >/dev/null 2>&1 || fail "$1 is required"
 }
 
+prepare_activation() {
+	state_dir=$HOME/.local/state/mesh
+	activation_pending=$state_dir/activation.pending
+	mkdir -p "$state_dir"
+	chmod 0700 "$state_dir"
+	if [ -f "$activation_pending" ]; then
+		activation_required=1
+	fi
+}
+
 mark_activation_pending() {
-	if [ "$manage_service" -eq 1 ] && [ "$activation_required" -eq 0 ]; then
+	if [ "${MESH_SKIP_SERVICE:-0}" = 1 ]; then
+		# A client upgrade can replace the executable of an installed service.
+		[ "$binary_dir" -ef "$HOME/.local/bin" ] || return 0
+		[ -f "$service_path" ] || return 0
+		prepare_activation
+	fi
+	if [ "$activation_required" -eq 0 ]; then
 		: >"$activation_pending" || fail "cannot mark the service activation pending"
 		activation_required=1
 	fi
@@ -289,15 +305,13 @@ install_systemd_service() {
 		loginctl enable-linger "$user" >/dev/null 2>&1 ||
 			fail "cannot enable user lingering; run: loginctl enable-linger $user"
 	fi
-	unit_dir=$HOME/.config/systemd/user
-	unit_path=$unit_dir/mesh.service
-	mkdir -p "$unit_dir"
-	chmod 0700 "$unit_dir"
-	if [ ! -f "$unit_path" ] || ! cmp -s "$rendered_service" "$unit_path"; then
+	mkdir -p "$service_dir"
+	chmod 0700 "$service_dir"
+	if [ ! -f "$service_path" ] || ! cmp -s "$rendered_service" "$service_path"; then
 		mark_activation_pending
-		unit_tmp=$unit_dir/.mesh.service.$$
+		unit_tmp=$service_dir/.mesh.service.$$
 		install -m 0644 "$rendered_service" "$unit_tmp"
-		mv -f "$unit_tmp" "$unit_path"
+		mv -f "$unit_tmp" "$service_path"
 	fi
 	if [ "$activation_required" -eq 1 ]; then
 		systemctl --user daemon-reload >/dev/null
@@ -321,33 +335,29 @@ activation_failed() {
 install_launchd_service() {
 	need launchctl
 	uid=$(id -u)
-	agent_dir=$HOME/Library/LaunchAgents
-	plist_path=$agent_dir/dev.shaulavo.mesh.plist
-	mkdir -p "$HOME/.local/state/mesh" "$agent_dir"
-	chmod 0700 "$HOME/.local/state/mesh" "$agent_dir"
-	if [ ! -f "$plist_path" ] || ! cmp -s "$rendered_service" "$plist_path"; then
+	mkdir -p "$HOME/.local/state/mesh" "$service_dir"
+	chmod 0700 "$HOME/.local/state/mesh" "$service_dir"
+	if [ ! -f "$service_path" ] || ! cmp -s "$rendered_service" "$service_path"; then
 		reload_required=1
 		mark_activation_pending
-		plist_tmp=$agent_dir/.dev.shaulavo.mesh.plist.$$
+		plist_tmp=$service_dir/.dev.shaulavo.mesh.plist.$$
 		install -m 0644 "$rendered_service" "$plist_tmp"
-		mv -f "$plist_tmp" "$plist_path"
+		mv -f "$plist_tmp" "$service_path"
 	fi
-	activate_launchd_service "$uid" "$plist_path" "$reload_required"
+	activate_launchd_service "$uid" "$service_path" "$reload_required"
 }
 
-activation_required=0
-manage_service=0
-if [ "${MESH_SKIP_SERVICE:-0}" != 1 ]; then
-	manage_service=1
-	state_dir=$HOME/.local/state/mesh
-	activation_pending=$state_dir/activation.pending
-	mkdir -p "$state_dir"
-	chmod 0700 "$state_dir"
-	if [ -f "$activation_pending" ]; then
-		activation_required=1
-	fi
+if [ "$target_os" = linux ]; then
+	service_dir=$HOME/.config/systemd/user
+	service_path=$service_dir/mesh.service
 else
-	activation_pending=
+	service_dir=$HOME/Library/LaunchAgents
+	service_path=$service_dir/dev.shaulavo.mesh.plist
+fi
+
+activation_required=0
+if [ "${MESH_SKIP_SERVICE:-0}" != 1 ]; then
+	prepare_activation
 fi
 # A previous failure may have published a plist that launchd has not loaded yet.
 reload_required=$activation_required
