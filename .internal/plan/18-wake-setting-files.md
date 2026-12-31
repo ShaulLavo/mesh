@@ -50,6 +50,14 @@ reading the code for this plan and have no test yet.
 5. `Disarm` ends with `Inspect`, which fails for a card without wake support. `deny`
    now passes that error on, so it always fails on such a machine.
 
+[#665](https://github.com/ShaulLavo/mesh/pull/665) repaired the second `allow` on main
+until this plan is done. Its last review left two rare points to cover here:
+
+6. A driver accepts the request but doesn't keep it, and writing the file fails too. The
+   error then says that waking is on. Read the card back before an error says so.
+7. A `MACAddress=` line can list several addresses. Mesh compares the whole line with one
+   address, so no card matches. Compare each address, and never drop the others.
+
 ## Design
 
 Findings 1 and 2 exist only because `deny` changes the cards first and may have to put
