@@ -213,10 +213,18 @@ func (l *lifecycle) executionWait(ctx context.Context, req protocol.Control, j *
 	interval, started := executionWaitFirstPoll, time.Now()
 	timer := time.NewTimer(interval)
 	defer timer.Stop()
+	var seen uint64
 	for {
 		response, err := l.executionWaitResult(ctx, req, j, r)
 		if err != nil || response.ExecutionWait == executionWaitCompleted {
 			return response, executionBoundaryError("execution control", err)
+		}
+		current, err := j.CheckLaunch(ctx, r, &seen)
+		if err != nil {
+			return response, executionBoundaryError("check execution launch", err)
+		}
+		if current.Phase == executionTerminalPhase {
+			return l.executionWaitResult(ctx, req, j, current)
 		}
 		timer.Reset(interval)
 		select {
