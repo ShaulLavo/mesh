@@ -143,7 +143,7 @@ func outputDue(r Receipt, now time.Time) bool {
 	return r.Phase == phaseTerminal && r.OutputRetainUntil != nil && (r.OutputExpired || !now.Before(*r.OutputRetainUntil))
 }
 
-func (j *Journal) interruptedPipe(ctx context.Context, b Binding) (Result, error) {
+func (j *Journal) interruptedResult(ctx context.Context, b Binding) (Result, error) {
 	r := Result{Binding: b, Termination: Termination{Kind: interrupted, Reason: "host_reboot"}, Capture: "incomplete"}
 	for _, stream := range b.Streams() {
 		s := newStreamStore(j.files, b, stream)
