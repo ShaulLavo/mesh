@@ -76,9 +76,9 @@ func armNIC(ctx context.Context, output io.Writer, mac string, arm bool) (wake.A
 // hidden because operators run the visible commands; this is what those re-run
 // under sudo.
 func armWakeCommand(arm bool) *cobra.Command {
-	verb, short := "arm", "Enable wake on magic packet for this host's wired NIC"
+	verb, short, configure := "arm", "Enable wake on magic packet for this host's wired NIC", wake.Arm
 	if !arm {
-		verb, short = "disarm", "Disable wake on magic packet for this host's wired NIC"
+		verb, short, configure = "disarm", "Disable wake on magic packet for this host's wired NIC", wake.Disarm
 	}
 	var mac string
 	var emitJSON bool
@@ -90,10 +90,7 @@ func armWakeCommand(arm bool) *cobra.Command {
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), wakeArmTimeout)
 			defer cancel()
-			state, err := wake.Disarm(ctx, mac)
-			if arm {
-				state, err = wake.Arm(ctx, mac)
-			}
+			state, err := configure(ctx, mac)
 			if err != nil {
 				return err
 			}

@@ -227,6 +227,10 @@ jobs:
         id: installer
         if: matrix.platform == 'darwin/arm64'
         run: go test -race -count=1 -run '^TestDarwinInstallerLaunchdActivation$' ./scripts/install
+      - name: Verify Darwin wake settings
+        id: wake
+        if: matrix.platform == 'darwin/arm64'
+        run: go test -race -count=1 -run '^TestDarwin' ./internal/wake
       - name: Verify native pinned-fleet enrollment
         id: enrollment
         run: |
@@ -298,6 +302,7 @@ jobs:
           SUPERVISOR: ${{ steps.supervisor.outcome }}
           AUTH: ${{ steps.auth.outcome }}
           INSTALLER: ${{ steps.installer.outcome }}
+          WAKE: ${{ steps.wake.outcome }}
           ENROLLMENT: ${{ steps.enrollment.outcome }}
           ARM_ENROLLMENT: ${{ steps.arm_enrollment.outcome }}
           NAMING: ${{ steps.naming.outcome }}
@@ -329,7 +334,7 @@ jobs:
           require_steps "$amd64_or_darwin" SOCKETS
           require_steps "$auth" AUTH
           require_steps "$arm_enrollment" ARM_ENROLLMENT
-          require_steps "$darwin" DARWIN_CLEANUP SUPERVISOR INSTALLER
+          require_steps "$darwin" DARWIN_CLEANUP SUPERVISOR INSTALLER WAKE
 
           case "$INSTALLED_REQUIRED" in
             true)
