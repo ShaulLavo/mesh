@@ -271,8 +271,8 @@ func TestContextReadDuringAClockRollbackStillCountsAsUse(t *testing.T) {
 }
 
 // A closed context expires 30 days after its close on the wall clock alone,
-// even on a new boot whose uptime is short; a closed context with a running
-// job is kept, and an expired one's open key then opens a new context.
+// even on a new boot whose uptime is short. Only an unresolved dispatch
+// keeps its closed context past the deadline.
 func TestClosedContextsExpireThirtyDaysAfterTheirClose(t *testing.T) {
 	dir := t.TempDir()
 	j, err := Open(dir, "boot", "coordinator")
@@ -280,11 +280,23 @@ func TestClosedContextsExpireThirtyDaysAfterTheirClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	idle := openTestContext(t, j, ownerA, "idle", "/work")
-	busy := openTestContext(t, j, ownerA, "busy", "/work")
-	if _, _, err := reserveJob(t, j, jobKey(ownerA, busy.ID, "run"), "x", nil); err != nil {
+	abandoned := openTestContext(t, j, ownerA, "abandoned", "/work")
+	if _, _, err := reserveJob(t, j, jobKey(ownerA, abandoned.ID, "run"), "x", nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{idle.ID, busy.ID} {
+	busy := openTestContext(t, j, ownerA, "busy", "/work")
+	job, _, err := reserveJob(t, j, jobKey(ownerA, busy.ID, "run"), "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := j.ReadLaunchSnapshot(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Dispatch(t.Context(), job.Binding, snapshot.Intent); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{idle.ID, abandoned.ID, busy.ID} {
 		if _, err := j.CloseContext(t.Context(), ownerA, id, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -311,7 +323,7 @@ func TestClosedContextsExpireThirtyDaysAfterTheirClose(t *testing.T) {
 	if err := rebooted.MaintainContexts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if !contextRecordKept(rebooted, idle.ID) {
+	if !contextRecordKept(rebooted, idle.ID) || !contextRecordKept(rebooted, abandoned.ID) {
 		t.Fatal("closed context expired before 30 days after its close")
 	}
 	rebooted.now = func() time.Time { return closedAt.Add(contextIdleExpiry + time.Hour) }
@@ -320,6 +332,9 @@ func TestClosedContextsExpireThirtyDaysAfterTheirClose(t *testing.T) {
 	}
 	if contextRecordKept(rebooted, idle.ID) || !contextRecordKept(rebooted, busy.ID) {
 		t.Fatalf("after 30 days closed: idle kept %t, busy kept %t; want only the busy one", contextRecordKept(rebooted, idle.ID), contextRecordKept(rebooted, busy.ID))
+	}
+	if contextRecordKept(rebooted, abandoned.ID) {
+		t.Fatal("undispatched reservation kept its closed context after 30 days")
 	}
 	if again := openTestContext(t, rebooted, ownerA, "idle", "/work"); again.ID == idle.ID {
 		t.Fatal("an expired context's open key replayed the purged context")

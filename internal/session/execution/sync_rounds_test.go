@@ -142,17 +142,15 @@ func settledByReplacement(t *testing.T, j *Journal, k Key) Receipt {
 	return settled
 }
 
-// The reserved receipt is durable before the dispatch record is written, so a
-// coordinator that dies after acceptance and before dispatch still settles as
-// not_started.
-func TestCoordinatorExitBeforeDispatchSettlesNotStarted(t *testing.T) {
+// After allocation, the attempt and reservation are published first. Stop
+// before publishing either the dispatch record or the dispatched receipt.
+func exitWithReservedReceipt(t *testing.T, stop int) (*Journal, Receipt, Intent) {
+	t.Helper()
 	j, k, i, env := pipeJournalFixture(t)
 	exited := runUntilExit(func() {
 		_, _, _ = j.ReserveAndDispatch(t.Context(), k, i, func() (Binding, error) {
 			b, err := newTestBinding(t, j, k, i, env)
-			// After the allocation: the attempt round, the reserved receipt,
-			// then the dispatch record, where the coordinator dies.
-			exitAtPublish(j.files, 3)
+			exitAtPublish(j.files, stop)
 			return b, err
 		})
 	})
@@ -164,8 +162,84 @@ func TestCoordinatorExitBeforeDispatchSettlesNotStarted(t *testing.T) {
 	if err := j.files.Read(requestName(k.Hash()), &saved); err != nil || saved.Phase != phaseReserved {
 		t.Fatalf("receipt on disk: %s %v", saved.Phase, err)
 	}
-	if settled := settledByReplacement(t, j, k); settled.Phase != phaseTerminal || settled.LaunchOutcome != notStarted {
+	return j, saved, i
+}
+
+func TestCoordinatorExitBeforeDispatchSettlesNotStarted(t *testing.T) {
+	j, saved, _ := exitWithReservedReceipt(t, 3)
+	if settled := settledByReplacement(t, j, saved.Key); settled.Phase != phaseTerminal || settled.LaunchOutcome != notStarted {
 		t.Fatalf("replacement settled phase=%s outcome=%s", settled.Phase, settled.LaunchOutcome)
+	}
+}
+
+func TestRebootBeforeDispatchSettlesNotStarted(t *testing.T) {
+	j, saved, intent := exitWithReservedReceipt(t, 3)
+	if err := j.files.check(attempt(saved.Binding, "dispatch.json"), false); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dispatch record: %v", err)
+	}
+	boot := reopenTestJournal(t, j)
+	got, owner, err := boot.ReserveAndDispatch(t.Context(), saved.Key, intent, func() (Binding, error) {
+		t.Fatal("allocated a second attempt")
+		return Binding{}, ErrUnknown
+	})
+	if err != nil || owner || got.Binding != saved.Binding || got.Phase != phaseTerminal || got.Result == nil {
+		t.Fatalf("replay: owner=%v phase=%s err=%v", owner, got.Phase, err)
+	}
+	if got.LaunchOutcome != notStarted || got.Result.Termination.Kind != notStarted || got.RetainUntil == nil || got.OutputRetainUntil != nil {
+		t.Fatalf("abandoned reservation: %+v", got)
+	}
+	if err := boot.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	again, err := boot.Lookup(t.Context(), saved.Key)
+	if err != nil || again.Binding != saved.Binding || again.Result == nil || again.Result.Termination != got.Result.Termination {
+		t.Fatalf("settled key: %+v %v", again, err)
+	}
+}
+
+func TestOnlyCurrentBootCanKeepItsOwnReservationPending(t *testing.T) {
+	j, key, intent, env := journalFixture(t)
+	r, owner, err := reserveTest(t, j, key, intent, env)
+	if err != nil || !owner {
+		t.Fatalf("reserve: owner=%v err=%v", owner, err)
+	}
+	if current, err := j.Lookup(t.Context(), key); !errors.Is(err, ErrProgress) || current.Phase != phaseReserved {
+		t.Fatalf("current reservation: %+v %v", current, err)
+	}
+	boot, err := Open(j.files.root.Name(), "other-boot", j.owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = boot.Close() }()
+	got, err := boot.Exact(t.Context(), r.Binding)
+	if err != nil || got.Result == nil || got.Result.Termination.Kind != notStarted {
+		t.Fatalf("old reservation: phase=%s outcome=%s err=%v", got.Phase, got.LaunchOutcome, err)
+	}
+}
+
+func TestRebootWithDispatchButReservedReceiptStaysUncertain(t *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		j, saved, intent := exitWithReservedReceipt(t, 4)
+		name := attempt(saved.Binding, "dispatch.json")
+		var d dispatch
+		if err := j.files.Read(name, &d); err != nil || d.Binding != saved.Binding {
+			t.Fatalf("dispatch: %+v %v", d, err)
+		}
+		if damaged {
+			damageDispatchRecord(t, j, name)
+		}
+		boot := reopenTestJournal(t, j)
+		got, owner, err := boot.ReserveAndDispatch(t.Context(), saved.Key, intent, nil)
+		if !errors.Is(err, ErrUnknown) || owner || got.Binding != saved.Binding || got.Phase != phaseUncertain || got.Result != nil || got.RetainUntil != nil {
+			t.Fatalf("damaged=%v owner=%v receipt=%+v err=%v", damaged, owner, got, err)
+		}
+	}
+}
+
+func damageDispatchRecord(t *testing.T, j *Journal, name string) {
+	t.Helper()
+	if _, err := j.files.Publish(name, "bad dispatch", false); err != nil {
+		t.Fatal(err)
 	}
 }
 
