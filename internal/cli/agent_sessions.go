@@ -36,6 +36,9 @@ const (
 	agentSessionsInspect    = "sessions.inspect"
 )
 
+// A launch record includes the full argument list, which JSON escaping can expand sixfold.
+const maxSessionMetadataBytes = 16 << 20
+
 type agentSessionOptions struct {
 	host                 string
 	json                 bool
@@ -590,7 +593,7 @@ func readAgentLocalSession(ctx context.Context, dir string, workers func() worke
 	if err != nil {
 		return Session{}, false, fmt.Errorf("stat passive session metadata: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Size() > recovery.MaxRecordBytes {
+	if !info.Mode().IsRegular() || info.Size() > maxSessionMetadataBytes {
 		return Session{}, false, errors.New("session metadata is not a bounded regular file")
 	}
 	meta, err := worker.ReadMeta(dir)

@@ -147,6 +147,43 @@ func TestAgentLocalSessionOversizedCommand(t *testing.T) {
 	checkCommandOmission(t, page.Sessions, diagnostics, row, agentSessionsList)
 }
 
+func TestAgentLocalSessionListWithExpandedMetadata(t *testing.T) {
+	state := compactSocketTempDir(t)
+	t.Setenv("MESH_STATE_DIR", state)
+	t.Setenv("MESH_CONFIG_DIR", t.TempDir())
+	owner, _, err := identity.LoadOrCreate(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	host := HostRecord{ID: owner.ID}
+	const large, other = "7K3D", "8K3D"
+	writeLocalSessionDir(t, large, worker.StateExited)
+	writeLocalSessionDir(t, other, worker.StateExited)
+	dir := filepath.Join(state, "s", large)
+	meta, err := worker.ReadMeta(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each ampersand becomes six bytes in the worker's JSON record.
+	meta.Command = slices.Repeat([]string{strings.Repeat("&", 64)}, 5000)
+	meta.Command[0] = "/bin/echo"
+	if err := worker.WriteMeta(dir, meta); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(paths.Meta(dir))
+	if err != nil || info.Size() <= recovery.MaxRecordBytes {
+		t.Fatalf("expected metadata larger than a checkpoint, got %v, %v", info, err)
+	}
+	page, _ := sessionCacheList(t, host, cacheOffline, 0)
+	if len(page.Sessions) != 2 || page.Sessions[0].ID != large || page.Sessions[1].ID != other {
+		t.Fatalf("local summaries = %+v", page.Sessions)
+	}
+	detail, _ := inspectSessionCommand(t, host, cacheOffline, other, 0)
+	if detail.Session.ID != other || detail.Saved == nil {
+		t.Fatalf("missing inspection of the other session: %+v", detail)
+	}
+}
+
 func TestMCPSessionOversizedCommand(t *testing.T) {
 	host := sessionCacheHost(t)
 	row := sessionCacheRows(host, "human")[1]
