@@ -296,6 +296,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.resizeList()
 	}
 	if m.screen == sessionScreen && m.selectedSessionID() != before {
+		m.openNotice = ""
 		if !sessionActionBusy(m.sessionAction) {
 			m.notice = ""
 			if m.sessionAction.phase == sessionActionFailed {
@@ -460,7 +461,7 @@ func (m *model) enterSessions(hostIndex int) {
 	m.selectedHost = hostIndex
 	m.hosts[hostIndex].sessions = orderSessionsByActivity(m.hosts[hostIndex].sessions)
 	m.screen = sessionScreen
-	m.notice = ""
+	m.notice, m.openNotice = "", ""
 	m.list.SetDelegate(sessionDelegate{styles: m.styles, now: m.now, privacy: m.privacy})
 	m.list.SetStatusBarItemName("session", "sessions")
 	_ = m.list.SetItems(sessionItems(m.currentHost().sessions))

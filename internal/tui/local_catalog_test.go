@@ -204,6 +204,42 @@ func TestPickerSaysWhyItOpenedAgain(t *testing.T) {
 	expect(current, false)
 }
 
+func TestPickerKeepsTheOpenNoticeOnItsOwnRow(t *testing.T) {
+	const notice = "Did not attach: 7K3D is in use"
+	hosts := []cli.HostSessions{
+		{Host: cli.HostRecord{ID: "pc-id", MachineName: "pc"}, Stale: true, Sessions: []protocol.SessionInfo{
+			{ID: "7K3D", HostID: "pc-id", State: "running"}, {ID: "91AZ", HostID: "pc-id", State: "running"},
+		}},
+		{Host: cli.HostRecord{ID: "mac-id", MachineName: "mac"}, Stale: true, Sessions: []protocol.SessionInfo{{ID: "5XQT", HostID: "mac-id", State: "running"}}},
+	}
+	for _, test := range []struct {
+		name, session string
+		keys          []rune
+	}{
+		{"another row", "7K3D", []rune{tea.KeyDown}},
+		{"another host", "7K3D", []rune{tea.KeyEscape, tea.KeyDown, tea.KeyEnter}},
+		{"a host opened from the list", "GONE", []rune{tea.KeyEnter}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			current := newPickerModel(t.Context(), cli.PickerInput{Hosts: hosts, OpenHostID: "pc-id", OpenSessionID: test.session, Notice: notice}, pickerTestNow)
+			for _, pressed := range test.keys {
+				current = updateModel(t, current, key(pressed))
+			}
+			if current.screen != sessionScreen {
+				t.Fatalf("screen = %v, want the session screen", current.screen)
+			}
+			next := hosts[current.selectedHost]
+			next.Stale = false
+			next.Sessions = []protocol.SessionInfo{next.Sessions[0]}
+			next.Sessions[0].State = "detached"
+			current = updateModel(t, current, catalogRefreshResultMsg{epoch: current.catalogEpoch, hostID: next.Host.ID, snapshot: cli.PickerHostSnapshot{Sessions: next}})
+			if view := ansi.Strip(current.View().Content); strings.Contains(view, notice) {
+				t.Fatalf("the notice came back:\n%s", view)
+			}
+		})
+	}
+}
+
 func TestNestedSessionLabelsResolveHostAndContainingSession(t *testing.T) {
 	local := protocol.SessionIdentity{HostID: "laptop-id", SessionID: "7K3D"}
 	remote := protocol.SessionIdentity{HostID: "pc-id", SessionID: "91AZ"}
