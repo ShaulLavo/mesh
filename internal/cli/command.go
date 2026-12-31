@@ -102,6 +102,8 @@ type PickerInput struct {
 	// An empty host ID or a missing requested session opens the host list.
 	OpenHostID    string
 	OpenSessionID string
+	// Notice says why the picker opened again.
+	Notice string
 }
 
 // PickerContainingSession pairs one exact mirrored terminal with the last
@@ -514,6 +516,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 	containingIdentities = protocol.CloneSessionIdentities(containingIdentities)
 	var containingSessions []PickerContainingSession
 	containmentCaptured := false
+	openNotice := ""
 	for {
 		local, err := localPickerCatalog(cmd.Context())
 		if err != nil {
@@ -575,6 +578,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			},
 			OpenHostID:         openHostID,
 			OpenSessionID:      openSessionID,
+			Notice:             openNotice,
 			ContainingSessions: clonePickerContainingSessions(containingSessions),
 			Refresh: func(ctx context.Context, alias string) (PickerHostSnapshot, error) {
 				if !pickerOperations.begin(ctx) {
@@ -623,7 +627,12 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 				if selection.Relaunch {
 					return a.relaunchSession(cmd, resolvedSession{local: &current}, detachKey, raw, selection.RecoveryAction)
 				}
-				return a.attachPickerSession(cmd, resolvedSession{local: &current}, selection.TakeOver, detachKey, raw, containingIdentities)
+				notice, err := a.attachLivePickerSession(cmd, resolvedSession{local: &current}, selection.TakeOver, detachKey, raw, containingIdentities)
+				if notice == "" {
+					return err
+				}
+				openHostID, openSessionID, openNotice = selection.HostID, current.ID, notice
+				continue
 			}
 			selectionCatalog := catalog
 			var lookupErr error
@@ -643,14 +652,14 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			if selection.Relaunch {
 				return a.relaunchSession(cmd, resolved, detachKey, raw, selection.RecoveryAction)
 			}
-			if resolved.stale && remoteSessionEnded(resolved) && lookupErr != nil {
+			if resolved.stale && resolvedEnded(resolved) && lookupErr != nil {
 				return lookupErr
 			}
-			changed, err := a.attachRemotePickerSession(cmd, resolved, selection.TakeOver, detachKey, raw, containingIdentities)
-			if !changed {
+			notice, err := a.attachLivePickerSession(cmd, resolved, selection.TakeOver, detachKey, raw, containingIdentities)
+			if notice == "" {
 				return err
 			}
-			openHostID, openSessionID = resolved.host.ID, resolved.remote.ID
+			openHostID, openSessionID, openNotice = resolved.host.ID, resolved.remote.ID, notice
 			continue
 		}
 		if selection.New && selection.Local {
@@ -695,7 +704,7 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 			return err
 		}
 		if selection.Wake {
-			openHostID, openSessionID = selection.HostID, ""
+			openHostID, openSessionID, openNotice = selection.HostID, "", ""
 			if err := a.wakeHost(cmd.Context(), host, cmd.ErrOrStderr()); err != nil {
 				return err
 			}
@@ -718,21 +727,36 @@ func (a *application) runPickerOpen(cmd *cobra.Command, hosts []HostRecord, deta
 	}
 }
 
-// attachRemotePickerSession reports changed when the session now needs a takeover
+// attachLivePickerSession returns a notice when the session now needs a takeover
 // or a recovery that the picker did not offer. The user chooses that on a live row.
-func (a *application) attachRemotePickerSession(cmd *cobra.Command, resolved resolvedSession, takeOver bool, detachKey string, raw bool, containing []protocol.SessionIdentity) (changed bool, err error) {
-	if !resolved.stale && remoteSessionEnded(resolved) {
-		return true, nil
+func (a *application) attachLivePickerSession(cmd *cobra.Command, resolved resolvedSession, takeOver bool, detachKey string, raw bool, containing []protocol.SessionIdentity) (notice string, err error) {
+	id, state := resolvedState(resolved)
+	if !resolved.stale && state == worker.StateInterrupted {
+		return fmt.Sprintf("Did not attach: %s is interrupted", id), nil
+	}
+	if !resolved.stale && state == worker.StateExited {
+		return fmt.Sprintf("Did not attach: %s has ended", id), nil
 	}
 	err = a.attachPickerSession(cmd, resolved, takeOver, detachKey, raw, containing)
-	if errors.Is(err, ErrSessionAttached) || errors.Is(err, ErrSessionUnavailable) {
-		return true, nil
+	if errors.Is(err, ErrSessionAttached) {
+		return fmt.Sprintf("Did not attach: %s is in use", id), nil
 	}
-	return false, err
+	if errors.Is(err, ErrSessionUnavailable) {
+		return fmt.Sprintf("Did not attach: %s has ended", id), nil
+	}
+	return "", err
 }
 
-func remoteSessionEnded(resolved resolvedSession) bool {
-	return resolved.remote.State == worker.StateInterrupted || resolved.remote.State == worker.StateExited
+func resolvedState(resolved resolvedSession) (id, state string) {
+	if resolved.local != nil {
+		return resolved.local.ID, resolved.local.State()
+	}
+	return resolved.remote.ID, resolved.remote.State
+}
+
+func resolvedEnded(resolved resolvedSession) bool {
+	_, state := resolvedState(resolved)
+	return state == worker.StateInterrupted || state == worker.StateExited
 }
 
 const pickerContainingSessionCaptureTimeout = 1500 * time.Millisecond

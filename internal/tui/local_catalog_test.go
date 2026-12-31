@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -117,6 +119,89 @@ func TestPickerTakesOverAndRecoversOnlyFromALiveRow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Rows read for an earlier visit are cached until this visit's refresh succeeds.
+func TestPickerTreatsARevisitedHostAsCachedUntilItRefreshes(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		for _, state := range []string{"running", "interrupted"} {
+			t.Run(fmt.Sprintf("local=%t %s", local, state), func(t *testing.T) {
+				live := cli.HostSessions{
+					Host: cli.HostRecord{ID: "pc-id", MachineName: "pc", NameVerified: true}, Local: local,
+					Sessions: []protocol.SessionInfo{{ID: "7K3D", HostID: "pc-id", State: state}},
+				}
+				current := newPickerModel(t.Context(), cli.PickerInput{
+					Hosts: []cli.HostSessions{live},
+					Refresh: func(context.Context, string) (cli.PickerHostSnapshot, error) {
+						return cli.PickerHostSnapshot{Sessions: live}, nil
+					},
+				}, pickerTestNow)
+				refreshed := func(m model, err error) model {
+					return updateModel(t, m, catalogRefreshResultMsg{epoch: m.catalogEpoch, hostID: "pc-id", snapshot: cli.PickerHostSnapshot{Sessions: live}, err: err})
+				}
+				plain := cli.PickerSelection{HostID: "pc-id", SessionID: "7K3D"}
+				full := plain
+				full.TakeOver, full.Relaunch = state == "running", state == "interrupted"
+
+				for visit := range 2 {
+					current = updateModel(t, current, key(tea.KeyEnter))
+					for _, attempt := range []model{current, refreshed(current, errors.New("no answer"))} {
+						view := ansi.Strip(attempt.View().Content)
+						if !strings.Contains(view, "enter try attach") || !strings.Contains(view, "refreshing…  ·  cached") || strings.Contains(view, "offline") {
+							t.Fatalf("visit %d before the refresh =\n%s", visit, view)
+						}
+						if got := cliSelection(updateModel(t, attempt, key(tea.KeyEnter)).selection); got != plain {
+							t.Errorf("visit %d cached selection = %+v, want %+v", visit, got, plain)
+						}
+						if refused := updateModel(t, attempt, runeKey('c')); refused.selection != nil {
+							t.Errorf("visit %d restarted from a cached row: %+v", visit, refused.selection)
+						}
+					}
+					current = refreshed(current, nil)
+					if got := cliSelection(updateModel(t, current, key(tea.KeyEnter)).selection); got != full {
+						t.Errorf("visit %d live selection = %+v, want %+v", visit, got, full)
+					}
+					current = updateModel(t, current, key(tea.KeyEscape))
+					if view := ansi.Strip(current.View().Content); strings.Contains(view, "offline") || strings.Contains(view, "cached") {
+						t.Fatalf("host list after visit %d =\n%s", visit, view)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestPickerSaysWhyItOpenedAgain(t *testing.T) {
+	const notice = "Did not attach: 7K3D is in use"
+	remote := cli.HostSessions{
+		Host: cli.HostRecord{ID: "pc-id", MachineName: "pc"}, Stale: true,
+		Sessions: []protocol.SessionInfo{{ID: "7K3D", HostID: "pc-id", State: "running"}},
+	}
+	open := func(session string) model {
+		return newPickerModel(t.Context(), cli.PickerInput{Hosts: []cli.HostSessions{remote}, OpenHostID: "pc-id", OpenSessionID: session, Notice: notice}, pickerTestNow)
+	}
+	expect := func(m model, want bool) {
+		t.Helper()
+		if view := ansi.Strip(m.View().Content); strings.Contains(view, notice) != want {
+			t.Fatalf("notice shown = %t, want %t:\n%s", !want, want, view)
+		}
+	}
+	expect(open("GONE"), true)
+	current := open("7K3D")
+	expect(current, true)
+	refresh := func(stale bool, state string) {
+		next := remote
+		next.Stale, next.Sessions = stale, []protocol.SessionInfo{{ID: "7K3D", HostID: "pc-id", State: state}}
+		current = updateModel(t, current, catalogRefreshResultMsg{epoch: current.catalogEpoch, hostID: "pc-id", snapshot: cli.PickerHostSnapshot{Sessions: next}})
+	}
+	refresh(true, "running")
+	expect(current, true)
+	refresh(false, "running")
+	expect(current, true)
+	refresh(false, "running")
+	expect(current, true)
+	refresh(false, "detached")
+	expect(current, false)
 }
 
 func TestNestedSessionLabelsResolveHostAndContainingSession(t *testing.T) {
