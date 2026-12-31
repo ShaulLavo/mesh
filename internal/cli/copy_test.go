@@ -65,12 +65,14 @@ func TestCopyCommandTransfersFileInBothDirections(t *testing.T) {
 	fixture.assertNoSessionControls(t)
 }
 
-func TestCopyDestinationWithTrailingSlash(t *testing.T) {
-	t.Run("upload", func(t *testing.T) { testCopyDestinationWithTrailingSlash(t, "", "pc:") })
-	t.Run("download", func(t *testing.T) { testCopyDestinationWithTrailingSlash(t, "pc:", "") })
+func TestCopyDirectoryDestination(t *testing.T) {
+	for _, suffix := range []string{"/", "/.", "/child/.."} {
+		t.Run("upload"+suffix, func(t *testing.T) { testCopyDirectoryDestination(t, "", "pc:", suffix) })
+		t.Run("download"+suffix, func(t *testing.T) { testCopyDirectoryDestination(t, "pc:", "", suffix) })
+	}
 }
 
-func testCopyDestinationWithTrailingSlash(t *testing.T, from, to string) {
+func testCopyDirectoryDestination(t *testing.T, from, to, suffix string) {
 	host := setupCommandTestHost(t)
 	fixture := newCopyTestRemote(t, host.host)
 	deps := Dependencies{DialControl: fixture.dial}
@@ -83,7 +85,7 @@ func testCopyDestinationWithTrailingSlash(t *testing.T, from, to string) {
 	}
 
 	missing := filepath.Join(t.TempDir(), "missing")
-	if err := copyTo(missing + "/"); err == nil || !strings.Contains(err.Error(), "directory") {
+	if err := copyTo(missing + suffix); err == nil || !strings.Contains(err.Error(), "directory") {
 		t.Errorf("copy to missing directory returned %v", err)
 	}
 	if _, err := os.Lstat(missing); !errors.Is(err, os.ErrNotExist) {
@@ -92,8 +94,8 @@ func testCopyDestinationWithTrailingSlash(t *testing.T, from, to string) {
 
 	existing := filepath.Join(t.TempDir(), "existing")
 	writeCopyTestFile(t, existing, "old", 0o600)
-	if err := copyTo(existing + "/"); err == nil || !strings.Contains(err.Error(), "directory") {
-		t.Errorf("copy to file with trailing slash returned %v", err)
+	if err := copyTo(existing + suffix); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Errorf("copy to file with suffix %q returned %v", suffix, err)
 	}
 	assertCopyTestFile(t, existing, "old", 0o600)
 
@@ -102,7 +104,10 @@ func testCopyDestinationWithTrailingSlash(t *testing.T, from, to string) {
 	}
 	assertCopyTestFile(t, existing, "new", 0o750)
 	directory := t.TempDir()
-	if err := copyTo(directory + "/"); err != nil {
+	if err := os.Mkdir(filepath.Join(directory, "child"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyTo(directory + suffix); err != nil {
 		t.Fatal(err)
 	}
 	assertCopyTestFile(t, filepath.Join(directory, "source"), "new", 0o750)

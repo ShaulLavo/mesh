@@ -276,7 +276,8 @@ func resolveDestination(destination string, source Info) (string, string, bool, 
 		return "", "", false, err
 	}
 	if stat == nil || !stat.IsDir() {
-		if !source.Directory && strings.HasSuffix(destination, string(filepath.Separator)) {
+		_, last := filepath.Split(destination)
+		if !source.Directory && (last == "" || last == "." || last == "..") {
 			return "", "", false, fmt.Errorf("transfer destination %s must be an existing directory", destination)
 		}
 		return parent, filepath.Join(parent, target), stat != nil, nil

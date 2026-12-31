@@ -11,6 +11,8 @@ mesh cp ./artifact.wasm pc:/srv/work/artifact.wasm      # upload
 mesh cp pc:/srv/work/report.txt ./report.txt            # download
 ```
 
+When copying a file, a destination ending in `/`, `/.` or `/..` must point to an existing directory. For example, `mesh cp report.txt pc:/srv/work/.` writes `/srv/work/report.txt` if `/srv/work` is a directory. If it is missing or is a file, the copy fails and leaves it unchanged.
+
 ## Copy a directory
 
 Add `-r`:
