@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/shaul/mesh/internal/release"
 	"github.com/shaul/mesh/internal/testenv"
@@ -207,6 +208,34 @@ func TestRejectsInvalidUpdateBeforeInstalling(t *testing.T) {
 			assertAbsent(t, f.u.executable+".previous")
 			assertAbsent(t, f.u.executable+".update-candidate")
 		})
+	}
+}
+
+// The watcher of a finished trial holds the installation lock until it exits,
+// so a request accepted in that moment must outlive the busy lock.
+func TestRequestedUpdateRunsOnceTheInstallationLockIsFree(t *testing.T) {
+	f := newUpdateFixture(t)
+	lock, err := lockExecutable(f.u.executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	updated, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.u.Run(ctx, func(err error) { t.Errorf("a busy lock was reported as a failure: %v", err) }, func() { close(updated) })
+	}()
+	t.Cleanup(func() { cancel(); <-stopped })
+	f.u.Request()
+	// Give both the first and the requested check time to find the lock busy.
+	time.Sleep(200 * time.Millisecond)
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-updated:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the requested update never ran after the lock was released")
 	}
 }
 
