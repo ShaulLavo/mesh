@@ -63,6 +63,10 @@ func (m *model) selectRecoveryAction(key string) (bool, tea.Cmd) {
 		m.notice = m.currentHost().machineName + " is offline; wake it first"
 		return true, nil
 	}
+	if m.currentHost().unconfirmed {
+		m.notice = "Still refreshing " + m.currentHost().machineName + "; try again"
+		return true, nil
+	}
 	action := recovery.ActionShell
 	if key == "c" {
 		action = recovery.ActionCommand

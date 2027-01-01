@@ -11,7 +11,7 @@ Several clients attached to one session force a resize policy and an input polic
 
 A session has at most one attached client. When a second client takes over, the first receives `stolen`. A window resume request succeeds only if the worker can attach the client to a detached session atomically.
 
-The compact prompt and full picker sort sessions by latest activity. The compact prompt skips attached sessions when choosing the initial row. Picking an attached session opens the full picker on that session. Pressing `enter` there requests takeover. On a cached row `enter` tries a plain attach. If the host then reports the session as attached or ended, the picker opens on it again, and `enter` takes over or recovers it from the live row.
+The compact prompt and full picker sort sessions by latest activity. The compact prompt skips attached sessions when choosing the initial row. Picking an attached session opens the full picker on that session. Pressing `enter` there requests takeover. On a cached row `enter` tries a plain attach. A host's rows are cached until the refresh for this visit succeeds. If the host then reports the session as attached or ended, the picker opens on it again and says why, and `enter` takes over or recovers it from the live row.
 
 ## Alternatives considered
 

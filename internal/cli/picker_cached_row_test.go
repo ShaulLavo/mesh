@@ -22,13 +22,14 @@ func TestPickerAsksAgainWhenAPlainAttachIsNoLongerEnough(t *testing.T) {
 		choice PickerSelection
 		want   string
 		calls  int
+		notice string
 	}{
 		{name: "detached", state: worker.StateDetached, want: protocol.TypeAttachDetached, calls: 1},
-		{name: "attached, then nothing", state: worker.StateRunning, calls: 2},
-		{name: "attached, then takeover", state: worker.StateRunning, choice: PickerSelection{HostID: hostID, SessionID: sessionID, TakeOver: true}, want: protocol.TypeAttach, calls: 2},
-		{name: "interrupted, then nothing", state: worker.StateInterrupted, calls: 2},
-		{name: "exited, then nothing", state: worker.StateExited, calls: 2},
-		{name: "interrupted, then recovery", state: worker.StateInterrupted, choice: PickerSelection{HostID: hostID, SessionID: sessionID, Relaunch: true}, want: protocol.TypeRecover, calls: 2},
+		{name: "attached, then nothing", state: worker.StateRunning, calls: 2, notice: "Did not attach: 7K3D is in use"},
+		{name: "attached, then takeover", state: worker.StateRunning, choice: PickerSelection{HostID: hostID, SessionID: sessionID, TakeOver: true}, want: protocol.TypeAttach, calls: 2, notice: "Did not attach: 7K3D is in use"},
+		{name: "interrupted, then nothing", state: worker.StateInterrupted, calls: 2, notice: "Did not attach: 7K3D is interrupted"},
+		{name: "exited, then nothing", state: worker.StateExited, calls: 2, notice: "Did not attach: 7K3D has ended"},
+		{name: "interrupted, then recovery", state: worker.StateInterrupted, choice: PickerSelection{HostID: hostID, SessionID: sessionID, Relaunch: true}, want: protocol.TypeRecover, calls: 2, notice: "Did not attach: 7K3D is interrupted"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			host := setupCommandTestHost(t)
@@ -48,6 +49,9 @@ func TestPickerAsksAgainWhenAPlainAttachIsNoLongerEnough(t *testing.T) {
 				if input.OpenHostID != hostID || input.OpenSessionID != sessionID {
 					t.Errorf("picker opened on %q %q, want the same session", input.OpenHostID, input.OpenSessionID)
 				}
+				if input.Notice != test.notice {
+					t.Errorf("notice = %q, want %q", input.Notice, test.notice)
+				}
 				if host.eventCount(protocol.TypeAttach)+host.eventCount(protocol.TypeRecover) != 0 {
 					t.Errorf("took over or recovered before the choice: %v", host.recorded())
 				}
@@ -63,6 +67,26 @@ func TestPickerAsksAgainWhenAPlainAttachIsNoLongerEnough(t *testing.T) {
 				t.Fatalf("events = %v after no choice", host.recorded())
 			}
 		})
+	}
+}
+
+func TestPickerAsksAgainForALocalSessionThatEnded(t *testing.T) {
+	setupLocalCommandTest(t)
+	writeLocalSessionDir(t, "70C7", worker.StateExited)
+	var opened []PickerInput
+	_, _, err := executeCommand(t, Dependencies{Picker: func(_ context.Context, input PickerInput) (PickerSelection, error) {
+		opened = append(opened, input)
+		if len(opened) > 1 {
+			return PickerSelection{}, nil
+		}
+		return PickerSelection{HostID: localHostID(), SessionID: "70C7"}, nil
+	}}, "--raw")
+	if err != nil || len(opened) != 2 {
+		t.Fatalf("picker calls = %d, want 2, error %v", len(opened), err)
+	}
+	again := opened[1]
+	if again.OpenHostID != localHostID() || again.OpenSessionID != "70C7" || again.Notice != "Did not attach: 70C7 has ended" {
+		t.Fatalf("picker opened on %q %q with notice %q", again.OpenHostID, again.OpenSessionID, again.Notice)
 	}
 }
 
