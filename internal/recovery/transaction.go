@@ -26,6 +26,14 @@ const (
 	ActionAgent   Action = "agent"
 )
 
+const (
+	phaseReserved   = "reserved"
+	phaseDispatched = "dispatched"
+	// phaseComplete means the replacement ran. For an agent it also means that
+	// the replacement confirmed the conversation, or ended without doing so.
+	phaseComplete = "complete"
+)
+
 var ErrUncertain = errors.New("recovery: replacement launch is uncertain; retry to reconcile its reserved session")
 
 // Source contains process facts supplied by the worker adapter, never inferred
@@ -36,6 +44,8 @@ type Source struct {
 	ID, State, Cwd, BootID, RecoveredFrom, Shell string
 	Command                                      []string
 	Published                                    bool
+	// Unlaunched marks an unpublished reservation that never started a worker.
+	Unlaunched bool
 }
 
 type Runtime interface {
@@ -133,7 +143,7 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, recoveryBoundaryError("transaction.go Recover", err)
 	}
-	live := source.State == "running" || source.State == "detached"
+	live := liveSource(source)
 	if live && request.RequireInterrupted {
 		return Result{}, fmt.Errorf("session %s is %s: %w", source.ID, source.State, ErrSourceLive)
 	}
@@ -144,22 +154,31 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if request.Action == ActionAgent && record.Agent != nil && record.Agent.Lifecycle != agentresume.Closed && (source.State == "running" || source.State == "detached") {
+	if request.Action == ActionAgent && record.Agent != nil && record.Agent.Lifecycle != agentresume.Closed && liveSource(source) {
 		return Result{SessionID: source.ID, Cwd: source.Cwd, Existing: true, State: source.State}, nil
 	}
-	claim, err := recoveryClaim(dir, cfg.HostID, request.SessionID, record, request.Action)
+	claim, err := recoveryClaim(ctx, cfg, dir, record, request)
 	if err != nil {
 		return Result{}, err
 	}
+	choice := retryChoice{source, record, request}
 	previous, err := readIntentNamed(dir, cfg.HostID, request.SessionID, claim)
 	if err == nil {
-		return resumeIntent(ctx, cfg, dir, previous, &retryChoice{source, record, request})
+		return resumeIntent(ctx, cfg, dir, previous, &choice)
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return Result{}, err
 	}
+	return reserveReplacement(ctx, cfg, dir, choice)
+}
+
+func reserveReplacement(ctx context.Context, cfg Config, dir string, choice retryChoice) (Result, error) {
+	source, record, request := choice.source, choice.record, choice.request
 	if !source.Published {
 		return Result{}, fmt.Errorf("session %s: %w", request.SessionID, ErrUncertain)
+	}
+	if later, err := continuation(ctx, cfg, source, "", conversationToResume(record, request)); err != nil || later != nil {
+		return resultOrZero(later), err
 	}
 	if record.Remote != nil && request.Action == ActionDefault {
 		return Result{RecoveredFrom: source.ID, Remote: record.Remote}, nil
@@ -170,17 +189,20 @@ func Recover(ctx context.Context, cfg Config, request Request) (Result, error) {
 	}
 	ref, err := cfg.Runtime.Reserve(ctx)
 	if err != nil {
-		return Result{}, recoveryBoundaryError("transaction.go Recover", err)
+		return Result{}, recoveryBoundaryError("transaction.go reserveReplacement", err)
 	}
 	if err := ref.Validate(); err != nil {
-		return Result{}, recoveryBoundaryError("transaction.go Recover", err)
+		return Result{}, recoveryBoundaryError("transaction.go reserveReplacement", err)
 	}
 	if ref.Purpose != session.Recovery {
 		return Result{}, ErrUncertain
 	}
 	launch.ID = ref.ID
 	launch.Reservation = ref
-	next := intent{Version: 1, HostID: cfg.HostID, SourceID: source.ID, Action: request.Action, Phase: "reserved", Launch: launch, OriginalCwd: originalCwd}
+	next := intent{Version: 1, HostID: cfg.HostID, SourceID: source.ID, Action: request.Action, Phase: phaseReserved, Launch: launch, OriginalCwd: originalCwd}
+	if err := writeLineage(cfg, source, ref.ID); err != nil {
+		return Result{}, err
+	}
 	if err := writeAgentReference(cfg.SessionsDir, next); err != nil {
 		return Result{}, err
 	}
@@ -230,16 +252,25 @@ func resumeIntent(ctx context.Context, cfg Config, dir string, saved intent, ret
 	if inspectErr != nil && !errors.Is(inspectErr, os.ErrNotExist) {
 		return Result{}, recoveryBoundaryError("transaction.go resumeIntent", inspectErr)
 	}
+	if inspectErr != nil && saved.Phase == phaseComplete {
+		return reserveReplacement(ctx, cfg, dir, *retry)
+	}
 	var err error
 	saved, err = renewRecoveryIntent(ctx, cfg, dir, saved)
 	if err != nil {
 		return Result{}, err
 	}
-	if saved.Phase != "reserved" {
+	if saved.Phase != phaseReserved {
 		return Result{}, fmt.Errorf("session %s reserved replacement %s: %w", saved.SourceID, saved.Launch.ID, ErrUncertain)
 	}
 	if err := ctx.Err(); err != nil {
 		return Result{}, recoveryBoundaryError("transaction.go resumeIntent", err)
+	}
+	if retry == nil {
+		return dispatchIntent(ctx, cfg, dir, saved, nil)
+	}
+	if later, err := continuation(ctx, cfg, retry.source, saved.Launch.ID, saved.Launch.Agent); err != nil || later != nil {
+		return resultOrZero(later), err
 	}
 	return dispatchIntent(ctx, cfg, dir, saved, retry)
 }
@@ -260,7 +291,7 @@ func dispatchIntent(ctx context.Context, cfg Config, dir string, saved intent, r
 		launch.ID, launch.Reservation = saved.Launch.ID, saved.Launch.Reservation
 		saved.Action, saved.Launch, saved.OriginalCwd = retry.request.Action, launch, cwd
 	}
-	saved.Phase = "dispatched"
+	saved.Phase = phaseDispatched
 	saved.DispatchBootID = cfg.BootID
 	if err := writeTransaction(dir, intentName(saved), saved); err != nil {
 		return Result{}, err
@@ -279,7 +310,7 @@ func reconcileReplacement(dir string, saved intent, existing bool, replacement S
 	if saved.Launch.Agent == nil {
 		return completeIntent(dir, saved, existing, replacement.State)
 	}
-	if saved.Phase == "complete" || matchesAgentReceipt(saved, replacement.AgentResume) {
+	if saved.Phase == phaseComplete || matchesAgentReceipt(saved, replacement.AgentResume) {
 		result, err := completeIntent(dir, saved, existing, replacement.State)
 		result.AgentStatus = "verified"
 		return result, err
@@ -301,7 +332,7 @@ func retainLaunchFailure(dir string, saved intent, err error) error {
 	if !errors.As(err, &failed) {
 		return fmt.Errorf("session %s replacement %s: %w: %v", saved.SourceID, saved.Launch.ID, ErrUncertain, err)
 	}
-	saved.Phase = "reserved"
+	saved.Phase = phaseReserved
 	if writeErr := writeTransaction(dir, intentName(saved), saved); writeErr != nil {
 		return errors.Join(err, writeErr)
 	}
@@ -309,8 +340,8 @@ func retainLaunchFailure(dir string, saved intent, err error) error {
 }
 
 func completeIntent(dir string, saved intent, existing bool, state string) (Result, error) {
-	if saved.Phase != "complete" {
-		saved.Phase = "complete"
+	if saved.Phase != phaseComplete {
+		saved.Phase = phaseComplete
 		if err := writeTransaction(dir, intentName(saved), saved); err != nil {
 			return Result{}, err
 		}
@@ -318,9 +349,17 @@ func completeIntent(dir string, saved intent, existing bool, state string) (Resu
 	return Result{SessionID: saved.Launch.ID, RecoveredFrom: saved.SourceID, Cwd: saved.Launch.Cwd, OriginalCwd: saved.OriginalCwd, Existing: existing, State: state}, nil
 }
 
+// conversationToResume is nil when the request starts a shell or a command.
+func conversationToResume(record Record, request Request) *agentresume.Recipe {
+	if request.Action == ActionAgent || request.Action == ActionDefault && record.Agent != nil && record.Agent.Lifecycle != agentresume.Closed {
+		return record.Agent
+	}
+	return nil
+}
+
 func chooseLaunch(source Source, record Record, request Request) (Launch, string, error) {
 	launch := Launch{SourceID: source.ID, Cols: request.Cols, Rows: request.Rows, Term: request.Term, Depth: request.Depth}
-	if request.Action == ActionAgent || request.Action == ActionDefault && record.Agent != nil && record.Agent.Lifecycle != "closed" {
+	if request.Action == ActionAgent || conversationToResume(record, request) != nil {
 		return chooseAgentLaunch(launch, record.Agent)
 	}
 	if request.Action == ActionCommand {
@@ -449,7 +488,7 @@ func ConfigureCommand(ctx context.Context, cfg Config, id string, command *Comma
 	if err != nil {
 		return err
 	}
-	if source.State == "running" || source.State == "detached" {
+	if liveSource(source) {
 		return cfg.Runtime.ConfigureCommand(ctx, id, command)
 	}
 	return writeTransaction(dir, "recovery-command.json", struct {
@@ -458,7 +497,7 @@ func ConfigureCommand(ctx context.Context, cfg Config, id string, command *Comma
 }
 
 func ReplacementID(dir, hostID, id string) (string, error) {
-	standard, standardErr := replacementForClaim(dir, hostID, id, "recovery-intent.json")
+	standard, standardErr := replacementForClaim(dir, hostID, id, ordinaryClaim)
 	record, err := Read(dir)
 	if err != nil || record.HostID != hostID || record.SessionID != id {
 		return standard, standardErr
@@ -476,10 +515,13 @@ func ReplacementID(dir, hostID, id string) (string, error) {
 		return standard, standardErr
 	}
 	agent, err := replacementForClaim(dir, hostID, id, agentIntentName(record.Agent.InvocationToken))
-	if err != nil || agent != "" {
-		return agent, err
+	if err != nil {
+		return "", err
 	}
-	return standard, standardErr
+	if agent == "" || standard != "" && sessionRemoved(filepath.Dir(dir), agent) {
+		return standard, standardErr
+	}
+	return agent, nil
 }
 
 func replacementForClaim(dir, hostID, id, claim string) (string, error) {
@@ -505,7 +547,7 @@ func validateOperation(cfg Config, id string) error {
 }
 
 func readIntent(dir, hostID, id string) (intent, error) {
-	return readIntentNamed(dir, hostID, id, "recovery-intent.json")
+	return readIntentNamed(dir, hostID, id, ordinaryClaim)
 }
 
 func readIntentNamed(dir, hostID, id, name string) (intent, error) {
@@ -526,7 +568,7 @@ func readIntentNamed(dir, hostID, id, name string) (intent, error) {
 	if saved.Launch.Reservation.ID != saved.Launch.ID || saved.Launch.Reservation.Purpose != session.Recovery {
 		return intent{}, ErrUncertain
 	}
-	if saved.Phase != "reserved" && saved.Phase != "dispatched" && saved.Phase != "complete" {
+	if saved.Phase != phaseReserved && saved.Phase != phaseDispatched && saved.Phase != phaseComplete {
 		return intent{}, fmt.Errorf("recovery: invalid transaction phase %q", saved.Phase)
 	}
 	if err := ValidateCommand(&Command{Argv: saved.Launch.Command, Cwd: saved.Launch.Cwd}); err != nil {
@@ -663,7 +705,7 @@ func matchesReplacement(saved intent, replacement Source) bool {
 }
 func renewRecoveryIntent(ctx context.Context, cfg Config, dir string, saved intent) (intent, error) {
 	ref := saved.Launch.Reservation
-	if saved.Phase != "dispatched" && saved.Phase != "reserved" || ref.BootID == "" || cfg.BootID == "" || ref.BootID == cfg.BootID {
+	if saved.Phase != phaseDispatched && saved.Phase != phaseReserved || ref.BootID == "" || cfg.BootID == "" || ref.BootID == cfg.BootID {
 		return saved, nil
 	}
 	if ref.Purpose != session.Recovery {
@@ -677,6 +719,6 @@ func renewRecoveryIntent(ctx context.Context, cfg Config, dir string, saved inte
 		return saved, ErrUncertain
 	}
 	saved.Launch.Reservation = ref
-	saved.Phase = "reserved"
+	saved.Phase = phaseReserved
 	return saved, writeTransaction(dir, intentName(saved), saved)
 }

@@ -219,7 +219,7 @@ func clientErrorCode(err error) string {
 	if errors.Is(err, errWatchLimit) {
 		return protocol.ErrorCodeWatchLimit
 	}
-	if errors.Is(err, recovery.ErrUncertain) {
+	if errors.Is(err, recovery.ErrUncertain) || errors.Is(err, recovery.ErrLineageUnclear) {
 		return protocol.ErrorCodeRecoveryUncertain
 	}
 	if errors.Is(err, recovery.ErrSourceLive) {

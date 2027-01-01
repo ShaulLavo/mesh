@@ -60,19 +60,10 @@ func recoveryShell(cfg Config) string {
 			return value
 		}
 	}
-	if len(cfg.Command) > 0 && isRecoveryShell(cfg.Command[0]) {
+	if len(cfg.Command) > 0 && recovery.IsShell(cfg.Command[0]) {
 		return cfg.Command[0]
 	}
 	return "/bin/sh"
-}
-
-func isRecoveryShell(executable string) bool {
-	switch filepath.Base(executable) {
-	case "sh", "bash", "zsh", "fish", "dash", "ksh", "mksh", "ash":
-		return true
-	default:
-		return false
-	}
 }
 
 func (w *Worker) checkpointLoop() {
@@ -197,7 +188,7 @@ func (w *Worker) updateRecoveryShell(request protocol.Control) error {
 	if request.SessionID != w.cfg.ID || request.ShellPID != w.cmd.Process.Pid {
 		return fmt.Errorf("worker: recovery updates require the session's interactive shell")
 	}
-	if !isRecoveryShell(request.ShellExecutable) {
+	if !recovery.IsShell(request.ShellExecutable) {
 		return fmt.Errorf("worker: recovery update does not name a supported shell")
 	}
 	updated := w.recoveryState

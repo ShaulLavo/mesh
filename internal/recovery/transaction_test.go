@@ -3,6 +3,8 @@ package recovery
 import (
 	"context"
 	"errors"
+	"fmt"
+	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/session"
 	"os"
 	"path/filepath"
@@ -36,9 +38,22 @@ func (r *transactionRuntime) Launch(_ context.Context, launch Launch) error {
 	defer r.mu.Unlock()
 	r.launches = append(r.launches, launch)
 	if r.launchError == nil || r.publishBeforeError {
+		if err := publishAttempt(r.root, launch); err != nil {
+			return err
+		}
 		r.sources[launch.ID] = Source{Reservation: &launch.Reservation, ID: launch.ID, State: "detached", Cwd: launch.Cwd, Command: launch.Command, RecoveredFrom: launch.SourceID, Published: true}
 	}
 	return r.launchError
+}
+
+// publishAttempt leaves the files a worker does when it publishes itself.
+func publishAttempt(root string, launch Launch) error {
+	dir := filepath.Join(root, launch.ID)
+	meta := map[string]any{"id": launch.ID, "recoveredFrom": launch.SourceID, "reservation": launch.Reservation}
+	if err := writeTransaction(dir, filepath.Base(paths.Meta(dir)), meta); err != nil {
+		return fmt.Errorf("publish attempt: %w", err)
+	}
+	return recoveryBoundaryError("publish attempt", os.Remove(paths.Launching(dir)))
 }
 
 func (r *transactionRuntime) ConfigureCommand(context.Context, string, *Command) error {
@@ -49,6 +64,9 @@ func transactionFixture(t *testing.T) (Config, *transactionRuntime) {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "7K3D"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.Meta(filepath.Join(root, "7K3D")), []byte(`{"id":"7K3D"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	runtime := &transactionRuntime{root: root, boot: "test-boot", sources: map[string]Source{"7K3D": {ID: "7K3D", State: "interrupted", Cwd: root, Command: []string{"dangerous-program", "argument with spaces"}, Shell: "/bin/sh", Published: true}}}
@@ -315,7 +333,14 @@ func (r *transactionRuntime) Reserve(context.Context) (session.Reservation, erro
 	if err != nil {
 		return ref, recoveryBoundaryError("transaction_test.go Reserve", err)
 	}
-	return ref, recoveryBoundaryError("transaction_test.go Reserve", os.Mkdir(filepath.Join(r.root, id), 0700))
+	dir := filepath.Join(r.root, id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return ref, recoveryBoundaryError("transaction_test.go Reserve", err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sources[id] = Source{ID: id, Reservation: &ref}
+	return ref, recoveryBoundaryError("transaction_test.go Reserve", os.WriteFile(paths.Launching(dir), nil, 0o600))
 }
 func (r *transactionRuntime) Renew(_ context.Context, ref session.Reservation) (session.Reservation, error) {
 	ref.BootID = r.boot

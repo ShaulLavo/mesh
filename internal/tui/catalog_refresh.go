@@ -81,12 +81,16 @@ func (m model) applyCatalogRefresh(message catalogRefreshResultMsg) (model, tea.
 	refreshedHost := hostCatalog(cli.PickerInput{Hosts: []cli.HostSessions{message.snapshot.Sessions}})[0]
 	actionConfirmed := m.reconcileSessionAction(refreshedHost)
 	if actionConfirmed || sessionCatalogChanged(previousHost, refreshedHost) && m.sessionAction.phase == sessionActionIdle {
-		m.notice = ""
+		m.notice = m.openNotice
+	}
+	if !refreshedHost.stale {
+		m.openNotice = ""
 	}
 	m.hosts[m.selectedHost].record = refreshedHost.record
 	m.hosts[m.selectedHost].machineName = refreshedHost.machineName
 	m.hosts[m.selectedHost].sessions = refreshedHost.sessions
 	m.hosts[m.selectedHost].stale = refreshedHost.stale
+	m.hosts[m.selectedHost].unconfirmed = false
 	m.hosts[m.selectedHost].nameStale = refreshedHost.nameStale
 	projectPickerNames(m.hosts)
 	m.pruneSessionSummaries(message.hostID, refreshedHost.sessions)
@@ -121,7 +125,7 @@ func (m model) applyCatalogRefresh(message catalogRefreshResultMsg) (model, tea.
 }
 
 func sessionCatalogChanged(previous, refreshed host) bool {
-	if previous.stale != refreshed.stale || len(previous.sessions) != len(refreshed.sessions) {
+	if previous.cached() != refreshed.cached() || len(previous.sessions) != len(refreshed.sessions) {
 		return true
 	}
 	for index := range previous.sessions {

@@ -99,8 +99,21 @@ recover them in the full picker. The compact window prompt excludes exited
 sessions and previous attempts with an existing replacement.
 
 Select a finished attempt and press `x` to forget it. Recovery does not delete the
-source record automatically. `mesh --window --take` considers detached workers
-only and starts a fresh shell when none can be claimed.
+source record automatically. After you forget a replacement, its interrupted source
+returns to the compact window prompt. Recovery of that source opens the latest attempt
+that came from it. It starts a fresh replacement only after you forget every later
+attempt. Each attempt keeps the list of sessions it came from, so you can forget the
+ones in between in any order. If Mesh cannot tell whether a later attempt still runs,
+it starts nothing and the error names that attempt. Resuming an agent conversation
+ignores later plain shells, unless the conversation was resumed in one of them.
+
+Sessions recovered before Mesh kept that list name only the session directly before
+them. Mesh can still follow such a chain across one forgotten session, but not across
+two in a row. The remaining session then blocks recovery of the source until you
+forget it. It may also be unrelated work, so check what it runs first.
+
+`mesh --window --take` considers detached workers only and starts a fresh shell when
+none can be claimed.
 
 ## Check the saved directory
 

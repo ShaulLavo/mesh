@@ -71,14 +71,19 @@ func newPickerModel(ctx context.Context, catalog cli.PickerInput, now time.Time)
 		current.openHostSessions(catalog.OpenHostID)
 	}
 	if current.screen == sessionScreen && catalog.OpenSessionID != "" {
-		index, found := sessionIndex(current.currentHost().sessions, catalog.OpenSessionID)
-		if !found {
-			current.showHosts()
-			return current
-		}
-		current.list.Select(index)
+		current.openSession(catalog.OpenSessionID)
 	}
+	current.notice, current.openNotice = catalog.Notice, catalog.Notice
 	return current
+}
+
+func (m *model) openSession(id string) {
+	index, found := sessionIndex(m.currentHost().sessions, id)
+	if !found {
+		m.showHosts()
+		return
+	}
+	m.list.Select(index)
 }
 
 func (m *model) rememberContainingSessionSnapshots() {
