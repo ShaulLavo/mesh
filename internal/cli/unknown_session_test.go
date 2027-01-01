@@ -13,8 +13,10 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/shaul/mesh/internal/agentapi"
+	"github.com/shaul/mesh/internal/agentresume"
 	"github.com/shaul/mesh/internal/paths"
 	"github.com/shaul/mesh/internal/protocol"
+	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/worker"
 )
 
@@ -51,8 +53,9 @@ func TestAutomaticResumeSkipsAnOrphanedSession(t *testing.T) {
 	if got := resumableRows(rows); len(got) != 0 {
 		t.Fatalf("offered %+v for automatic resume", got)
 	}
-	if current, err := Latest(); err == nil {
-		t.Fatalf("latest = %s, whose worker is gone", current.ID)
+	_, _, err := executeCommand(t, Dependencies{}, "local", "-r")
+	if err == nil || !strings.Contains(err.Error(), "session 91AZ was skipped") || !strings.Contains(err.Error(), "End that process first") {
+		t.Fatalf("local resume beside an orphan only = %v", err)
 	}
 
 	writeLocalSessionDir(t, "7K3D", worker.StateDetached)
@@ -130,5 +133,32 @@ func TestAgentSessionListKeepsTheUnknownReason(t *testing.T) {
 	reasons := []string{page.Sessions[0].UnknownReason, page.Sessions[1].UnknownReason}
 	if !slices.Equal(reasons, []string{rows[0].UnknownReason, ""}) {
 		t.Fatalf("reasons = %q", reasons)
+	}
+}
+
+func TestRemoteResumeNamesTheSkippedSessionAndWakesNothing(t *testing.T) {
+	host := setupCommandTestHost(t)
+	host.recoverTo = "5BCD"
+	sleeping := sessionInfoFor("6CDE", commandTestTime)
+	code := 0
+	sleeping.Command, sleeping.State, sleeping.ExitCode = []string{"claude"}, worker.StateExited, &code
+	sleeping.Hibernated = &recovery.Hibernation{Version: recovery.Version, At: commandTestTime, Reason: recovery.HibernateIdle, Provider: agentresume.Claude, ConversationID: "asleep"}
+	orphaned := unknownRemoteRows()[0]
+	host.listRows = func() []protocol.SessionInfo { return []protocol.SessionInfo{sleeping, orphaned} }
+	dependencies := Dependencies{DialHost: host.dial, DialControl: host.dial}
+	_, _, err := executeCommand(t, dependencies, "pc", "-r", "--raw")
+	if err == nil || !strings.Contains(err.Error(), "session 91AZ was skipped") || !strings.Contains(err.Error(), orphaned.UnknownReason) {
+		t.Fatalf("resume beside an unknown session only = %v", err)
+	}
+	if host.eventCount(protocol.TypeRecover) != 0 || host.attached().Type != "" {
+		t.Fatalf("resume started something: %v", host.recorded())
+	}
+
+	host.listRows = func() []protocol.SessionInfo { return []protocol.SessionInfo{sleeping} }
+	if _, _, err := executeCommand(t, dependencies, "pc", "-r", "--raw"); err != nil {
+		t.Fatal(err)
+	}
+	if host.eventCount(protocol.TypeRecover) != 1 {
+		t.Fatalf("an otherwise empty host did not wake its agent: %v", host.recorded())
 	}
 }

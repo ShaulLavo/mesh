@@ -905,7 +905,11 @@ func (a *application) runHostWithContainment(
 			}
 		}
 		// A live session always wins: it costs nothing to reattach, while a
-		// wake starts the agent again. Only an otherwise empty host wakes.
+		// wake starts the agent again. Only an otherwise empty host wakes, and
+		// an unknown session may still run.
+		if err := skippedUnknownError(HostLabel(host), rows); err != nil {
+			return err
+		}
 		if row, ok := latestHibernated(rows); ok {
 			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "resuming hibernated %s conversation %s on %s…\n", row.Hibernated.Provider, row.ID, a.privacy.Value("host", HostLabel(host))); err != nil {
 				return err
