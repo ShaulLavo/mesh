@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/shaul/mesh/internal/paths"
+	"github.com/shaul/mesh/internal/recovery"
 	"github.com/shaul/mesh/internal/session"
 	"github.com/shaul/mesh/internal/session/execution"
 	"github.com/shaul/mesh/internal/storage"
@@ -141,6 +142,10 @@ func (c *Catalog) Reconcile(ctx context.Context) (resultErr error) {
 		c.onReconcile(observed)
 	}
 	for _, id := range retired {
+		if err := recovery.SettleEnded(ctx, c.sessionsDir, string(c.host.ID), string(id)); err != nil {
+			log.Printf("daemon: retire session %s: %v", id, err)
+			continue
+		}
 		if err := removeUnclaimedRetiredSession(filepath.Join(c.sessionsDir, string(id))); err != nil {
 			log.Printf("daemon: retire session %s directory: %v", id, err)
 		}
@@ -648,6 +653,10 @@ func (c *Catalog) Remove(ctx context.Context, id storage.SessionID) error {
 	}
 	delete(c.previous, id)
 	c.publishDiff(SessionDiff{Removed: []storage.SessionID{id}})
+	if err := recovery.SettleEnded(ctx, c.sessionsDir, string(c.host.ID), string(id)); err != nil {
+		// The directory stays, so the next reconcile lists the session again.
+		return fmt.Errorf("daemon: remove session %s: %w", id, err)
+	}
 	if err := removeRetiredSession(filepath.Join(c.sessionsDir, string(id))); err != nil {
 		return fmt.Errorf("daemon: remove session directory %s: %w", id, err)
 	}

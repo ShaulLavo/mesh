@@ -58,7 +58,7 @@ func agentClaimBlocksShell(ctx context.Context, cfg Config, dir, sourceID, name 
 	if err != nil {
 		return nil //nolint:nilerr // only a readable claim names a terminal to protect
 	}
-	if prior.Phase == "complete" {
+	if prior.Phase == phaseComplete {
 		if _, err := cfg.Runtime.Inspect(ctx, prior.Launch.ID); errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -177,7 +177,7 @@ func AgentStatus(sessionsDir, hostID, sourceID, replacementID string, receipt *a
 	if err != nil {
 		return ""
 	}
-	if saved.Phase == "complete" || matchesAgentReceipt(saved, receipt) {
+	if saved.Phase == phaseComplete || matchesAgentReceipt(saved, receipt) {
 		return "verified"
 	}
 	return "unverified"
