@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -30,23 +31,39 @@ func intentName(saved intent) string {
 	if saved.Launch.Agent != nil {
 		return agentIntentName(saved.Launch.Agent.InvocationToken)
 	}
-	return "recovery-intent.json"
+	return ordinaryClaim
 }
 
-func recoveryClaim(dir, hostID, sourceID string, record Record, action Action) (string, error) {
+func recoveryClaim(ctx context.Context, cfg Config, dir string, record Record, request Request) (string, error) {
 	if record.Agent == nil {
-		return "recovery-intent.json", nil
+		return ordinaryClaim, nil
 	}
+	action := request.Action
 	name := agentIntentName(record.Agent.InvocationToken)
 	if action == ActionShell && record.Agent.Lifecycle != agentresume.Closed {
-		if prior, err := readIntentNamed(dir, hostID, sourceID, name); err == nil {
-			return "", fmt.Errorf("recovery: agent replacement %s is already reserved; attach to that terminal or open a new shell session", prior.Launch.ID)
+		if err := agentClaimBlocksShell(ctx, cfg, dir, request.SessionID, name); err != nil {
+			return "", err
 		}
 	}
 	if action == ActionAgent || action == ActionDefault && record.Agent.Lifecycle != agentresume.Closed {
 		return name, nil
 	}
-	return "recovery-intent.json", nil
+	return ordinaryClaim, nil
+}
+
+// agentClaimBlocksShell keeps a shell from starting beside the source's agent
+// replacement, unless that one ran and was then forgotten.
+func agentClaimBlocksShell(ctx context.Context, cfg Config, dir, sourceID, name string) error {
+	prior, err := readIntentNamed(dir, cfg.HostID, sourceID, name)
+	if err != nil {
+		return nil //nolint:nilerr // only a readable claim names a terminal to protect
+	}
+	if prior.Phase == phaseComplete {
+		if _, err := cfg.Runtime.Inspect(ctx, prior.Launch.ID); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	return fmt.Errorf("recovery: agent replacement %s is already reserved; attach to that terminal or open a new shell session", prior.Launch.ID)
 }
 
 func writeAgentReference(sessionsDir string, saved intent) error {
@@ -160,7 +177,7 @@ func AgentStatus(sessionsDir, hostID, sourceID, replacementID string, receipt *a
 	if err != nil {
 		return ""
 	}
-	if saved.Phase == "complete" || matchesAgentReceipt(saved, receipt) {
+	if saved.Phase == phaseComplete || matchesAgentReceipt(saved, receipt) {
 		return "verified"
 	}
 	return "unverified"

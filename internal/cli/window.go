@@ -436,6 +436,13 @@ func forgetLocalSession(parent context.Context, current Session) error {
 		return fmt.Errorf("session %s is kept because it may still run: %s", current.ID, cmp.Or(reason, "its worker does not answer. Run mesh kill "+current.ID+" first"))
 	case LivenessGone:
 	}
+	config, err := localRecoveryConfig()
+	if err != nil {
+		return fmt.Errorf("forget session %s: %w", current.ID, err)
+	}
+	if err := recovery.SettleEnded(parent, config.SessionsDir, config.HostID, current.ID); err != nil {
+		return fmt.Errorf("forget session %s: %w", current.ID, err)
+	}
 	// The daemon may have a durable row from before it stopped. Keep a marker
 	// until reconciliation can retire the row and directory together.
 	marker, err := os.OpenFile(paths.Forgotten(current.Dir), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)

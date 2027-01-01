@@ -39,15 +39,29 @@ type inputScanner struct {
 	// tail is the end of the last input when a sequence may continue in the next.
 	// During a paste it was already forwarded; otherwise it is held back.
 	tail []byte
-	// heldAt is when the first byte of a held tail arrived.
+	// heldKey ends a claimed key that came alone after a silent paste. It detaches
+	// unless more input follows within keySequenceWait.
+	heldKey []byte
+	// heldAt is when the first byte of a held tail or the held key arrived.
 	heldAt time.Time
 }
 
 // scan returns the bytes for the session and whether a claimed key follows them.
 func (s *inputScanner) scan(claimed, input []byte) ([]byte, bool) {
-	alone := s.pasting && s.arrivedAlone(claimed, input)
+	if len(s.heldKey) > 0 && s.keyStillDown(claimed, input) {
+		s.heldKey = append(s.heldKey, input...)
+		return nil, false
+	}
+	// Other input after a held key shows that the paste still goes on.
+	resumed := len(s.heldKey) > 0
+	if resumed {
+		input = slices.Concat(s.heldKey, input)
+		s.heldKey = nil
+	}
+	alone := s.pasting && !resumed && s.arrivedAlone(claimed, input)
 	if alone && len(s.loneKey) == 0 && time.Since(s.pastedAt) >= abandonedPasteWait {
-		return nil, true
+		s.heldKey, s.heldAt = slices.Clone(input), time.Now()
+		return nil, false
 	}
 	payload, taken := s.cut(claimed, input)
 	if s.pasting && !alone {
@@ -87,6 +101,26 @@ func (s *inputScanner) isClaimedKey(claimed, input []byte) bool {
 	}
 	length, taken := s.next(claimed, input)
 	return taken && length == len(input)
+}
+
+// keyStillDown reports whether the input only repeats or releases a claimed key.
+func (s *inputScanner) keyStillDown(claimed, input []byte) bool {
+	for len(input) > 0 {
+		length, event := s.decoder.Decode(input)
+		var held uv.Key
+		switch event := event.(type) {
+		case uv.KeyReleaseEvent:
+			held = uv.Key(event)
+		case uv.KeyPressEvent:
+			held = uv.Key(event)
+		}
+		key, ok := controlByte(held)
+		if !ok || !slices.Contains(claimed, key) || s.isClaimedKey(claimed, input[:length]) {
+			return false
+		}
+		input = input[length:]
+	}
+	return true
 }
 
 // cut finds where a claimed key begins, or where input may continue later.
@@ -145,12 +179,21 @@ func (s *inputScanner) skipPaste(buf []byte, at int) int {
 	return len(buf)
 }
 
-// holding reports whether input waits for the rest of a key sequence.
-func (s *inputScanner) holding() bool { return !s.pasting && len(s.tail) > 0 }
+// holding reports whether input waits for what may follow it.
+func (s *inputScanner) holding() bool {
+	return len(s.heldKey) > 0 || !s.pasting && len(s.tail) > 0
+}
 
-// release gives up waiting and returns the input held back.
+// takeKey reports whether a held key waited, and drops it: the client detaches.
+func (s *inputScanner) takeKey() bool {
+	held := len(s.heldKey) > 0
+	s.heldKey = nil
+	return held
+}
+
+// release gives up waiting for the rest of a sequence and returns its start.
 func (s *inputScanner) release() []byte {
-	if !s.holding() {
+	if s.pasting {
 		return nil
 	}
 	held := s.tail

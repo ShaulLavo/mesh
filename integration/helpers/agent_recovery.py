@@ -174,6 +174,22 @@ def missing_conversation(fixture):
     print("PASS: missing conversation retains one unverified replacement and offers a working shell")
 
 
+def forgotten_conversation(fixture):
+    """A conversation resumes again after its replacement confirmed it, ended and was forgotten."""
+    source = create(fixture, "forgotten-conversation")
+    crash(fixture, source)
+    first = recover(fixture, source, "forgotten-first")["sessionId"]
+    eventually(lambda: record(fixture, first).get("agentResume"), "first replacement did not confirm the conversation")
+    crash(fixture, first)
+    removed = round_trip(str(fixture.remote / "daemon.sock"), {"type": "session.remove", "requestId": "forget", "sessionId": first})
+    require(removed.get("type") == "ok", f"forget failed: {removed}")
+    again = recover(fixture, source, "forgotten-again")
+    require(again.get("type") == "session.recovered" and again["sessionId"] not in (source, first), f"recovery after forget failed: {again}")
+    eventually(lambda: record(fixture, again["sessionId"]).get("agentResume", {}).get("conversationId") == "forgotten-conversation",
+               "second replacement did not resume the conversation")
+    print("PASS: a conversation resumes again after its confirmed replacement ended and was forgotten")
+
+
 def ssh_agent_recovery():
     with tempfile.TemporaryDirectory(prefix="m-as-") as temporary:
         fixture = SSHFixture(sys.argv[2], temporary)
@@ -214,6 +230,7 @@ def run():
             replacements = delayed_recovery(fixture, sources)
             verify_receipts(fixture, replacements)
             missing_conversation(fixture)
+            forgotten_conversation(fixture)
             print("PASS: two exact agent identities, durable hook registration, native resume argv, and concurrent Unix/WebSocket retries")
         except Exception:
             print((fixture.root / "daemon.log").read_text()[-5000:], file=sys.stderr)

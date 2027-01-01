@@ -3841,26 +3841,6 @@
       "function": "validateStyledPreview"
     },
     {
-      "key": "[\"golangci\",\"internal/recovery/agent.go\",\"goconst\",\"string `complete`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/recovery/agent.go",
-      "rule": "goconst",
-      "text": "string `complete`",
-      "function": ""
-    },
-    {
-      "key": "[\"golangci\",\"internal/recovery/agent.go\",\"goconst\",\"string `recovery-intent.json`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/recovery/agent.go",
-      "rule": "goconst",
-      "text": "string `recovery-intent.json`",
-      "function": ""
-    },
-    {
       "key": "[\"golangci\",\"internal/recovery/agent.go\",\"revive\",\"redefines-builtin-id: redefinition of the built-in function copy\",\"chooseAgentLaunch\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave readability or behavior finding. Phase 4 must resolve the named rule without changing the contract.",
@@ -3929,56 +3909,6 @@
       "rule": "gocognit",
       "text": "func `Recover`",
       "function": "Recover"
-    },
-    {
-      "key": "[\"golangci\",\"internal/recovery/transaction.go\",\"goconst\",\"string `complete`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/recovery/transaction.go",
-      "rule": "goconst",
-      "text": "string `complete`",
-      "function": ""
-    },
-    {
-      "key": "[\"golangci\",\"internal/recovery/transaction.go\",\"goconst\",\"string `detached`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/recovery/transaction.go",
-      "rule": "goconst",
-      "text": "string `detached`",
-      "function": ""
-    },
-    {
-      "key": "[\"golangci\",\"internal/recovery/transaction.go\",\"goconst\",\"string `dispatched`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/recovery/transaction.go",
-      "rule": "goconst",
-      "text": "string `dispatched`",
-      "function": ""
-    },
-    {
-      "key": "[\"golangci\",\"internal/recovery/transaction.go\",\"goconst\",\"string `reserved`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/recovery/transaction.go",
-      "rule": "goconst",
-      "text": "string `reserved`",
-      "function": ""
-    },
-    {
-      "key": "[\"golangci\",\"internal/recovery/transaction.go\",\"goconst\",\"string `running`\",\"\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave repeated literal. Phase 4 must choose a domain constant without merging unrelated meanings.",
-      "gate": "golangci",
-      "file": "internal/recovery/transaction.go",
-      "rule": "goconst",
-      "text": "string `running`",
-      "function": ""
     },
     {
       "key": "[\"golangci\",\"internal/recovery/transaction.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func os.Open(name string) (*os.File, error)\",\"readTransaction\",\"\"]",

@@ -234,8 +234,11 @@ func Write(dir string, record Record) error {
 	return atomicWrite(dir, "recovery.json", append(contents, '\n'))
 }
 
+// temporarySuffix marks a file that is not published yet.
+const temporarySuffix = ".tmp"
+
 func atomicWrite(dir, name string, contents []byte) error {
-	temporary := filepath.Join(dir, name+".tmp")
+	temporary := filepath.Join(dir, name+temporarySuffix)
 	file, err := os.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // caller owns this private session directory
 	if err != nil {
 		return fmt.Errorf("recovery: create temporary %s: %w", name, err)

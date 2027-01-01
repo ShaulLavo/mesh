@@ -173,3 +173,22 @@ func testInvalidRecoveryReply(t *testing.T, malformed bool) {
 		t.Fatalf("invalid worker response declared liveness or interruption: %+v", source)
 	}
 }
+
+func TestRecoveryInspectionTellsAnUnusedReservationFromAStartedOne(t *testing.T) {
+	runtime := RecoveryRuntime{SessionsDir: filepath.Join(t.TempDir(), "s"), HostID: "test-host"}
+	ref, err := runtime.Reserve(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unused, err := runtime.InspectNow(t.Context(), ref.ID)
+	if err != nil || unused.Published || !unused.Unlaunched || unused.Reservation == nil || *unused.Reservation != ref {
+		t.Fatalf("unused reservation = %+v %v", unused, err)
+	}
+	// A launch opens the worker's log before it starts anything.
+	if err := os.WriteFile(paths.Log(filepath.Join(runtime.SessionsDir, ref.ID)), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := runtime.InspectNow(t.Context(), ref.ID); err != nil || started.Published || started.Unlaunched {
+		t.Fatalf("started reservation = %+v %v", started, err)
+	}
+}
