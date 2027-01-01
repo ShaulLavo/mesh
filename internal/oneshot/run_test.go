@@ -138,14 +138,15 @@ func TestDeadlineAppliesDuringTheDrain(t *testing.T) {
 // Cancelling during the drain hangs the group up before killing it.
 func TestCancelDuringTheDrainHangsUpTheGroup(t *testing.T) {
 	dir := t.TempDir()
-	marker, leaderDone := filepath.Join(dir, "hup"), filepath.Join(dir, "leader-done")
-	member := `(trap 'echo hup > ` + marker + `; exit' HUP; while :; do echo x; sleep 0.05; done) &`
+	trapped, marker := filepath.Join(dir, "trapped"), filepath.Join(dir, "hup")
+	member := `(trap 'echo hup > ` + marker + `; exit' HUP; touch ` + trapped + `; while :; do echo x; sleep 0.05; done) &`
+	// The leader exits only once the member's trap is installed.
+	leader := ` while [ ! -e ` + trapped + ` ]; do sleep 0.01; done`
 	draining := watchDrainStart(t)
-	run, err := Start(shellSpec(t, member+" touch "+leaderDone, 1024, hangCap))
+	run, err := Start(shellSpec(t, member+leader, 1024, hangCap))
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, func() bool { return fileExists(leaderDone) })
 	// The leader has exited and the drain began; the member keeps writing.
 	select {
 	case <-draining:
