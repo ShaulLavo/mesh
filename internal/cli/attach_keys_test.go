@@ -253,11 +253,12 @@ func TestInputRelayDetachesAfterATakeoverCutOffAPaste(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			inner, sent := scannerRelay()
 			detached := false
+			inner.detach = func() { detached = true }
 			outer := func() *attachmentInputRelay {
 				relay, _ := scannerRelay()
 				relay.keys.nested, relay.keys.supported = true, true
 				relay.send = func(frame protocol.Frame) error {
-					detached = inner.forward(frame.Payload, false)
+					inner.forward(frame.Payload, false)
 					return nil
 				}
 				return relay
@@ -275,6 +276,7 @@ func TestInputRelayDetachesAfterATakeoverCutOffAPaste(t *testing.T) {
 				}
 				after.forward([]byte(key), false)
 			}
+			waitForRelease()
 			if !detached {
 				t.Fatalf("%q never detached the inner client", key)
 			}
@@ -286,23 +288,113 @@ func TestInputRelayDetachesAfterATakeoverCutOffAPaste(t *testing.T) {
 // The inner client may read the key in pieces, however its terminal cut it.
 func TestInputRelayDetachesFromACutOffPasteWhereverAReadEnds(t *testing.T) {
 	const paste = "\x1b[200~text"
-	for _, key := range []string{"\x1b[93;5u", "\x1b[27;5;93~"} {
+	for _, key := range []string{"\x1d", "\x1b[93;5u", "\x1b[27;5;93~"} {
 		for _, chunks := range splits([]byte(key)) {
 			synctest.Test(t, func(t *testing.T) {
 				relay, _ := scannerRelay()
+				detached := false
+				relay.detach = func() { detached = true }
 				relay.forward([]byte(paste), false)
 				// A press while the paste could still go on must not keep it alive.
 				time.Sleep(abandonedPasteWait - time.Millisecond)
-				if forwardAll(relay, chunks) {
+				forwardAll(t, relay, chunks)
+				waitForRelease()
+				if detached {
 					t.Fatalf("%q detached while the paste could still go on", chunks)
 				}
-				time.Sleep(keySequenceWait)
-				if !forwardAll(relay, chunks) {
+				forwardAll(t, relay, chunks)
+				waitForRelease()
+				if !detached {
 					t.Fatalf("%q did not detach after the paste was cut off", chunks)
+				}
+				if relay.forward([]byte{DefaultDetachKey}, true) {
+					t.Fatal("input after the detach detached again")
 				}
 			})
 		}
 	}
+}
+
+// A paste can stall right before the detach key. What follows at once shows that
+// it goes on, wherever the reads end, and nothing of it may be lost or moved.
+func TestInputRelayKeepsAPasteThatGoesOnAfterTheKey(t *testing.T) {
+	const paste = "\x1b[200~text"
+	for _, rest := range []string{
+		"\x1d", "\x1dmore\x1b[201~", "\x1b[93;5umore", "\x1b[93;5u\x1b[201~", "\x1b[27;5;93~\x1b[93;5u",
+		"\x1b[93;5u\x1b[93;5:3umore", "\x1b[93;5u\x1b[93",
+	} {
+		rest += "\x1b[201~"
+		for _, chunks := range splits([]byte(rest)) {
+			synctest.Test(t, func(t *testing.T) {
+				relay, sent := scannerRelay()
+				relay.detach = func() { t.Errorf("%q of a paste detached", chunks) }
+				relay.forward([]byte(paste), false)
+				time.Sleep(2 * abandonedPasteWait)
+				start := time.Now()
+				forwardAll(t, relay, chunks)
+				if time.Since(start) != 0 {
+					t.Error("forwarding waited")
+				}
+				sent.expect(t, paste+rest)
+				waitForRelease()
+				sent.expect(t, paste+rest)
+			})
+		}
+	}
+}
+
+func TestInputRelayDecidesAboutAKeyAfterASilentPaste(t *testing.T) {
+	const paste, key = "\x1b[200~text", "\x1b[93;5u"
+	for _, test := range []struct {
+		name string
+		do   func(*testing.T, *attachmentInputRelay)
+		// detach by the timer, or by the reader's next or last input.
+		timer, reader bool
+	}{
+		{name: "quiet", timer: true, do: func(*testing.T, *attachmentInputRelay) {}},
+		{name: "repeated and released", timer: true, do: func(t *testing.T, relay *attachmentInputRelay) {
+			forwardAll(t, relay, [][]byte{[]byte("\x1b[93;5:2u\x1b[93;5:3u")})
+		}},
+		{name: "late timer", reader: true, do: func(_ *testing.T, relay *attachmentInputRelay) {
+			relay.scanner.heldAt = relay.scanner.heldAt.Add(-keySequenceWait)
+		}},
+		{name: "input ends", reader: true, do: func(*testing.T, *attachmentInputRelay) {}},
+		{name: "reconnect", do: func(t *testing.T, relay *attachmentInputRelay) {
+			if err := relay.reset(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				relay, sent := scannerRelay()
+				detaches := 0
+				relay.detach = func() { detaches++ }
+				relay.forward([]byte(paste), false)
+				time.Sleep(abandonedPasteWait)
+				forwardAll(t, relay, [][]byte{[]byte(key)})
+				test.do(t, relay)
+				if test.reader && !relay.forward(nil, true) {
+					t.Error("the reader did not detach")
+				}
+				waitForRelease()
+				relay.detaching.Wait()
+				if want := map[bool]int{true: 1}[test.timer]; detaches != want {
+					t.Errorf("the timer detached %d times, want %d", detaches, want)
+				}
+				sent.expect(t, paste)
+			})
+		})
+	}
+}
+
+// The reader blocks in the terminal while the timer decides.
+func TestAttachDetachesFromACutOffPaste(t *testing.T) {
+	client := startNestingAttachment(t, AttachOptions{})
+	client.update(protocol.Control{Type: protocol.TypeAttached, NestingSupported: true})
+	client.forward([]byte("\x1b[200~text"))
+	time.Sleep(abandonedPasteWait)
+	client.detach([]byte("\x1b[93;5u")...)
 }
 
 // Pieces of a key that arrive apart are pasted text, and so end the silence.
@@ -339,13 +431,13 @@ func TestInputRelayKeepsPastedKeyPiecesWhole(t *testing.T) {
 	}
 }
 
-func forwardAll(relay *attachmentInputRelay, chunks [][]byte) bool {
+func forwardAll(t *testing.T, relay *attachmentInputRelay, chunks [][]byte) {
+	t.Helper()
 	for _, chunk := range chunks {
 		if len(chunk) > 0 && relay.forward(chunk, false) {
-			return true
+			t.Fatalf("%q of %q detached at once", chunk, chunks)
 		}
 	}
-	return false
 }
 
 func TestInputRelayKeepsASlowPasteWhole(t *testing.T) {

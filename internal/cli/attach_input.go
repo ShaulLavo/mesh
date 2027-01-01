@@ -21,6 +21,7 @@ type attachmentInputRelay struct {
 	session  protocol.SessionID
 	send     func(protocol.Frame) error
 	done     <-chan struct{}
+	detach   func()
 	// A reset must also discard bytes already read but not yet sent.
 	pipeline  sync.Mutex
 	stateMu   sync.Mutex
@@ -31,6 +32,10 @@ type attachmentInputRelay struct {
 	scanMu  sync.Mutex
 	scanner inputScanner
 	waiting *time.Timer
+	// The timer detaches while the reader still blocks. What the reader brings
+	// after that belongs to nobody.
+	detached  bool
+	detaching sync.WaitGroup
 }
 
 func (r *attachmentInputRelay) reset() error {
@@ -61,7 +66,8 @@ func (r *attachmentInputRelay) pendingReset() <-chan struct{} {
 	return r.resetting
 }
 
-func relayInput(r *attachmentInputRelay, detach func()) {
+func relayInput(r *attachmentInputRelay) {
+	defer r.finish()
 	buf := make([]byte, 4096)
 	for {
 		resetDone, detached, err := r.readAndSend(buf)
@@ -70,13 +76,21 @@ func relayInput(r *attachmentInputRelay, detach func()) {
 			continue
 		}
 		if detached {
-			detach()
+			r.detach()
 			return
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+// finish drops a key that still waits and joins a detach the timer began.
+func (r *attachmentInputRelay) finish() {
+	r.scanMu.Lock()
+	r.scanner = inputScanner{}
+	r.scanMu.Unlock()
+	r.detaching.Wait()
 }
 
 func (r *attachmentInputRelay) readAndSend(buf []byte) (<-chan struct{}, bool, error) {
@@ -102,6 +116,9 @@ func (r *attachmentInputRelay) readAndSend(buf []byte) (<-chan struct{}, bool, e
 func (r *attachmentInputRelay) forward(input []byte, last bool) bool {
 	r.scanMu.Lock()
 	defer r.scanMu.Unlock()
+	if r.detached {
+		return false
+	}
 	if r.keys.raw {
 		r.sendInput(slices.Clone(input))
 		return false
@@ -109,6 +126,9 @@ func (r *attachmentInputRelay) forward(input []byte, last bool) bool {
 	// A slow send can outlast the wait before the timer runs. What comes now is
 	// then a key of its own.
 	if r.waitedEnough() {
+		if r.scanner.takeKey() {
+			return true
+		}
 		r.sendInput(r.scanner.release())
 	}
 	payload, detached := r.scanner.scan(r.keys.claimed(), input)
@@ -117,6 +137,9 @@ func (r *attachmentInputRelay) forward(input []byte, last bool) bool {
 		return true
 	}
 	if last {
+		if r.scanner.takeKey() {
+			return true
+		}
 		r.sendInput(r.scanner.release())
 		return false
 	}
@@ -144,6 +167,11 @@ func (r *attachmentInputRelay) endWaiting() {
 	defer r.scanMu.Unlock()
 	// More input may have arrived first and begun a wait of its own.
 	if !r.waitedEnough() || r.pendingReset() != nil {
+		return
+	}
+	if r.scanner.takeKey() {
+		r.detached = true
+		r.detaching.Go(r.detach)
 		return
 	}
 	r.sendInput(r.scanner.release())
