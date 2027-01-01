@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -17,7 +18,8 @@ import (
 // endedLaunches publishes each replacement as a session that already exited.
 type endedLaunches struct {
 	worker.RecoveryRuntime
-	launched []string
+	launched  []string
+	loseReply bool
 }
 
 func (r *endedLaunches) Launch(_ context.Context, launch recovery.Launch) error {
@@ -31,10 +33,23 @@ func (r *endedLaunches) Launch(_ context.Context, launch recovery.Launch) error 
 	if err := worker.WriteMeta(dir, meta); err != nil {
 		return fmt.Errorf("publish replacement: %w", err)
 	}
-	return os.Remove(paths.Launching(dir)) //nolint:wrapcheck // test double
+	if err := os.Remove(paths.Launching(dir)); err != nil {
+		return fmt.Errorf("publish replacement: %w", err)
+	}
+	if r.loseReply {
+		return errors.New("reply lost")
+	}
+	return nil
 }
 
 func TestSourceOfferedAfterForgettingItsReplacementCanBeRecovered(t *testing.T) {
+	for _, loseReply := range []bool{false, true} {
+		t.Run(fmt.Sprintf("lost reply %t", loseReply), func(t *testing.T) { testOfferedSource(t, loseReply) })
+	}
+}
+
+func testOfferedSource(t *testing.T, loseReply bool) {
+	t.Helper()
 	setupCommandTestHost(t)
 	stateDir, err := paths.StateDir()
 	if err != nil {
@@ -60,15 +75,16 @@ func TestSourceOfferedAfterForgettingItsReplacementCanBeRecovered(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime := &endedLaunches{RecoveryRuntime: worker.RecoveryRuntime{SessionsDir: root, HostID: host.ID}}
+	runtime := &endedLaunches{RecoveryRuntime: worker.RecoveryRuntime{SessionsDir: root, HostID: host.ID}, loseReply: loseReply}
 	config := recovery.Config{SessionsDir: root, HostID: host.ID, BootID: worker.BootID(), Runtime: runtime}
-	first, err := recovery.Recover(t.Context(), config, recovery.Request{SessionID: "7K3D"})
-	if err != nil {
+	if _, err := recovery.Recover(t.Context(), config, recovery.Request{SessionID: "7K3D"}); errors.Is(err, recovery.ErrUncertain) != loseReply || err != nil && !loseReply {
 		t.Fatal(err)
 	}
+	runtime.loseReply = false
 	assertWindowOffers(t)
 
-	replacement, err := Find(first.SessionID)
+	first := runtime.launched[0]
+	replacement, err := Find(first)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +93,7 @@ func TestSourceOfferedAfterForgettingItsReplacementCanBeRecovered(t *testing.T) 
 	}
 	assertWindowOffers(t, "7K3D")
 	next, err := recovery.Recover(t.Context(), config, recovery.Request{SessionID: "7K3D"})
-	if err != nil || next.Existing || next.SessionID == first.SessionID || len(runtime.launched) != 2 {
+	if err != nil || next.Existing || next.SessionID == first || len(runtime.launched) != 2 {
 		t.Fatalf("recovery of the offered source = %+v %v, launched %v", next, err, runtime.launched)
 	}
 	assertWindowOffers(t)

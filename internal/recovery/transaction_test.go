@@ -49,8 +49,8 @@ func (r *transactionRuntime) Launch(_ context.Context, launch Launch) error {
 // publishAttempt leaves the files a worker does when it publishes itself.
 func publishAttempt(root string, launch Launch) error {
 	dir := filepath.Join(root, launch.ID)
-	meta := fmt.Sprintf(`{"id":%q,"recoveredFrom":%q}`, launch.ID, launch.SourceID)
-	if err := os.WriteFile(paths.Meta(dir), []byte(meta), 0o600); err != nil {
+	meta := map[string]any{"id": launch.ID, "recoveredFrom": launch.SourceID, "reservation": launch.Reservation}
+	if err := writeTransaction(dir, filepath.Base(paths.Meta(dir)), meta); err != nil {
 		return fmt.Errorf("publish attempt: %w", err)
 	}
 	return recoveryBoundaryError("publish attempt", os.Remove(paths.Launching(dir)))
