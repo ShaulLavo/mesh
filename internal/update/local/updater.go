@@ -20,6 +20,8 @@ const (
 	maxManifestSize = 16 << 10
 	checkBudget     = 3 * time.Minute
 	pollInterval    = time.Hour
+	unreadyRetry    = 30 * time.Second
+	busyRetry       = 2 * time.Second
 )
 
 type Updater struct {
@@ -151,7 +153,12 @@ func (u *Updater) Run(ctx context.Context, report func(error), restart func()) {
 
 func nextPoll(ctx context.Context, report func(error), err error) time.Duration {
 	if errors.Is(err, errBaselineUnready) {
-		return 30 * time.Second
+		return unreadyRetry
+	}
+	// The watcher of a finished trial keeps the lock until it exits. A request
+	// accepted in that moment must not wait for the next poll.
+	if errors.Is(err, errUpdateBusy) {
+		return busyRetry
 	}
 	if err != nil && ctx.Err() == nil {
 		report(err)
@@ -171,9 +178,6 @@ func (u *Updater) Check(ctx context.Context) (bool, error) {
 		return false, u.keyErr
 	}
 	lock, err := lockExecutable(u.executable)
-	if errors.Is(err, errUpdateBusy) {
-		return false, nil
-	}
 	if err != nil {
 		return false, err
 	}
