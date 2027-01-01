@@ -133,3 +133,34 @@ func TestCatalogRefusedRemovalLeavesNoRecoveryLock(t *testing.T) {
 	history.assertKept(t, "7K3D")
 	history.assertNoClaimLeft(t, "7K3D")
 }
+
+// Forget can take and delete the lock file that automatic cleanup has just
+// created. A lock on the deleted file would not keep recovery out.
+func TestAutomaticRemovalClaimsOnlyTheCurrentLockFile(t *testing.T) {
+	for _, recovering := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovery holds a new one %t", recovering), func(t *testing.T) { testReplacedLockFile(t, recovering) })
+	}
+}
+
+func testReplacedLockFile(t *testing.T, recovering bool) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "recovery.lock")
+	created, err := os.Create(path) //nolint:gosec // a file in the test directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if recovering {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, claimed, err := lockAutomaticClaim(created, path); claimed || err != nil {
+		t.Fatalf("claim on a deleted lock file = %t, %v", claimed, err)
+	}
+	if _, err := os.Stat(path); recovering != (err == nil) {
+		t.Fatalf("refused claim changed the lock file: %v", err)
+	}
+}
