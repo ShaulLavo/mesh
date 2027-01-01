@@ -33,6 +33,8 @@ type host struct {
 	machineName string
 	route       string
 	stale       bool
+	// unconfirmed marks rows this screen shows before its first refresh.
+	unconfirmed bool
 	nameStale   bool
 	local       bool
 	sessions    []session
@@ -40,6 +42,9 @@ type host struct {
 	servedKnown bool
 	servedStale bool
 }
+
+// cached reports rows that cannot carry a choice to take over or recover.
+func (h host) cached() bool { return h.stale || h.unconfirmed }
 
 type servedWebsite struct {
 	route  string
@@ -106,16 +111,18 @@ type initialSessionRefreshMsg struct{}
 func (wakeSelection) pickerSelection() {}
 
 type model struct {
-	privacy            *privacy.Mask
-	hosts              []host
-	screen             screen
-	selectedHost       int
-	list               list.Model
-	selection          selection
-	now                time.Time
-	width              int
-	height             int
-	notice             string
+	privacy      *privacy.Mask
+	hosts        []host
+	screen       screen
+	selectedHost int
+	list         list.Model
+	selection    selection
+	now          time.Time
+	width        int
+	height       int
+	notice       string
+	// openNotice says why the picker opened again. It outlives the first refresh.
+	openNotice         string
 	styles             pickerStyles
 	ctx                context.Context
 	inspect            cli.PickerInspectFunc
@@ -289,6 +296,7 @@ func (m model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.resizeList()
 	}
 	if m.screen == sessionScreen && m.selectedSessionID() != before {
+		m.openNotice = ""
 		if !sessionActionBusy(m.sessionAction) {
 			m.notice = ""
 			if m.sessionAction.phase == sessionActionFailed {
@@ -444,6 +452,8 @@ func (m *model) showSessions() tea.Cmd {
 	}
 	m.refreshOnInit = false
 	m.enterSessions(selected.index)
+	// These rows are as old as the last visit or the start of the picker.
+	m.hosts[selected.index].unconfirmed = m.refresh != nil
 	return m.restartSessionScreenLoops()
 }
 
@@ -451,7 +461,7 @@ func (m *model) enterSessions(hostIndex int) {
 	m.selectedHost = hostIndex
 	m.hosts[hostIndex].sessions = orderSessionsByActivity(m.hosts[hostIndex].sessions)
 	m.screen = sessionScreen
-	m.notice = ""
+	m.notice, m.openNotice = "", ""
 	m.list.SetDelegate(sessionDelegate{styles: m.styles, now: m.now, privacy: m.privacy})
 	m.list.SetStatusBarItemName("session", "sessions")
 	_ = m.list.SetItems(sessionItems(m.currentHost().sessions))
@@ -501,7 +511,7 @@ func (m *model) attachSelected() {
 		m.notice = fmt.Sprintf("%s is %s; use mesh logs %s", selected.session.id, selected.session.state, selected.session.id)
 		return
 	}
-	if m.currentHost().stale {
+	if m.currentHost().cached() {
 		// The row may be out of date. Takeover and recovery need a live one.
 		m.selection = attachSelection{hostID: m.currentHost().id, sessionID: selected.session.id}
 		return
@@ -558,6 +568,9 @@ func (m model) chrome() (string, string, string) {
 // then how much is going on, so a glance says whether attaching will work.
 func (m model) hostStatus(current host) string {
 	parts := []string{m.styles.live.Render("●") + m.styles.muted.Render(" online"), m.styles.muted.Render(fmt.Sprintf("%d active", activeSessions(current.sessions)))}
+	if current.unconfirmed {
+		parts = []string{m.styles.muted.Render("refreshing…  ·  cached")}
+	}
 	if current.stale {
 		parts = []string{m.styles.warning.Render("▲ offline  ·  cached")}
 	}
@@ -577,7 +590,7 @@ func (m model) footer(current host) string {
 			action = recoveryActionLabel(selected)
 		}
 	}
-	if current.stale {
+	if current.cached() {
 		action = "try attach"
 	}
 	busy := sessionActionBusy(m.sessionAction)
@@ -594,10 +607,10 @@ func (m model) footer(current host) string {
 	if current.stale {
 		return m.styles.hints(hint{"↑/↓", ""}, hint{"enter", action}, hint{"space", "screen"}, hint{"w", "wake"}, hint{"esc", "hosts"})
 	}
-	if _, selected, ok := m.currentSession(); ok && endedSession(selected) {
+	if _, selected, ok := m.currentSession(); ok && !current.unconfirmed && endedSession(selected) {
 		return m.recoveryHints(selected, action)
 	}
-	if _, selected, ok := m.currentSession(); ok && canResumeAgent(selected) {
+	if _, selected, ok := m.currentSession(); ok && !current.unconfirmed && canResumeAgent(selected) {
 		return m.styles.hints(hint{"enter", action}, hint{"a", "Resume conversation"}, hint{"space", "screen"}, hint{"n", "new"}, hint{"esc", "hosts"})
 	}
 	return m.styles.hints(
