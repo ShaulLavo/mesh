@@ -2891,16 +2891,6 @@
       "function": "application.legacyRelaunchSession"
     },
     {
-      "key": "[\"golangci\",\"internal/cli/window.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func (*os.File).Close() error\",\"forgetLocalSession\",\"\"]",
-      "allowance": 1,
-      "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",
-      "gate": "golangci",
-      "file": "internal/cli/window.go",
-      "rule": "wrapcheck",
-      "text": "error returned from external package is unwrapped: sig: func (*os.File).Close() error",
-      "function": "forgetLocalSession"
-    },
-    {
       "key": "[\"golangci\",\"internal/cli/window.go\",\"wrapcheck\",\"error returned from external package is unwrapped: sig: func fmt.Fprintln(w io.Writer, a ...any) (n int, err error)\",\"application.runWindow\",\"\"]",
       "allowance": 1,
       "reason": "Pre-wave external error return lacks local context. Phase 4 must add context without changing sentinel matching.",

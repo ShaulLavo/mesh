@@ -547,7 +547,13 @@ func claimAutomaticRemoval(dir string) (*automaticClaim, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("claim automatic cleanup: %w", err)
 	}
-	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	return lockAutomaticClaim(file, path)
+}
+
+// lockAutomaticClaim locks the file claimAutomaticRemoval created, unless
+// recovery or Forget took it or deleted it in between.
+func lockAutomaticClaim(file *os.File, path string) (*automaticClaim, bool, error) {
+	err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 	if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 		// Recovery opened the new file and locked it first; it is recovery's.
 		_ = file.Close()
@@ -558,7 +564,24 @@ func claimAutomaticRemoval(dir string) (*automaticClaim, bool, error) {
 		_ = file.Close()
 		return nil, false, fmt.Errorf("lock automatic cleanup: %w", err)
 	}
-	return &automaticClaim{file: file, path: path}, true, nil
+	claim := &automaticClaim{file: file, path: path}
+	if !claim.current() {
+		claim.release(false)
+		return nil, false, nil
+	}
+	return claim, true, nil
+}
+
+// current reports whether the locked file is still the one others will lock.
+// Forget deletes a lock file it created, and a lock on a deleted file holds
+// nobody back.
+func (c *automaticClaim) current() bool {
+	locked, err := c.file.Stat()
+	if err != nil {
+		return false
+	}
+	named, err := os.Stat(c.path)
+	return err == nil && os.SameFile(locked, named)
 }
 
 // release ends the claim. A claim that removed nothing unlinks the lock file
@@ -644,6 +667,11 @@ func (c *Catalog) Remove(ctx context.Context, id storage.SessionID) error {
 		}
 		return executionBoundaryError("retire execution session", journal.RetireSession(ctx, c.sessionsDir, string(id), func() error { return c.removeBoundSession(ctx, id) }))
 	}
+	release, err := recovery.HoldForForget(ctx, c.sessionsDir, string(id))
+	if err != nil {
+		return fmt.Errorf("daemon: remove session %s: %w", id, err)
+	}
+	defer release()
 	removed, err := c.store.RetireSessions(ctx, c.host.ID, []storage.SessionID{id})
 	if err != nil {
 		return fmt.Errorf("daemon: retire session %s: %w", id, err)

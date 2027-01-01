@@ -3,10 +3,13 @@ package recovery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/shaul/mesh/internal/agentresume"
 	"github.com/shaul/mesh/internal/paths"
 )
 
@@ -61,14 +64,26 @@ func TestLostReplyIsSettledWhenTheReplacementIsForgotten(t *testing.T) {
 // Only the exact published replacement answers for the claim that started it.
 func TestSettlingKeepsAClaimItCannotProve(t *testing.T) {
 	for name, change := range map[string]func(dir string) error{
-		"not published": func(dir string) error { return os.WriteFile(paths.Launching(dir), nil, 0o600) },
-		"another instance": func(dir string) error {
-			return os.WriteFile(paths.Meta(dir), []byte(`{"recoveredFrom":"7K3D","reservation":{"id":"91AZ","instance":"other"}}`), 0o600)
-		},
+		"not published":     func(dir string) error { return os.WriteFile(paths.Launching(dir), nil, 0o600) },
+		"another instance":  changeInstance,
 		"without a session": func(dir string) error { return os.Remove(paths.Meta(dir)) },
 	} {
 		t.Run(name, func(t *testing.T) { testUnprovenClaim(t, change) })
 	}
+}
+
+// changeInstance leaves a later session that got the same ID.
+func changeInstance(dir string) error {
+	var meta map[string]any
+	if err := readTransaction(paths.Meta(dir), &meta); err != nil {
+		return err
+	}
+	reservation, ok := meta["reservation"].(map[string]any)
+	if !ok {
+		return errors.New("fixture metadata has no reservation")
+	}
+	reservation["instance"] = "fedcba9876543210fedcba9876543210"
+	return writeTransaction(dir, filepath.Base(paths.Meta(dir)), meta)
 }
 
 func testUnprovenClaim(t *testing.T, change func(dir string) error) {
@@ -108,5 +123,37 @@ func TestSettlingWaitsForTheSourcesRecovery(t *testing.T) {
 	unlock()
 	if err := SettleEnded(t.Context(), cfg.SessionsDir, cfg.HostID, id); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Forget can fail after it settled the claim. The session is then still
+// listed, and ending is not the same as confirming the conversation.
+func TestSettlingDoesNotConfirmAConversation(t *testing.T) {
+	for _, confirmed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("confirmed %t", confirmed), func(t *testing.T) { testSettledStatus(t, confirmed) })
+	}
+}
+
+func testSettledStatus(t *testing.T, confirmed bool) {
+	t.Helper()
+	cfg, runtime, record := agentTransactionFixture(t)
+	id := mustRecover(t, cfg, "7K3D", ActionAgent).SessionID
+	ended := runtime.sources[id]
+	ended.State = "exited"
+	want := "unverified"
+	if confirmed {
+		want = "verified"
+		ended.AgentResume = &agentresume.Receipt{SourceSessionID: "7K3D", Provider: record.Agent.Provider,
+			ConversationID: record.Agent.ConversationID, InvocationToken: "replacement-token", VerifiedAt: time.Now()}
+	}
+	runtime.sources[id] = ended
+	if err := SettleEnded(t.Context(), cfg.SessionsDir, cfg.HostID, id); err != nil {
+		t.Fatal(err)
+	}
+	if status := AgentStatus(cfg.SessionsDir, cfg.HostID, "7K3D", id, ended.AgentResume); status != want {
+		t.Errorf("listed status = %q, want %q", status, want)
+	}
+	if got := mustRecover(t, cfg, "7K3D", ActionAgent); got.SessionID != id || got.AgentStatus != want {
+		t.Errorf("recovery status = %+v, want %q", got, want)
 	}
 }

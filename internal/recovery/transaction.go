@@ -30,7 +30,7 @@ const (
 	phaseReserved   = "reserved"
 	phaseDispatched = "dispatched"
 	// phaseComplete means the replacement ran. For an agent it also means that
-	// the replacement confirmed the conversation, or ended without doing so.
+	// the replacement confirmed the conversation, unless the claim says Ended.
 	phaseComplete = "complete"
 )
 
@@ -119,6 +119,9 @@ type intent struct {
 	Launch         Launch `json:"launch"`
 	OriginalCwd    string `json:"originalCwd,omitempty"`
 	DispatchBootID string `json:"dispatchBootId,omitempty"`
+	// Ended means Forget completed this claim, so completion alone does not
+	// show that an agent confirmed its conversation.
+	Ended bool `json:"ended,omitempty"`
 }
 
 // Recover serializes all callers for a source, retains its checkpoint, and
@@ -310,13 +313,17 @@ func reconcileReplacement(dir string, saved intent, existing bool, replacement S
 	if saved.Launch.Agent == nil {
 		return completeIntent(dir, saved, existing, replacement.State)
 	}
-	if saved.Phase == phaseComplete || matchesAgentReceipt(saved, replacement.AgentResume) {
+	if confirmedAgent(saved, replacement.AgentResume) {
 		result, err := completeIntent(dir, saved, existing, replacement.State)
 		result.AgentStatus = "verified"
 		return result, err
 	}
 	return Result{SessionID: saved.Launch.ID, RecoveredFrom: saved.SourceID, Cwd: saved.Launch.Cwd,
 		Existing: existing, State: replacement.State, AgentStatus: "unverified"}, nil
+}
+
+func confirmedAgent(saved intent, receipt *agentresume.Receipt) bool {
+	return saved.Phase == phaseComplete && !saved.Ended || matchesAgentReceipt(saved, receipt)
 }
 
 func matchesAgentReceipt(saved intent, receipt *agentresume.Receipt) bool {
@@ -585,8 +592,10 @@ func readIntentNamed(dir, hostID, id, name string) (intent, error) {
 	return saved, nil
 }
 
+const lockName = "recovery.lock"
+
 func lockSource(ctx context.Context, dir string) (func(), error) {
-	path := filepath.Join(dir, "recovery.lock")
+	path := filepath.Join(dir, lockName)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("recovery: acquire source lock: %w", err)
