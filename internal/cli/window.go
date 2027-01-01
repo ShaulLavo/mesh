@@ -420,11 +420,21 @@ func forgetLocalSession(parent context.Context, current Session) error {
 		return fmt.Errorf("session %s is kept because it may still run: %s", current.ID, cmp.Or(reason, "its worker does not answer. Run mesh kill "+current.ID+" first"))
 	case LivenessGone:
 	}
+	return markForgotten(parent, current)
+}
+
+// markForgotten forgets an ended session while the daemon is offline.
+func markForgotten(ctx context.Context, current Session) error {
 	config, err := localRecoveryConfig()
 	if err != nil {
 		return fmt.Errorf("forget session %s: %w", current.ID, err)
 	}
-	if err := recovery.SettleEnded(parent, config.SessionsDir, config.HostID, current.ID); err != nil {
+	release, err := recovery.HoldForForget(ctx, config.SessionsDir, current.ID)
+	if err != nil {
+		return fmt.Errorf("forget session %s: %w", current.ID, err)
+	}
+	defer release()
+	if err := recovery.SettleEnded(ctx, config.SessionsDir, config.HostID, current.ID); err != nil {
 		return fmt.Errorf("forget session %s: %w", current.ID, err)
 	}
 	// The daemon may have a durable row from before it stopped. Keep a marker
@@ -440,5 +450,8 @@ func forgetLocalSession(parent context.Context, current Session) error {
 		_ = marker.Close()
 		return fmt.Errorf("sync forgotten session %s: %w", current.ID, err)
 	}
-	return marker.Close()
+	if err := marker.Close(); err != nil {
+		return fmt.Errorf("close forgotten session %s: %w", current.ID, err)
+	}
+	return nil
 }

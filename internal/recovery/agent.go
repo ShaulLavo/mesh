@@ -177,7 +177,7 @@ func AgentStatus(sessionsDir, hostID, sourceID, replacementID string, receipt *a
 	if err != nil {
 		return ""
 	}
-	if saved.Phase == phaseComplete || matchesAgentReceipt(saved, receipt) {
+	if confirmedAgent(saved, receipt) {
 		return "verified"
 	}
 	return "unverified"

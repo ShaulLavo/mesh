@@ -644,6 +644,11 @@ func (c *Catalog) Remove(ctx context.Context, id storage.SessionID) error {
 		}
 		return executionBoundaryError("retire execution session", journal.RetireSession(ctx, c.sessionsDir, string(id), func() error { return c.removeBoundSession(ctx, id) }))
 	}
+	release, err := recovery.HoldForForget(ctx, c.sessionsDir, string(id))
+	if err != nil {
+		return fmt.Errorf("daemon: remove session %s: %w", id, err)
+	}
+	defer release()
 	removed, err := c.store.RetireSessions(ctx, c.host.ID, []storage.SessionID{id})
 	if err != nil {
 		return fmt.Errorf("daemon: retire session %s: %w", id, err)

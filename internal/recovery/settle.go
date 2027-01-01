@@ -2,6 +2,7 @@ package recovery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,8 +12,43 @@ import (
 	"github.com/shaul/mesh/internal/session"
 )
 
-// settleTimeout bounds how long Forget waits for a recovery of the source.
-const settleTimeout = 2 * time.Second
+// forgetTimeout bounds how long Forget waits for a recovery that holds a lock.
+const forgetTimeout = 2 * time.Second
+
+// HoldForForget keeps recovery away from session id while its caller removes
+// or marks it. Without it, a recovery that has reserved a replacement could
+// still start that one after the source of id found nothing left to wait for.
+//
+// A caller settles the source's claim under this hold, so the order is always
+// a session and then the one it came from. Recovery holds only one lock.
+func HoldForForget(ctx context.Context, sessionsDir, id string) (func(), error) {
+	dir := filepath.Join(sessionsDir, id)
+	lock := filepath.Join(dir, lockName)
+	created := !exists(lock)
+	release, err := lockForForget(ctx, dir, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return func() {}, nil // without a directory there is nothing to recover
+	}
+	if err != nil || !created {
+		return release, err
+	}
+	return func() {
+		// The file itself marks history that automatic cleanup keeps, so a
+		// refused removal must not leave one where there was none.
+		_ = os.Remove(lock)
+		release()
+	}, nil
+}
+
+func lockForForget(ctx context.Context, dir, id string) (func(), error) {
+	ctx, cancel := context.WithTimeout(ctx, forgetTimeout)
+	defer cancel()
+	release, err := lockSource(ctx, dir)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, fmt.Errorf("session %s is being recovered right now; try again in a moment", id)
+	}
+	return release, err
+}
 
 // SettleEnded completes the claim that started session id. Its caller has
 // shown that the session ended and is about to forget it. That is the last
@@ -32,18 +68,16 @@ func SettleEnded(ctx context.Context, sessionsDir, hostID, id string) error {
 	if _, open := openClaim(source, hostID, replacement); !open {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, settleTimeout)
-	defer cancel()
-	unlock, err := lockSource(ctx, source)
+	unlock, err := lockForForget(ctx, source, ended.RecoveredFrom)
 	if err != nil {
-		return fmt.Errorf("record that session %s ended: session %s: %w", id, ended.RecoveredFrom, err)
+		return fmt.Errorf("record that session %s ended: %w", id, err)
 	}
 	defer unlock()
 	saved, open := openClaim(source, hostID, replacement)
 	if !open {
 		return nil
 	}
-	saved.Phase = phaseComplete
+	saved.Phase, saved.Ended = phaseComplete, true
 	if err := writeTransaction(source, intentName(saved), saved); err != nil {
 		return fmt.Errorf("record that session %s ended: session %s: %w", id, ended.RecoveredFrom, err)
 	}

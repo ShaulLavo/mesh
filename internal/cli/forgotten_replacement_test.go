@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/shaul/mesh/internal/identity"
 	"github.com/shaul/mesh/internal/paths"
@@ -111,5 +113,59 @@ func assertWindowOffers(t *testing.T, want ...string) {
 	}
 	if !slices.Equal(offered, want) {
 		t.Fatalf("window offers %v, want %v", offered, want)
+	}
+}
+
+// reservingLaunches runs a hook after a recovery reserved its session and
+// before its source names it.
+type reservingLaunches struct {
+	*endedLaunches
+	reserved func()
+}
+
+func (r *reservingLaunches) Reserve(ctx context.Context) (session.Reservation, error) {
+	ref, err := r.endedLaunches.Reserve(ctx)
+	if hook := r.reserved; hook != nil {
+		r.reserved = nil
+		hook()
+	}
+	return ref, err //nolint:wrapcheck // test double
+}
+
+func TestOfflineForgetWaitsForARecoveryOfTheSameSession(t *testing.T) {
+	setupCommandTestHost(t)
+	config, err := localRecoveryConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLocalSessionDir(t, "7K3D", worker.StateExited)
+	runtime := &reservingLaunches{endedLaunches: &endedLaunches{RecoveryRuntime: worker.RecoveryRuntime{SessionsDir: config.SessionsDir, HostID: config.HostID}}}
+	config.Runtime = runtime
+	first, err := recovery.Recover(t.Context(), config, recovery.Request{SessionID: "7K3D"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := Find(first.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime.reserved = func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		if err := forgetLocalSession(ctx, replacement); err == nil || !strings.Contains(err.Error(), "try again") {
+			t.Errorf("forget during its recovery = %v", err)
+		}
+		if got, err := recovery.Recover(t.Context(), config, recovery.Request{SessionID: "7K3D"}); err != nil || got.SessionID != first.SessionID {
+			t.Errorf("source during the recovery = %+v %v", got, err)
+		}
+	}
+	if _, err := recovery.Recover(t.Context(), config, recovery.Request{SessionID: first.SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	if len(runtime.launched) != 2 {
+		t.Fatalf("launched %v, want one replacement of each session", runtime.launched)
+	}
+	if err := forgetLocalSession(t.Context(), replacement); err != nil {
+		t.Fatalf("forget after the recovery = %v", err)
 	}
 }
