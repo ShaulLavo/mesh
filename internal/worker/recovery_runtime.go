@@ -90,7 +90,7 @@ func (r RecoveryRuntime) InspectNow(ctx context.Context, id string) (recovery.So
 		return recovery.Source{}, fmt.Errorf("session %s was forgotten: %w", id, os.ErrNotExist)
 	}
 	if _, err := os.Lstat(paths.Launching(dir)); err == nil {
-		return recovery.Source{ID: id}, nil
+		return r.unpublished(id), nil
 	}
 	meta, err := ReadMeta(dir)
 	if err != nil {
@@ -126,6 +126,14 @@ func (r RecoveryRuntime) InspectNow(ctx context.Context, id string) (recovery.So
 		return recovery.Source{}, fmt.Errorf("session %s: worker liveness is inconclusive: %w", id, err)
 	}
 	return withoutWorker(dir, meta, source)
+}
+
+func (r RecoveryRuntime) unpublished(id string) recovery.Source {
+	source := recovery.Source{ID: id}
+	if ref, reserved := ReservedAllocation(filepath.Join(r.SessionsDir, id)); reserved {
+		source.Reservation, source.Unlaunched = &ref, NeverLaunched(r.SessionsDir, ref)
+	}
+	return source
 }
 
 // withoutWorker decides about a session whose worker refused the connection.

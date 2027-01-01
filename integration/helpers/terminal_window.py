@@ -320,12 +320,15 @@ class Fixture:
         self.daemon_log.close()
         self.daemon_log = None
 
-    def crash_worker(self, terminal, session_id, shell_pid):
+    def kill_worker(self, session_id, shell_pid):
         parent = int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(shell_pid)]))
         arguments = subprocess.check_output(["ps", "-o", "args=", "-p", str(parent)]).decode()
         directory = str(self.local / "s" / session_id)
         require("session-worker" in arguments and directory in arguments, f"shell parent is not the fixture worker: {arguments}")
         os.kill(parent, signal.SIGKILL)
+
+    def crash_worker(self, terminal, session_id, shell_pid):
+        self.kill_worker(session_id, shell_pid)
         terminal.expect_exit()
         eventually(lambda: session_id in self.local_listing() and "interrupted" in self.local_listing(),
                    "worker crash was not reported as interrupted")
